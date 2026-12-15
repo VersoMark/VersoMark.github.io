@@ -1504,6 +1504,8 @@ svg {
   min-height: 0;
   overflow: auto;
   padding: 32px 36px;
+  /* Keep the scrollbar gutter stable while the preview is resized. */
+  scrollbar-gutter: stable;
 }
 
 .preview-frame {
@@ -6799,4 +6801,69 @@ html.android-app #heroFolder {
 .android-exit-actions .btn {
   flex: 1;
   height: 44px;
+}
+
+
+/* Element group collapse + per-group frame side */
+.group-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.group-collapse {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.group-collapse:hover {
+  border-color: var(--line);
+  background: #fff;
+  color: var(--ink);
+}
+
+.group-collapse-icon {
+  display: inline-flex;
+  transform: rotate(0deg);
+  transition: transform 0.16s ease;
+}
+
+.group-collapse[aria-expanded="true"] .group-collapse-icon {
+  transform: rotate(90deg);
+}
+
+.group-card.is-collapsed {
+  padding-bottom: 10px;
+}
+
+.group-card.is-collapsed .group-card-body {
+  display: none;
+}
+
+.group-side-badge {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.seg.five .seg-btn {
+  padding: 0 2px;
+  font-size: 10.5px;
+}
+
+.group-placement-row {
+  margin-top: 14px;
 }

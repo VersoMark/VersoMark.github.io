@@ -185,6 +185,8 @@ export function createMainGroup(activeOrder, position = null, options = {}) {
     align: ['left', 'center', 'right'].includes(options.defaultAlign)
       ? options.defaultAlign
       : 'left',
+    collapsed: false,
+    frameSide: 'follow',
     tokens,
   };
 }
@@ -291,6 +293,11 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       align: ['left', 'center', 'right'].includes(entry.align)
         ? entry.align
         : defaultAlign,
+      collapsed: entry.collapsed === true,
+      frameSide:
+        !isMain && ['top', 'right', 'bottom', 'left'].includes(entry.frameSide)
+          ? entry.frameSide
+          : 'follow',
       tokens: [],
     };
     for (const rawToken of Array.isArray(entry.tokens) ? entry.tokens : []) {
@@ -330,6 +337,8 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       y: clampPercent(mainFallback.y, 100),
       orientation: 'horizontal',
       align: defaultAlign,
+      collapsed: false,
+      frameSide: 'follow',
       tokens: [],
     });
   }
@@ -374,6 +383,8 @@ export function normalizeElementGroups(config, options = {}) {
       y: fallback.y,
       orientation: 'horizontal',
       align: defaultAlign,
+      collapsed: false,
+      frameSide: 'follow',
       tokens: [],
     });
   } else if (mainIndex > 0) {

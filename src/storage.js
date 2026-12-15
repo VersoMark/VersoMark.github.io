@@ -63,6 +63,8 @@ export const DEFAULT_CONFIG = {
       y: 100,
       orientation: 'horizontal',
       align: 'left',
+      collapsed: false,
+      frameSide: 'follow',
       tokens: [
         { type: 'element', id: 'logo' },
         { type: 'separator', id: 'sep-main-logo', glyph: '|' },

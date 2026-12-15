@@ -6,6 +6,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [platform, arch, target] = process.argv.slice(2);
 const labels = { linux: 'Linux', win: 'Windows', mac: 'macOS' };
 const extensions = { linux: '.AppImage', win: '.exe', mac: '.dmg' };
+// Tauri/linuxdeploy and NSIS leave their own executable tools next to the
+// generated bundle. Never mistake the packaging tool for the application.
+const toolNames = /(linuxdeploy|appimagetool|app-builder|makensis|rcedit|signtool)/i;
 
 function fail(message) {
   throw new Error(message);
@@ -41,6 +44,7 @@ async function main() {
     try {
       const found = (await walk(bundleRoot))
         .filter((file) => file.toLowerCase().endsWith(extension.toLowerCase()))
+        .filter((file) => !toolNames.test(path.basename(file)))
         .sort();
       if (found.length) {
         candidates = found;
@@ -52,10 +56,15 @@ async function main() {
   }
   if (!candidates.length) fail(`No ${extension} artifact found for ${target}.`);
 
+  const namedCandidates = candidates.filter((file) => {
+    const basename = path.basename(file);
+    return basename.includes('落•款') || /luokuan/i.test(basename);
+  });
+  const pool = namedCandidates.length ? namedCandidates : candidates;
   const preferred =
     platform === 'win'
-      ? candidates.find((file) => /setup/i.test(path.basename(file))) || candidates[0]
-      : candidates[0];
+      ? pool.find((file) => /setup/i.test(path.basename(file))) || pool[0]
+      : pool[0];
 
   const destinationDir = path.join(root, 'release');
   await fs.mkdir(destinationDir, { recursive: true });

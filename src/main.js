@@ -131,6 +131,7 @@ const dom = {
   app: $('#app'),
   landing: $('#landing'),
   workspace: $('#workspace'),
+  stage: $('#stage'),
   headerSample: $('#headerSample'),
   exportAllBtn: $('#exportAllBtn'),
   exportAllLabel: $('#exportAllLabel'),
@@ -217,6 +218,7 @@ const state = {
 
 let saveTimer = 0;
 let dragDepth = 0;
+let stageScaleRaf = 0;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -932,8 +934,10 @@ function applyStageScale() {
   const styles = getComputedStyle(viewport);
   const padX = parseFloat(styles.paddingLeft) + parseFloat(styles.paddingRight);
   const padY = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
-  const availableW = Math.max(40, viewport.clientWidth - padX);
-  const availableH = Math.max(40, viewport.clientHeight - padY);
+  // Leave a tiny rounding margin; an exact pixel fit can make a fractional
+  // canvas repeatedly show/hide scrollbars in WebView.
+  const availableW = Math.max(40, viewport.clientWidth - padX - 1);
+  const availableH = Math.max(40, viewport.clientHeight - padY - 1);
   const fit = Math.min(availableW / preview.canvasW, availableH / preview.canvasH);
   const scale = Math.max(0.01, fit) * state.zoom;
   dom.previewCanvas.style.width = `${Math.max(1, preview.canvasW * scale)}px`;
@@ -1771,6 +1775,8 @@ function addElementGroup() {
         y: 50,
         orientation: 'horizontal',
         align: 'left',
+        collapsed: false,
+        frameSide: 'follow',
         tokens: [],
       });
     },
@@ -2042,6 +2048,25 @@ function handleInspectorClick(event) {
     case 'remove-group':
       removeElementGroup(value);
       break;
+    case 'toggle-group-collapse': {
+      const groupId = target.dataset.value;
+      mutateConfig((config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (!group) return;
+        group.collapsed = group.collapsed !== true;
+      }, { rerender: true, preview: false });
+      break;
+    }
+    case 'group-frame-side': {
+      const groupId = target.dataset.groupId;
+      if (!['follow', 'top', 'right', 'bottom', 'left'].includes(value)) break;
+      mutateConfig((config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (!group || group.id === 'main') return;
+        group.frameSide = value;
+      }, { rerender: true });
+      break;
+    }
     case 'group-position': {
         const groupId = target.dataset.groupId;
         const x = Number(target.dataset.x);
@@ -2604,14 +2629,16 @@ function handleDragStart(event) {
   const layout = preview.layout;
   const groupBoxes = Array.isArray(layout.groups) ? layout.groups : [];
   if (!groupBoxes.length) return;
-  const local = canvasToBandLocal(preview.comp, point.x, point.y);
   const rect = dom.previewCanvas.getBoundingClientRect();
   const logicalPerPixel = preview.canvasW / Math.max(1, rect.width);
   const hitPad = 14 * logicalPerPixel;
 
   let target = null;
+  let targetLocal = null;
   for (let index = groupBoxes.length - 1; index >= 0; index -= 1) {
     const box = groupBoxes[index];
+    const boxComp = box.comp || preview.comp;
+    const local = canvasToBandLocal(boxComp, point.x, point.y);
     if (
       local.u >= box.x - hitPad &&
       local.u <= box.x + box.w + hitPad &&
@@ -2619,10 +2646,11 @@ function handleDragStart(event) {
       local.v <= box.y + box.h + hitPad
     ) {
       target = box;
+      targetLocal = local;
       break;
     }
   }
-  if (!target) return;
+  if (!target || !targetLocal) return;
   const group = (state.config.elementGroups || []).find((entry) => entry.id === target.id);
   if (!group) return;
 
@@ -2630,13 +2658,13 @@ function handleDragStart(event) {
     pointerId: event.pointerId,
     type: 'group',
     groupId: group.id,
-    startU: local.u,
-    startV: local.v,
+    startU: targetLocal.u,
+    startV: targetLocal.v,
     startX: Number(group.x) || 0,
     startY: Number(group.y) || 0,
-    slackU: Math.max(0, layout.availU - target.w),
-    slackV: Math.max(0, layout.availV - target.h),
-    comp: preview.comp,
+    slackU: Math.max(0, (target.availU ?? layout.availU) - target.w),
+    slackV: Math.max(0, (target.availV ?? layout.availV) - target.h),
+    comp: target.comp || preview.comp,
     canvas: dom.previewCanvas,
   };
   try {
@@ -4205,12 +4233,22 @@ function bindEvents() {
   window.addEventListener('pagehide', saveConfigNow);
 }
 
+function scheduleStageScale() {
+  if (stageScaleRaf) return;
+  stageScaleRaf = requestAnimationFrame(() => {
+    stageScaleRaf = 0;
+    applyStageScale();
+  });
+}
+
 function setupResizeObserver() {
   if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(() => applyStageScale());
-    observer.observe(dom.stageViewport);
+    // Observe the stable stage container. Observing the scrollable viewport
+    // makes canvas-induced scrollbar changes feed back into applyStageScale().
+    const observer = new ResizeObserver(scheduleStageScale);
+    observer.observe(dom.stage);
   }
-  window.addEventListener('resize', () => applyStageScale());
+  window.addEventListener('resize', scheduleStageScale);
 }
 
 function setupAndroidFolderImport() {

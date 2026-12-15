@@ -785,6 +785,15 @@ function positionSection(config, meta) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   const isFrame = config.style === 'frame';
   const isBoard = config.style === 'board';
+  const canChooseFrameSide =
+    isFrame && config.frame?.kind === 'full' && config.frame?.fullMode === 'equal';
+  const frameSideLabels = {
+    follow: '跟随版式',
+    top: '上方',
+    right: '右侧',
+    bottom: '下方',
+    left: '左侧',
+  };
   const catalog = new Map(buildTextCatalog(meta, config).map((item) => [item.key, item]));
   const cards = groups
     .map((group, index) => {
@@ -806,20 +815,57 @@ function positionSection(config, meta) {
       const align = ['left', 'center', 'right'].includes(group.align) ? group.align : 'left';
       const alignLabels = { left: '靠左', center: '居中', right: '靠右' };
       const alignLabel = alignLabels[align];
+      const collapsed = group.collapsed === true;
+      const frameSide = !isMain && ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+        ? group.frameSide
+        : 'follow';
+      const showFrameSide = canChooseFrameSide && !isMain;
+      const frameSideLabel = frameSideLabels[frameSide] || frameSideLabels.follow;
+      const frameSideButtons = showFrameSide
+        ? seg(
+            'five group-placement-seg',
+            [
+              ['follow', '跟随'],
+              ['top', '上'],
+              ['right', '右'],
+              ['bottom', '下'],
+              ['left', '左'],
+            ]
+              .map(([value, label]) =>
+                segButton(
+                  label,
+                  'group-frame-side',
+                  value,
+                  frameSide === value,
+                  `data-group-id="${esc(group.id)}" title="${frameSideLabels[value]}"`,
+                ),
+              )
+              .join(''),
+          )
+        : '';
       return `
-        <section class="group-card" data-group-card="${esc(group.id)}">
+        <section class="group-card${collapsed ? ' is-collapsed' : ''}" data-group-card="${esc(group.id)}">
           <div class="group-card-head">
             <div class="group-card-title">
               <span class="group-index">${String(index + 1).padStart(2, '0')}</span>
               <b>${esc(group.name || (isMain ? '主元素组' : `元素组 ${index + 1}`))}</b>
               <span class="group-element-count">${tokenCount} 个元素</span>
+              ${
+                showFrameSide && frameSide !== 'follow'
+                  ? `<span class="group-side-badge">${esc(frameSideLabel)}</span>`
+                  : ''
+              }
             </div>
-            ${
-              !isMain
-                ? `<button type="button" class="group-remove" data-action="remove-group" data-value="${esc(group.id)}" title="删除这个组，元素回到主元素组" aria-label="删除 ${esc(group.name || '元素组')}">${icon('trash', 14)}</button>`
-                : ''
-            }
+            <div class="group-card-actions">
+              <button type="button" class="group-collapse" data-action="toggle-group-collapse" data-value="${esc(group.id)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开元素组' : '折叠元素组'}" aria-label="${collapsed ? '展开' : '折叠'} ${esc(group.name || (isMain ? '主元素组' : '元素组'))}"><span class="group-collapse-icon">${icon('chevronRight', 15)}</span></button>
+              ${
+                !isMain
+                  ? `<button type="button" class="group-remove" data-action="remove-group" data-value="${esc(group.id)}" title="删除这个组，元素回到主元素组" aria-label="删除 ${esc(group.name || '元素组')}">${icon('trash', 14)}</button>`
+                  : ''
+              }
+            </div>
           </div>
+          <div class="group-card-body">
           <div class="group-quick">
             <div class="group-quick-head">
               <span>${isFrame ? '水平位置' : '快捷定位'}</span>
@@ -843,6 +889,15 @@ function positionSection(config, meta) {
               }
             </div>
           </div>
+          ${
+            showFrameSide
+              ? `<div class="field-row group-placement-row">
+            <label>边框位置</label>
+            <span class="value">${esc(frameSideLabel)}</span>
+          </div>
+          ${frameSideButtons}`
+              : ''
+          }
           <div class="field-row group-orientation-row">
             <label>排列方向</label>
             <span class="value">${orientation === 'vertical' ? '竖排 · 各部分上下排列' : '横排 · 各部分左右并列'}</span>
@@ -889,6 +944,7 @@ function positionSection(config, meta) {
               <button type="button" class="group-add-separator group-add-break" data-action="add-break" data-value="${esc(group.id)}" title="在组内加入一个强制换行">↵ <span>换行</span></button>
             </div>
             <span class="group-drag-hint">拖动左侧手柄排序 / 换组</span>
+          </div>
           </div>
         </section>`;
     })

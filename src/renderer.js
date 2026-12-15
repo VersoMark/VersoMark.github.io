@@ -413,29 +413,35 @@ export function getComposition(meta, config) {
     const canvasW = W + left + right;
     const canvasH = H + top + bottom;
     const photo = { x: left, y: top, w: W, h: H };
-    let band;
-    let localW;
-    let localH;
-    let rotation = 'none';
-    if (zone === 'top') {
-      band = { x: 0, y: 0, w: canvasW, h: top };
-      localW = canvasW;
-      localH = top;
-    } else if (zone === 'left') {
-      band = { x: 0, y: 0, w: left, h: canvasH };
-      localW = canvasH;
-      localH = left;
-      rotation = 'left';
-    } else if (zone === 'right') {
-      band = { x: left + W, y: 0, w: right, h: canvasH };
-      localW = canvasH;
-      localH = right;
-      rotation = 'right';
-    } else {
-      band = { x: 0, y: top + H, w: canvasW, h: bottom };
-      localW = canvasW;
-      localH = bottom;
-    }
+    // Every side is a separately addressable band. In equal-width mode a
+    // non-main group may use one of these instead of the configured frame zone.
+    const bands = {
+      top: {
+        band: { x: 0, y: 0, w: canvasW, h: top },
+        localW: canvasW,
+        localH: top,
+        rotation: 'none',
+      },
+      right: {
+        band: { x: left + W, y: 0, w: right, h: canvasH },
+        localW: canvasH,
+        localH: right,
+        rotation: 'right',
+      },
+      bottom: {
+        band: { x: 0, y: top + H, w: canvasW, h: bottom },
+        localW: canvasW,
+        localH: bottom,
+        rotation: 'none',
+      },
+      left: {
+        band: { x: 0, y: 0, w: left, h: canvasH },
+        localW: canvasH,
+        localH: left,
+        rotation: 'left',
+      },
+    };
+    const selectedBand = bands[zone] || bands.bottom;
     return {
       type: 'frame-full',
       style: 'frame',
@@ -445,10 +451,11 @@ export function getComposition(meta, config) {
       canvasW,
       canvasH,
       photo,
-      band,
-      localW,
-      localH,
-      rotation,
+      band: selectedBand.band,
+      localW: selectedBand.localW,
+      localH: selectedBand.localH,
+      rotation: selectedBand.rotation,
+      bands,
       S,
       sourceW: W,
       sourceH: H,
@@ -1438,6 +1445,100 @@ function paintBoardPhoto(ctx, image, comp) {
   ctx.restore();
 }
 
+function drawComposedGroups(ctx, comp, config, meta, logo) {
+  const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  const useSideBands =
+    comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands;
+
+  if (!useSideBands) {
+    ctx.save();
+    let layout;
+    try {
+      applyBandTransform(ctx, comp);
+      layout = drawBandContent(ctx, comp, config, meta, logo);
+    } finally {
+      ctx.restore();
+    }
+    return {
+      ...layout,
+      groups: layout.groups.map((group) => ({
+        ...group,
+        comp,
+        availU: layout.availU,
+        availV: layout.availV,
+      })),
+    };
+  }
+
+  const bySide = new Map();
+  for (const group of groups) {
+    const side =
+      group.id === 'main' || !['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+        ? comp.zone
+        : group.frameSide;
+    if (!bySide.has(side)) bySide.set(side, []);
+    bySide.get(side).push(group);
+  }
+
+  const order = [
+    comp.zone,
+    ...['top', 'right', 'bottom', 'left'].filter((side) => side !== comp.zone),
+  ];
+  let primary = null;
+  const combined = [];
+  for (const side of order) {
+    const sideGroups = bySide.get(side);
+    if (!sideGroups?.length) continue;
+    const band = comp.bands[side];
+    if (!band) continue;
+    const sideComp = {
+      ...comp,
+      band: band.band,
+      localW: band.localW,
+      localH: band.localH,
+      rotation: band.rotation,
+    };
+    ctx.save();
+    let sideLayout;
+    try {
+      applyBandTransform(ctx, sideComp);
+      sideLayout = drawBandContent(
+        ctx,
+        sideComp,
+        { ...config, elementGroups: sideGroups },
+        meta,
+        logo,
+      );
+    } finally {
+      ctx.restore();
+    }
+    if (!primary || side === comp.zone) primary = sideLayout;
+    for (const groupLayout of sideLayout.groups) {
+      combined.push({
+        ...groupLayout,
+        comp: sideComp,
+        availU: sideLayout.availU,
+        availV: sideLayout.availV,
+      });
+    }
+  }
+
+  return {
+    ...(primary || {
+      groups: [],
+      availU: 0,
+      availV: 0,
+      padU: 0,
+      padV: 0,
+      x: 0,
+      y: 0,
+      contentW: 0,
+      contentH: 0,
+    }),
+    groups: combined,
+  };
+}
+
 /**
  * Paint the complete print (paper, photo and watermark) into an already-sized
  * context. The context is expected to be in composition coordinates unless a
@@ -1465,14 +1566,8 @@ export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1
     }
   }
 
-  ctx.save();
-  applyBandTransform(ctx, comp);
   let layout = null;
-  try {
-    layout = drawBandContent(ctx, comp, config, meta, logo);
-  } finally {
-    ctx.restore();
-  }
+  layout = drawComposedGroups(ctx, comp, config, meta, logo);
 
   ctx.restore();
   return {
