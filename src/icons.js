@@ -49,6 +49,10 @@ const ICONS = {
     '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 3.5V6M16 3.5V6"/>',
   pen:
     '<path d="m4 20 4.2-1 11-11a2.1 2.1 0 0 0-3-3l-11 11L4 20Z"/><path d="m14.5 6.5 3 3"/>',
+  undo:
+    '<path d="M9 7 4 12l5 5"/><path d="M4 12h9a5 5 0 0 1 5 5v1"/>',
+  redo:
+    '<path d="m15 7 5 5-5 5"/><path d="M20 12h-9a5 5 0 0 0-5 5v1"/>',
   reset:
     '<path d="M4 5v5h5"/><path d="M5.2 15a8 8 0 1 0 .9-8.6L4 10"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8h.01"/>',

@@ -1324,6 +1324,8 @@ export function buildInspectorHtml({
           <b>水印设计</b>
         </div>
         <div class="mobile-sheet-actions">
+          <button type="button" class="icon-btn" data-action="undo" title="撤销" aria-label="撤销">${icon('undo', 17)}</button>
+          <button type="button" class="icon-btn" data-action="redo" title="重做" aria-label="重做">${icon('redo', 17)}</button>
           <button type="button" class="preset-trigger" data-action="open-presets" title="水印预设：保存与套用" aria-label="水印预设">${icon('archive', 15)}<span>预设</span></button>
           <button type="button" class="icon-btn" data-action="reset" title="恢复默认样式" aria-label="恢复默认样式">${icon('reset', 17)}</button>
           <button type="button" class="icon-btn" data-action="close-inspector" title="完成设置" aria-label="完成设置">${icon('check', 17)}</button>
@@ -1337,6 +1339,8 @@ export function buildInspectorHtml({
         <h2>水印设计</h2>
       </div>
       <div class="inspector-head-actions">
+        <button type="button" class="icon-btn" data-action="undo" title="撤销" aria-label="撤销">${icon('undo', 17)}</button>
+        <button type="button" class="icon-btn" data-action="redo" title="重做" aria-label="重做">${icon('redo', 17)}</button>
         <button type="button" class="preset-trigger" data-action="open-presets" title="水印预设：保存与套用" aria-label="水印预设">${icon('archive', 15)}<span>预设</span></button>
         <button type="button" class="icon-btn" data-action="reset" title="恢复默认样式" aria-label="恢复默认样式">${icon('reset', 17)}</button>
         <button type="button" class="icon-btn inspector-close" data-action="close-inspector" title="关闭设置" aria-label="关闭设置">${icon('x', 17)}</button>

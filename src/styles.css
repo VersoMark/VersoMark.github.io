@@ -1828,6 +1828,16 @@ svg {
   color: var(--ink);
 }
 
+.icon-btn:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.icon-btn:disabled:hover {
+  background: transparent;
+  color: var(--ink-soft);
+}
+
 .inspector-close {
   display: none;
 }
@@ -4239,6 +4249,10 @@ svg {
 }
 
 @media (max-width: 380px) {
+  .mobile-sheet-title .eyebrow {
+    display: none;
+  }
+
   .mobile-tab {
     gap: 3px;
     padding: 0 1px;

@@ -182,6 +182,10 @@ const dom = {
 
 const state = {
   config: loadConfig(),
+  history: null,
+  historyIndex: -1,
+  historyPending: false,
+  historyRestoring: false,
   userLogo: null,
   userLogoVersion: 0,
   customPatternAssets: new Map(),
@@ -275,10 +279,15 @@ function imageDecodeErrorMessage(file) {
 }
 
 function saveConfigSoon() {
+  if (Array.isArray(state.history)) {
+    state.historyPending = true;
+    updateHistoryUi();
+  }
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     saveTimer = 0;
     normalizeElementGroups(state.config);
+    recordConfigSnapshot();
     saveConfig(state.config);
   }, 180);
 }
@@ -287,7 +296,97 @@ function saveConfigNow() {
   window.clearTimeout(saveTimer);
   saveTimer = 0;
   normalizeElementGroups(state.config);
+  recordConfigSnapshot();
   saveConfig(state.config);
+}
+
+function configSnapshot() {
+  normalizeElementGroups(state.config);
+  return JSON.stringify(state.config);
+}
+
+function initConfigHistory() {
+  state.history = [configSnapshot()];
+  state.historyIndex = 0;
+  state.historyPending = false;
+  updateHistoryUi();
+}
+
+function recordConfigSnapshot() {
+  if (
+    state.historyRestoring ||
+    !Array.isArray(state.history) ||
+    state.historyIndex < 0
+  ) {
+    return;
+  }
+  const snapshot = configSnapshot();
+  if (state.history[state.historyIndex] === snapshot) {
+    state.historyPending = false;
+    updateHistoryUi();
+    return;
+  }
+  state.history = state.history.slice(0, state.historyIndex + 1);
+  state.history.push(snapshot);
+  if (state.history.length > 80) state.history.shift();
+  state.historyIndex = state.history.length - 1;
+  state.historyPending = false;
+  updateHistoryUi();
+}
+
+function updateHistoryUi() {
+  if (!dom?.inspectorContent || !Array.isArray(state.history)) return;
+  const canUndo = state.historyIndex > 0 || state.historyPending;
+  const canRedo =
+    !state.historyPending && state.historyIndex < state.history.length - 1;
+  dom.inspectorContent.querySelectorAll('[data-action="undo"], [data-action="redo"]').forEach((button) => {
+    const enabled = button.dataset.action === 'undo' ? canUndo : canRedo;
+    button.disabled = !enabled;
+    button.setAttribute('aria-disabled', String(!enabled));
+  });
+}
+
+function applyHistorySnapshot() {
+  const snapshot = state.history?.[state.historyIndex];
+  if (!snapshot) return;
+  state.historyRestoring = true;
+  try {
+    state.config = mergeConfig(JSON.parse(snapshot));
+    normalizeElementGroups(state.config);
+    state.configVersion += 1;
+    state.historyPending = false;
+    state.drag = null;
+    state.boardSwitchBackup = null;
+    saveConfigNow();
+    renderInspector();
+    syncDragUi();
+    schedulePreviewIfReady();
+  } finally {
+    state.historyRestoring = false;
+  }
+  updateHistoryUi();
+}
+
+function undoConfig() {
+  if (state.exporting || !Array.isArray(state.history)) return;
+  if (state.historyPending) recordConfigSnapshot();
+  if (state.historyIndex <= 0) {
+    updateHistoryUi();
+    return;
+  }
+  state.historyIndex -= 1;
+  applyHistorySnapshot();
+}
+
+function redoConfig() {
+  if (state.exporting || !Array.isArray(state.history)) return;
+  if (state.historyPending) recordConfigSnapshot();
+  if (state.historyIndex >= state.history.length - 1) {
+    updateHistoryUi();
+    return;
+  }
+  state.historyIndex += 1;
+  applyHistorySnapshot();
 }
 
 function vendorModelTitle(meta, fallback = '') {
@@ -975,6 +1074,7 @@ function renderInspector() {
   const nextScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   if (nextScroller) nextScroller.scrollTop = scrollTop;
   applyMobileTab();
+  updateHistoryUi();
   renderExportControls();
 }
 
@@ -1784,6 +1884,33 @@ function addElementGroup() {
   );
 }
 
+function openDeleteGroupModal(groupId) {
+  if (state.exporting) return;
+  const group = findElementGroup(groupId);
+  if (!group || group.id === MAIN_GROUP_ID) return;
+  const name = group.name || '元素组';
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="deleteGroupTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">DELETE GROUP</div>
+            <h2 id="deleteGroupTitle">删除元素组？</h2>
+            <p>“${esc(name)}”里的元素会回到主元素组，其他元素组不受影响。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">删除后可以用撤销按钮恢复。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-accent" data-action="confirm-remove-group" data-value="${esc(groupId)}">删除元素组</button>
+          </div>
+        </div>
+      </div>
+    </div>`, { type: 'delete-group', key: groupId });
+}
+
 function removeElementGroup(groupId) {
   if (!groupId || groupId === MAIN_GROUP_ID) return;
   mutateConfig(
@@ -2042,11 +2169,17 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'undo':
+      undoConfig();
+      break;
+    case 'redo':
+      redoConfig();
+      break;
     case 'add-group':
       addElementGroup();
       break;
     case 'remove-group':
-      removeElementGroup(value);
+      openDeleteGroupModal(value);
       break;
     case 'toggle-group-collapse': {
       const groupId = target.dataset.value;
@@ -3104,6 +3237,12 @@ function handleModalClick(event) {
       closeModal();
       applyResetConfig();
       break;
+    case 'confirm-remove-group': {
+      const groupId = actionEl.dataset.value || state.modal?.key;
+      closeModal();
+      if (groupId) removeElementGroup(groupId);
+      break;
+    }
     case 'add-extra-field':
       addExtraFieldFromButton(actionEl);
       break;
@@ -4441,6 +4580,7 @@ function init() {
   initUserFonts();
   initUserPatterns();
   initUserPresets();
+  initConfigHistory();
   renderLandingSpecimens();
   restoreUserPhotos();
 }
