@@ -136,6 +136,7 @@ const dom = {
   exportAllLabel: $('#exportAllLabel'),
   heroUpload: $('#heroUpload'),
   androidPick: $('#androidPick'),
+  androidPickFolder: $('#androidPickFolder'),
   heroFolder: $('#heroFolder'),
   heroSample: $('#heroSample'),
   fileInput: $('#fileInput'),
@@ -3686,20 +3687,102 @@ function readBlobAsDataUrl(blob) {
   });
 }
 
-async function triggerDownload(blob, filename) {
-  const androidBridge = window.LuokuanAndroid;
-  if (androidBridge && typeof androidBridge.saveFile === 'function') {
-    const dataUrl = await readBlobAsDataUrl(blob);
-    const comma = dataUrl.indexOf(',');
-    const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
-    if (!payload) throw new Error('导出文件为空');
-    const saved = androidBridge.saveFile(
-      filename,
-      blob.type || 'application/octet-stream',
-      payload,
-    );
-    if (saved === false) throw new Error('保存到下载目录失败');
-    return;
+function supportsFolderExport() {
+  return window.isSecureContext !== false && typeof window.showDirectoryPicker === 'function';
+}
+
+function chooseAndroidExportFolder() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      delete window.__luokuanAndroidExportFolderResult;
+      resolve(result);
+    };
+    window.__luokuanAndroidExportFolderResult = finish;
+    try {
+      window.LuokuanAndroid.chooseExportFolder();
+    } catch (error) {
+      console.warn('Android export folder picker unavailable.', error);
+      finish('fallback');
+    }
+  });
+}
+
+async function prepareExportDestination() {
+  if (window.LuokuanAndroid && typeof window.LuokuanAndroid.saveFile === 'function') {
+    if (typeof window.LuokuanAndroid.chooseExportFolder === 'function') {
+      const result = await chooseAndroidExportFolder();
+      if (result === 'cancelled') return { type: 'cancelled' };
+    }
+    // "fallback" means the picker itself is unavailable; the native saveFile
+    // path will then write to 下载/落•款/.
+    return { type: 'android' };
+  }
+  if (!supportsFolderExport()) {
+    return { type: 'download' };
+  }
+  try {
+    const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
+    return { type: 'folder', directory };
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      return { type: 'cancelled' };
+    }
+    // The API exists but this browser/context cannot open a writable folder.
+    console.warn('Folder saving is unavailable, falling back to download.', error);
+    return { type: 'download' };
+  }
+}
+
+async function writeBlobToFolder(directory, blob, filename) {
+  const fileHandle = await directory.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+}
+
+async function triggerDownload(blob, filename, destination = null) {
+  let target = destination;
+  if (!target) {
+    target = window.LuokuanAndroid && typeof window.LuokuanAndroid.saveFile === 'function'
+      ? { type: 'android' }
+      : { type: 'download' };
+  }
+
+  if (target.type === 'android') {
+    const androidBridge = window.LuokuanAndroid;
+    if (androidBridge && typeof androidBridge.saveFile === 'function') {
+      const dataUrl = await readBlobAsDataUrl(blob);
+      const comma = dataUrl.indexOf(',');
+      const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+      if (!payload) throw new Error('导出文件为空');
+      const saved = androidBridge.saveFile(
+        filename,
+        blob.type || 'application/octet-stream',
+        payload,
+      );
+      if (saved === false) throw new Error('保存到下载目录失败');
+      return { status: 'android' };
+    }
+  }
+
+  if (target.type === 'folder') {
+    try {
+      await writeBlobToFolder(target.directory, blob, filename);
+      return {
+        status: 'folder',
+        folderName: target.directory?.name || '所选文件夹',
+      };
+    } catch (error) {
+      // The browser exposed the API but writing failed; keep the export usable.
+      console.warn('Saving to the selected folder failed, falling back to download.', error);
+    }
+  }
+
+  if (target.type === 'cancelled') {
+    return { status: 'cancelled' };
   }
 
   const url = URL.createObjectURL(blob);
@@ -3712,6 +3795,7 @@ async function triggerDownload(blob, filename) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return { status: 'download' };
 }
 
 function showExportProgress(text, done, total) {
@@ -3751,9 +3835,19 @@ async function exportCurrent() {
   renderStageChrome();
   renderExportControls();
   try {
+    const destination = await prepareExportDestination();
+    if (destination.type === 'cancelled') {
+      showToast('已取消保存', 'info', 2400);
+      return;
+    }
     const { blob, filename } = await exportImageItem(item);
-    await triggerDownload(blob, filename);
-    showToast(`已导出 ${filename}`, 'success');
+    const result = await triggerDownload(blob, filename, destination);
+    showToast(
+      result.status === 'folder'
+        ? `已保存到「${result.folderName}」`
+        : `已导出 ${filename}`,
+      'success',
+    );
   } catch (error) {
     console.error('导出失败', error);
     showToast(`导出失败：${error.message || '请尝试其他格式或更小的照片'}`, 'error', 4800);
@@ -3777,10 +3871,20 @@ async function exportAll() {
   let entries = [];
   let failures = [];
   try {
+    const destination = await prepareExportDestination();
+    if (destination.type === 'cancelled') {
+      showToast('已取消保存', 'info', 2400);
+      return;
+    }
     if (readyItems.length === 1) {
       const result = await exportImageItem(readyItems[0]);
-      await triggerDownload(result.blob, result.filename);
-      showToast(`已导出 ${result.filename}`, 'success');
+      const saved = await triggerDownload(result.blob, result.filename, destination);
+      showToast(
+        saved.status === 'folder'
+          ? `已保存到「${saved.folderName}」`
+          : `已导出 ${result.filename}`,
+        'success',
+      );
     } else {
       const used = new Set();
       for (let index = 0; index < readyItems.length; index += 1) {
@@ -3804,7 +3908,11 @@ async function exportAll() {
       if (!entries.length) throw new Error('没有照片成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
       const zip = makeZip(entries);
-      await triggerDownload(zip, `落款-水印-${stampForFile()}.zip`);
+      const savedZip = await triggerDownload(
+        zip,
+        `落款-水印-${stampForFile()}.zip`,
+        destination,
+      );
       if (failures.length) {
         showToast(
           `已导出 ${entries.length} 张，${failures.length} 张失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
@@ -3812,7 +3920,13 @@ async function exportAll() {
           5200,
         );
       } else {
-        showToast(`已将 ${entries.length} 张照片打包为 ZIP`, 'success', 4200);
+        showToast(
+          savedZip.status === 'folder'
+            ? `已将 ${entries.length} 张照片打包并保存到「${savedZip.folderName}」`
+            : `已将 ${entries.length} 张照片打包为 ZIP`,
+          'success',
+          4200,
+        );
       }
     }
   } catch (error) {
@@ -3938,18 +4052,27 @@ function supportsFolderSelection() {
   return typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input');
 }
 
+function openFolderPicker() {
+  if (state.exporting) {
+    showToast('正在导出，请稍候再添加照片', 'info');
+    return;
+  }
+  if (ANDROID_APP && typeof window.LuokuanAndroid?.chooseFolder === 'function') {
+    window.LuokuanAndroid.chooseFolder();
+    return;
+  }
+  dom.folderInput?.click();
+}
+
 function bindEvents() {
   dom.heroUpload.addEventListener('click', () => dom.fileInput.click());
   dom.androidPick?.addEventListener('click', () => dom.fileInput.click());
   dom.railAdd.addEventListener('click', () => {
     if (!state.exporting) dom.fileInput.click();
   });
-  dom.heroFolder?.addEventListener('click', () => {
-    if (!state.exporting) dom.folderInput?.click();
-  });
-  dom.railFolder?.addEventListener('click', () => {
-    if (!state.exporting) dom.folderInput?.click();
-  });
+  dom.heroFolder?.addEventListener('click', openFolderPicker);
+  dom.railFolder?.addEventListener('click', openFolderPicker);
+  dom.androidPickFolder?.addEventListener('click', openFolderPicker);
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
   dom.exportAllBtn.addEventListener('click', exportAll);
@@ -4090,6 +4213,72 @@ function setupResizeObserver() {
   window.addEventListener('resize', () => applyStageScale());
 }
 
+function setupAndroidFolderImport() {
+  if (!ANDROID_APP) return;
+
+  window.__luokuanAndroidFolderPicked = async (payload) => {
+    let entries;
+    try {
+      entries = typeof payload === 'string' ? JSON.parse(payload) : payload;
+    } catch {
+      showToast('文件夹读取失败', 'error', 3200);
+      return;
+    }
+    if (!Array.isArray(entries) || !entries.length) {
+      showToast('文件夹里没有可用的图片', 'info');
+      return;
+    }
+
+    entries = entries
+      .slice()
+      .sort((a, b) =>
+        String(a.path || a.name || '').localeCompare(
+          String(b.path || b.name || ''),
+          undefined,
+          { numeric: true },
+        ),
+      );
+
+    showToast('正在读取文件夹…', 'info', 2200);
+    const files = [];
+    let skipped = 0;
+    for (const entry of entries) {
+      try {
+        const response = await fetch(entry.url);
+        if (!response.ok) {
+          skipped += 1;
+          continue;
+        }
+        const blob = await response.blob();
+        const file = new File([blob], entry.name || 'photo.jpg', {
+          type: entry.mime || blob.type || 'image/jpeg',
+        });
+        if (!isSupportedFile(file)) {
+          skipped += 1;
+          continue;
+        }
+        files.push(file);
+      } catch {
+        skipped += 1;
+      }
+    }
+
+    if (!files.length) {
+      showToast('文件夹读取失败，请重试', 'error', 3200);
+      return;
+    }
+
+    addFiles(files);
+    showToast(
+      skipped > 0
+        ? `已添加 ${files.length} 张照片，跳过 ${skipped} 个文件`
+        : `已添加 ${files.length} 张照片`,
+      'success',
+      3200,
+    );
+  };
+}
+
 function setupAndroidExitConfirmation() {
   if (!ANDROID_APP) return;
 
@@ -4171,6 +4360,14 @@ function setupAndroidExitConfirmation() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !overlay.hidden) hide();
   });
+  // Called by the native Activity's back handler. This works even when the
+  // page has no history entry yet (for example immediately after launch).
+  window.__luokuanRequestExit = () => {
+    if (allowExit) return false;
+    show();
+    return true;
+  };
+
   window.addEventListener('popstate', () => {
     if (allowExit) return;
     show();
@@ -4190,13 +4387,14 @@ function setupAndroidExitConfirmation() {
 
 function init() {
   if (ANDROID_APP) document.documentElement.classList.add('android-app');
-  if (!supportsFolderSelection()) {
+  if (!ANDROID_APP && !supportsFolderSelection()) {
     if (dom.heroFolder) dom.heroFolder.hidden = true;
     if (dom.railFolder) dom.railFolder.hidden = true;
   }
   hydrateIcons();
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   bindEvents();
+  setupAndroidFolderImport();
   setupAndroidExitConfirmation();
   updateView();
   renderExportControls();

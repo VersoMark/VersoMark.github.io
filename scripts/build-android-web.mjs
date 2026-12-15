@@ -13,6 +13,9 @@ function fail(message) {
 
 async function buildAndroidWeb() {
   await fs.rm(temp, { recursive: true, force: true });
+
+  // Standard Vite application build: CSS is emitted as a real stylesheet and
+  // linked in <head>, before the deferred module script runs.
   await build({
     configFile: false,
     root,
@@ -22,26 +25,30 @@ async function buildAndroidWeb() {
       outDir: temp,
       emptyOutDir: true,
       assetsInlineLimit: 0,
-      rollupOptions: {
-        output: {
-          format: 'iife',
-        },
-      },
     },
   });
 
   const indexfile = path.join(temp, 'index.html');
   let html = await fs.readFile(indexfile, 'utf8');
 
-  // A classic deferred script works in Android WebView on file:// URLs.
+  // The native shell uses WebViewAssetLoader (a local https origin), so the
+  // normal ES module entry is safe and no classic-script rewrite is needed.
   html = html.replace(
     /<script type="module" crossorigin src="([^"]+)"><\/script>/,
     (_match, src) =>
-      `<script>window.__LUOKUAN_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script defer src="${src}"></script>`,
+      `<script>window.__LUOKUAN_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script type="module" crossorigin src="${src}"></script>`,
   );
-  html = html.replace(/<script type="module" crossorigin src="([^"]+)">/g, '<script defer src="$1">');
-  html = html.replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/g, '<script defer src="$1"></script>');
-  html = html.replace(/<link rel="stylesheet" crossorigin href="([^"]+)">/g, '<link rel="stylesheet" href="$1">');
+
+  // Keep the stylesheet before the application script in the head.
+  const stylesheet = html.match(/<link rel="stylesheet"[^>]*>/);
+  if (stylesheet) {
+    html = html.replace(stylesheet[0], '');
+    html = html.replace(
+      /(<script>window\.__LUOKUAN_ANDROID__=true;)/,
+      `${stylesheet[0]}\n    $1`,
+    );
+  }
+
   html = html.replace(
     /<link rel="icon"[^>]*>/,
     '<link rel="icon" type="image/png" href="./icon.png" />',
@@ -52,7 +59,6 @@ async function buildAndroidWeb() {
     'content="落•款 — 纯前端照片水印工坊。',
   );
 
-  if (html.includes('type="module"')) fail('Android entry still contains an ES module script.');
   if (!html.includes('__LUOKUAN_ANDROID__')) fail('Android runtime flag was not injected.');
 
   await fs.writeFile(indexfile, html, 'utf8');

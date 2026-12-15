@@ -6680,6 +6680,14 @@ html.android-app .android-home-pick {
   font-size: 15px;
 }
 
+html.android-app .android-home-folder {
+  width: 100%;
+  height: 48px;
+  margin-top: 10px;
+  border-radius: 11px;
+  font-size: 13px;
+}
+
 html.android-app .android-home-foot {
   display: inline-flex;
   align-items: center;
@@ -6709,9 +6717,8 @@ html.android-app .android-home-foot {
   flex: 0 0 auto;
 }
 
-/* Android APK keeps the single choose-photo action. */
-html.android-app #heroFolder,
-html.android-app #railFolder {
+/* The Android home has its own primary photo action; the browser hero is hidden. */
+html.android-app #heroFolder {
   display: none !important;
 }
 
@@ -6727,6 +6734,10 @@ html.android-app #railFolder {
 
   .rail-add-row .rail-add-folder {
     display: none;
+  }
+
+  html.android-app .rail-add-row .rail-add-folder {
+    display: flex;
   }
 }
 

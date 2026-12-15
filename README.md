@@ -24,16 +24,10 @@ npm run preview    # http://localhost:4173
 
 通过 `dist/` 可以直接部署到任意静态托管服务或子目录。
 
-如果浏览器支持文件夹选择（`webkitdirectory`，主流桌面 Chromium / Firefox / Safari 均支持），首页可点击 **选择文件夹**，递归导入文件夹中的 JPG / PNG / WebP / AVIF / HEIC 等图片；非图片文件会自动忽略。不支持该接口的移动端浏览器会隐藏这个入口。
+## Android 与 桌面版
 
-## 安卓 APK 与自动发布
-
-安卓版改由原生 WebView 工程直接构建 APK，不再需要先用 HTML to APK 工具打包。
-
-- 安卓网页资源：`luokuan-android/`，根目录入口 `index.html`
-- 原生 Android 工程：`android/`
-- 应用名：**落•款**
-- 最低系统：Android 10（API 29）
+### Android
+最低系统要求：Android 10。
 
 本地重新生成安卓网页资源：
 
@@ -41,19 +35,16 @@ npm run preview    # http://localhost:4173
 npm run build:android-web
 ```
 
-推送到 `main` 后，`.github/workflows/android-release.yml` 会执行完整流程：
+### 桌面版
+支持 Windows、macOS、Linux 及其 x64 / arm64 架构系统。
 
-1. `npm ci`
-2. `npm run build:android-web`
-3. 用 Gradle 构建签名的 release APK
-4. 创建 GitHub Release 并上传 APK
+本地运行桌面版：
 
-Release 名称：`落•款 1.0.<运行编号>`  
-APK 附件：`落•款-1.0.<运行编号>.apk`
-
-导出文件会保存到手机的 `下载/落•款/` 目录。按系统返回键会先弹出“确定要退出？”确认框。
-
-当前自动构建使用仓库内的调试签名密钥 `android/luokuan-debug.keystore`，用于保证连续版本可以覆盖安装。如果要上架应用商店，请替换为正式签名密钥，并改为通过 GitHub Secrets 注入。
+```bash
+npm run build
+npm ci --prefix desktop
+npm start --prefix desktop
+```
 
 ## 隐私说明
 
