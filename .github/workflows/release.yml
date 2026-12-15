@@ -162,10 +162,7 @@ jobs:
 
       - name: Build desktop bundle
         working-directory: desktop
-        run: |
-          npm run tauri -- build \
-            --target "${{ matrix.rust_target }}" \
-            --bundles "${{ matrix.bundle }}"
+        run: npm run tauri -- build --target "${{ matrix.rust_target }}" --bundles "${{ matrix.bundle }}"
 
       - name: Collect desktop artifact
         run: node desktop/scripts/collect-artifact.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.rust_target }}
