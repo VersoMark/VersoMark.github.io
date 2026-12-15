@@ -1,0 +1,83 @@
+import { build } from 'vite';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const target = path.join(root, 'luokuan-android');
+const temp = path.join(root, '.android-web-build');
+
+function fail(message) {
+  throw new Error(message);
+}
+
+async function buildAndroidWeb() {
+  await fs.rm(temp, { recursive: true, force: true });
+  await build({
+    configFile: false,
+    root,
+    base: './',
+    logLevel: 'warn',
+    build: {
+      outDir: temp,
+      emptyOutDir: true,
+      assetsInlineLimit: 0,
+      rollupOptions: {
+        output: {
+          format: 'iife',
+        },
+      },
+    },
+  });
+
+  const indexfile = path.join(temp, 'index.html');
+  let html = await fs.readFile(indexfile, 'utf8');
+
+  // A classic deferred script works in Android WebView on file:// URLs.
+  html = html.replace(
+    /<script type="module" crossorigin src="([^"]+)"><\/script>/,
+    (_match, src) =>
+      `<script>window.__LUOKUAN_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script defer src="${src}"></script>`,
+  );
+  html = html.replace(/<script type="module" crossorigin src="([^"]+)">/g, '<script defer src="$1">');
+  html = html.replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/g, '<script defer src="$1"></script>');
+  html = html.replace(/<link rel="stylesheet" crossorigin href="([^"]+)">/g, '<link rel="stylesheet" href="$1">');
+  html = html.replace(
+    /<link rel="icon"[^>]*>/,
+    '<link rel="icon" type="image/png" href="./icon.png" />',
+  );
+  html = html.replace(/<title>.*?<\/title>/, '<title>落•款</title>');
+  html = html.replace(
+    /content="落款 — 纯前端照片水印工坊。/g,
+    'content="落•款 — 纯前端照片水印工坊。',
+  );
+
+  if (html.includes('type="module"')) fail('Android entry still contains an ES module script.');
+  if (!html.includes('__LUOKUAN_ANDROID__')) fail('Android runtime flag was not injected.');
+
+  await fs.writeFile(indexfile, html, 'utf8');
+
+  const assetsDir = path.join(temp, 'assets');
+  for (const name of await fs.readdir(assetsDir)) {
+    if (/^(lake|forest)-/i.test(name)) {
+      await fs.rm(path.join(assetsDir, name), { force: true });
+    }
+  }
+
+  for (const icon of ['icon.png', 'icon-round.png']) {
+    await fs.access(path.join(target, icon)).catch(() => fail(`Missing ${icon} in luokuan-android/.`));
+  }
+
+  await fs.rm(path.join(target, 'assets'), { recursive: true, force: true });
+  await fs.rm(path.join(target, 'index.html'), { force: true });
+  await fs.rename(assetsDir, path.join(target, 'assets'));
+  await fs.rename(indexfile, path.join(target, 'index.html'));
+  await fs.rm(temp, { recursive: true, force: true });
+
+  console.log('Android web assets rebuilt in luokuan-android/.');
+}
+
+buildAndroidWeb().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

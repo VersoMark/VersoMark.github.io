@@ -6568,3 +6568,224 @@ body.is-token-dragging {
   font-style: normal;
   text-align: right;
 }
+
+/* ==========================================================================
+   Android WebView shell
+   Keep the same editor, but remove the marketing landing, samples and brand
+   block from the compact APK shell.
+   ========================================================================== */
+html.android-app #app[data-view="landing"] .site-header {
+  display: none !important;
+}
+
+html.android-app .site-header .brand,
+html.android-app .site-header .privacy-badge,
+html.android-app .site-header .header-landing-only {
+  display: none !important;
+}
+
+html.android-app .site-header-inner {
+  justify-content: flex-end;
+}
+
+html.android-app .header-actions {
+  margin-left: auto;
+}
+
+html.android-app #landing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    max(24px, env(safe-area-inset-top))
+    max(24px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom))
+    max(24px, env(safe-area-inset-left));
+  overflow: hidden;
+}
+
+html.android-app #landing > *:not(.android-home) {
+  display: none !important;
+}
+
+.android-home {
+  display: none;
+}
+
+html.android-app #landing > .android-home {
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: min(86vw, 380px);
+  padding: 36px 26px 26px;
+  border: 1px solid rgba(33, 31, 27, 0.1);
+  border-radius: 30px;
+  background: rgba(255, 252, 246, 0.8);
+  box-shadow:
+    0 30px 80px -42px rgba(60, 42, 24, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  text-align: center;
+  backdrop-filter: blur(8px);
+}
+
+html.android-app .android-home-mark {
+  position: relative;
+  display: grid;
+  width: 88px;
+  height: 88px;
+  flex: none;
+  place-items: center;
+  border-radius: 21px;
+  background: linear-gradient(145deg, #c45c3d, #9b3b25);
+  box-shadow: 0 20px 32px -20px rgba(145, 55, 33, 0.72);
+  color: #fbf5ea;
+  font-family: var(--serif);
+  font-size: 48px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+html.android-app .android-home-mark::after {
+  position: absolute;
+  inset: 7px;
+  border: 1px solid rgba(255, 250, 240, 0.32);
+  border-radius: 11px;
+  content: "";
+  pointer-events: none;
+}
+
+html.android-app .android-home-title {
+  margin: 22px 0 7px;
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: clamp(31px, 8.5vw, 36px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
+html.android-app .android-home-sub {
+  margin: 0 0 28px;
+  color: var(--muted);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+}
+
+html.android-app .android-home-pick {
+  width: 100%;
+  height: 58px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+
+html.android-app .android-home-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+/* Folder import controls */
+.rail-add-row {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin: 0 14px 10px;
+}
+
+.rail-add-row .rail-add {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px;
+}
+
+.rail-add-row .rail-add-folder {
+  flex: 0 0 auto;
+}
+
+/* Android APK keeps the single choose-photo action. */
+html.android-app #heroFolder,
+html.android-app #railFolder {
+  display: none !important;
+}
+
+@media (max-width: 860px) {
+  .rail-add-row {
+    flex: none;
+    margin: 0;
+  }
+
+  .rail-add-row .rail-add {
+    flex: none;
+  }
+
+  .rail-add-row .rail-add-folder {
+    display: none;
+  }
+}
+
+/* Android exit confirmation */
+.android-exit {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(21, 18, 14, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.android-exit-card {
+  width: min(320px, 100%);
+  padding: 28px 24px 22px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: 0 32px 80px -30px rgba(0, 0, 0, 0.55);
+  text-align: center;
+}
+
+.android-exit-mark {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 16px;
+  place-items: center;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #c45c3d, #9b3b25);
+  box-shadow: 0 16px 28px -18px rgba(145, 55, 33, 0.68);
+  color: #fbf5ea;
+  font-family: var(--serif);
+  font-size: 31px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.android-exit-card h2 {
+  margin: 0 0 22px;
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+}
+
+.android-exit-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.android-exit-actions .btn {
+  flex: 1;
+  height: 44px;
+}

@@ -79,6 +79,10 @@ const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
 const MAX_LOGO_BYTES = 4 * 1024 * 1024;
 const MAX_FONT_BYTES = 10 * 1024 * 1024;
 const MAX_USER_FONTS = 8;
+// The Android WebView build hides the marketing landing, sample photos and
+// brand block in the editor header while keeping the same watermark engine.
+const ANDROID_APP =
+  typeof window !== 'undefined' && window.__LUOKUAN_ANDROID__ === true;
 const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif)$/i;
 const SUPPORTED_MIME = /^image\/(jpeg|png|webp|avif|heic|heif)$/i;
 const FIELD_STYLE_TITLES = {
@@ -131,14 +135,18 @@ const dom = {
   exportAllBtn: $('#exportAllBtn'),
   exportAllLabel: $('#exportAllLabel'),
   heroUpload: $('#heroUpload'),
+  androidPick: $('#androidPick'),
+  heroFolder: $('#heroFolder'),
   heroSample: $('#heroSample'),
   fileInput: $('#fileInput'),
+  folderInput: $('#folderInput'),
   logoInput: $('#logoInput'),
   patternInput: $('#patternInput'),
   fontInput: $('#fontInput'),
   imageCount: $('#imageCount'),
   imageList: $('#imageList'),
   railAdd: $('#railAdd'),
+  railFolder: $('#railFolder'),
   stageFile: $('#stageFile'),
   stageSample: $('#stageSample'),
   stageDims: $('#stageDims'),
@@ -670,6 +678,43 @@ function createImageItem(file, isSample = false) {
     addedAt: Date.now(),
     persisted: false,
   };
+}
+
+function addFolderFiles(files) {
+  if (state.exporting) {
+    showToast('正在导出，请稍候再添加照片', 'info');
+    return;
+  }
+  const incoming = Array.from(files || []);
+  if (!incoming.length) {
+    showToast('文件夹里没有可用的图片', 'info');
+    return;
+  }
+  const images = incoming
+    .filter(isSupportedFile)
+    .sort((a, b) =>
+      String(a.webkitRelativePath || a.name).localeCompare(
+        String(b.webkitRelativePath || b.name),
+        undefined,
+        { numeric: true },
+      ),
+    );
+  const ignored = incoming.length - images.length;
+  if (!images.length) {
+    showToast('文件夹里没有可用的图片', 'info');
+    return;
+  }
+  addFiles(images);
+  const folder = String(images[0].webkitRelativePath || '').split('/')[0];
+  showToast(
+    ignored > 0
+      ? `已从${folder ? `「${folder}」` : '文件夹'}添加 ${images.length} 张照片，忽略 ${ignored} 个文件`
+      : folder
+        ? `已从「${folder}」添加 ${images.length} 张照片`
+        : `已添加 ${images.length} 张照片`,
+    'success',
+    3200,
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -3632,7 +3677,31 @@ async function exportImageItem(item) {
   }
 }
 
-function triggerDownload(blob, filename) {
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('读取导出文件失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function triggerDownload(blob, filename) {
+  const androidBridge = window.LuokuanAndroid;
+  if (androidBridge && typeof androidBridge.saveFile === 'function') {
+    const dataUrl = await readBlobAsDataUrl(blob);
+    const comma = dataUrl.indexOf(',');
+    const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+    if (!payload) throw new Error('导出文件为空');
+    const saved = androidBridge.saveFile(
+      filename,
+      blob.type || 'application/octet-stream',
+      payload,
+    );
+    if (saved === false) throw new Error('保存到下载目录失败');
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -3683,7 +3752,7 @@ async function exportCurrent() {
   renderExportControls();
   try {
     const { blob, filename } = await exportImageItem(item);
-    triggerDownload(blob, filename);
+    await triggerDownload(blob, filename);
     showToast(`已导出 ${filename}`, 'success');
   } catch (error) {
     console.error('导出失败', error);
@@ -3710,7 +3779,7 @@ async function exportAll() {
   try {
     if (readyItems.length === 1) {
       const result = await exportImageItem(readyItems[0]);
-      triggerDownload(result.blob, result.filename);
+      await triggerDownload(result.blob, result.filename);
       showToast(`已导出 ${result.filename}`, 'success');
     } else {
       const used = new Set();
@@ -3735,7 +3804,7 @@ async function exportAll() {
       if (!entries.length) throw new Error('没有照片成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
       const zip = makeZip(entries);
-      triggerDownload(zip, `落款-水印-${stampForFile()}.zip`);
+      await triggerDownload(zip, `落款-水印-${stampForFile()}.zip`);
       if (failures.length) {
         showToast(
           `已导出 ${entries.length} 张，${failures.length} 张失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
@@ -3777,6 +3846,7 @@ function getSampleFile(sample) {
 }
 
 async function renderLandingSpecimens() {
+  if (ANDROID_APP) return;
   for (const sample of SAMPLES) {
     try {
       const file = await getSampleFile(sample);
@@ -3809,6 +3879,7 @@ function syncSampleButtons() {
 }
 
 async function loadSamplesIntoApp() {
+  if (ANDROID_APP) return;
   if (state.sampleLoading || state.exporting) return;
   state.sampleLoading = true;
   syncSampleButtons();
@@ -3863,10 +3934,21 @@ function hasFiles(event) {
   return Array.from(event.dataTransfer?.types || []).includes('Files');
 }
 
+function supportsFolderSelection() {
+  return typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input');
+}
+
 function bindEvents() {
   dom.heroUpload.addEventListener('click', () => dom.fileInput.click());
+  dom.androidPick?.addEventListener('click', () => dom.fileInput.click());
   dom.railAdd.addEventListener('click', () => {
     if (!state.exporting) dom.fileInput.click();
+  });
+  dom.heroFolder?.addEventListener('click', () => {
+    if (!state.exporting) dom.folderInput?.click();
+  });
+  dom.railFolder?.addEventListener('click', () => {
+    if (!state.exporting) dom.folderInput?.click();
   });
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
@@ -3876,6 +3958,12 @@ function bindEvents() {
     const files = Array.from(dom.fileInput.files || []);
     dom.fileInput.value = '';
     addFiles(files);
+  });
+
+  dom.folderInput?.addEventListener('change', () => {
+    const files = Array.from(dom.folderInput.files || []);
+    dom.folderInput.value = '';
+    addFolderFiles(files);
   });
 
   dom.logoInput.addEventListener('change', () => {
@@ -4002,14 +4090,114 @@ function setupResizeObserver() {
   window.addEventListener('resize', () => applyStageScale());
 }
 
+function setupAndroidExitConfirmation() {
+  if (!ANDROID_APP) return;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'android-exit';
+  overlay.hidden = true;
+  overlay.innerHTML = `
+    <div class="android-exit-card" role="dialog" aria-modal="true" aria-labelledby="androidExitTitle">
+      <div class="android-exit-mark" aria-hidden="true">落</div>
+      <h2 id="androidExitTitle">确定要退出？</h2>
+      <div class="android-exit-actions">
+        <button type="button" class="btn btn-quiet" data-exit-action="cancel">取消</button>
+        <button type="button" class="btn btn-accent" data-exit-action="confirm">退出</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const cancelBtn = overlay.querySelector('[data-exit-action="cancel"]');
+  const confirmBtn = overlay.querySelector('[data-exit-action="confirm"]');
+  let allowExit = false;
+
+  const hide = () => {
+    overlay.hidden = true;
+  };
+  const arm = () => {
+    try {
+      history.pushState({ luokuanExitGuard: Date.now() }, '', location.href);
+    } catch {
+      // Some embedded WebViews do not expose the History API.
+    }
+  };
+  const show = () => {
+    if (allowExit) return;
+    overlay.hidden = false;
+    cancelBtn?.focus({ preventScroll: true });
+  };
+  const tryExit = () => {
+    allowExit = true;
+    hide();
+    const bridges = [
+      () => window.LuokuanAndroid?.exitApp?.(),
+      () => window.Android?.exitApp?.(),
+      () => window.Android?.exit?.(),
+      () => window.Android?.finish?.(),
+      () => window.Android?.close?.(),
+      () => window.Android?.closeApp?.(),
+      () => window.android?.exitApp?.(),
+      () => window.android?.finish?.(),
+      () => window.AndroidBridge?.exitApp?.(),
+      () => window.Capacitor?.Plugins?.App?.exitApp?.(),
+      () => navigator.app?.exitApp?.(),
+    ];
+    for (const bridge of bridges) {
+      try {
+        bridge();
+      } catch {
+        // Try the next common WebView exit bridge.
+      }
+    }
+    try {
+      window.close();
+    } catch {
+      // Fall through to the browser default/next hardware back.
+    }
+    // If the host lets the next hardware back finish the activity, this is
+    // only a gentle fallback and disappears if window.close/bridge succeeded.
+    window.setTimeout(() => {
+      if (!allowExit || document.hidden) return;
+      showToast('若应用没有退出，请再按一次返回键', 'info', 3200);
+    }, 450);
+  };
+
+  cancelBtn?.addEventListener('click', hide);
+  confirmBtn?.addEventListener('click', tryExit);
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) hide();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !overlay.hidden) hide();
+  });
+  window.addEventListener('popstate', () => {
+    if (allowExit) return;
+    show();
+    arm();
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (allowExit) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+  arm();
+}
+
 /* ------------------------------------------------------------------ */
 /* Boot                                                                */
 /* ------------------------------------------------------------------ */
 
 function init() {
+  if (ANDROID_APP) document.documentElement.classList.add('android-app');
+  if (!supportsFolderSelection()) {
+    if (dom.heroFolder) dom.heroFolder.hidden = true;
+    if (dom.railFolder) dom.railFolder.hidden = true;
+  }
   hydrateIcons();
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   bindEvents();
+  setupAndroidExitConfirmation();
   updateView();
   renderExportControls();
   setupResizeObserver();
