@@ -1,0 +1,845 @@
+import { insertDefaultLineBreak, normalizeElementGroups } from './element-groups.js';
+
+export const CONFIG_KEY = 'luokuan.config.v1';
+
+export const DEFAULT_CONFIG = {
+  style: 'frame',
+  board: {
+    ratio: 'original',
+    zone: 'bottom',
+    padding: 6,
+    radius: 3.5,
+    shadow: 35,
+  },
+  frame: {
+    kind: 'full',
+    side: 'bottom',
+    fullMode: 'equal',
+    fullWidth: 6,
+    fullThinWidth: 3.8,
+    fullInfoWidth: 10,
+    singleWidth: 8.5,
+    zone: 'bottom',
+  },
+  overlay: {
+    inset: 4.5,
+    tone: 'auto',
+  },
+  typography: {
+    fontId: 'mixed',
+  },
+  paperPreset: 'ivory',
+  paperAccent: 0,
+  paperBlur: 50,
+  paperColor: '#F3EEE4',
+  inkColor: '#26231F',
+  logo: {
+    mode: 'auto',
+    brand: null,
+    scale: 1,
+    prevMode: 'auto',
+    text: '',
+    font: 'mashan',
+  },
+  elements: {
+    model: true,
+    lens: true,
+    focal: true,
+    aperture: true,
+    shutter: true,
+    iso: true,
+    date: false,
+  },
+  customTexts: [{ id: 'custom-1', text: '© 2026 你的名字' }],
+  customPatterns: [],
+  extraFields: [],
+  fieldStyles: {},
+  elementGroupsVersion: 2,
+  elementGroups: [
+    {
+      id: 'main',
+      name: '主元素组',
+      x: 0,
+      y: 100,
+      orientation: 'horizontal',
+      align: 'left',
+      tokens: [
+        { type: 'element', id: 'logo' },
+        { type: 'separator', id: 'sep-main-logo', glyph: '|' },
+        { type: 'element', id: 'model' },
+        { type: 'separator', id: 'sep-main-model', glyph: '·' },
+        { type: 'element', id: 'custom:custom-1' },
+        { type: 'break', id: 'break-main-identity' },
+        { type: 'element', id: 'lens' },
+        { type: 'separator', id: 'sep-main-lens', glyph: '·' },
+        { type: 'element', id: 'focal' },
+        { type: 'separator', id: 'sep-main-focal', glyph: '·' },
+        { type: 'element', id: 'aperture' },
+        { type: 'separator', id: 'sep-main-aperture', glyph: '·' },
+        { type: 'element', id: 'shutter' },
+        { type: 'separator', id: 'sep-main-shutter', glyph: '·' },
+        { type: 'element', id: 'iso' },
+      ],
+    },
+  ],
+  output: {
+    format: 'jpeg',
+    quality: 1,
+    qualityVersion: 2,
+    keepExif: false,
+    keepGps: false,
+  },
+};
+
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const HEX = /^#[0-9a-f]{6}$/i;
+const LOGO_MODES = new Set(['auto', 'library', 'upload', 'text', 'none']);
+const BOARD_RATIOS = ['original', '1:1', '4:5', '3:4', '2:3', '3:2', '16:9', '9:16'];
+const LOGO_FONT_IDS = ['mashan', 'longcang', 'greatvibes', 'allura'];
+
+function clampNumber(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, number));
+}
+
+function pick(value, valid, fallback) {
+  return valid.includes(value) ? value : fallback;
+}
+
+const PAPER_PRESET_COLORS = {
+  ivory: '#F3EEE4',
+  white: '#FFFFFF',
+  fog: '#D8D2C6',
+  charcoal: '#201F1C',
+  pine: '#2E3B35',
+  clay: '#CBA98F',
+  auto: '#E9E1D4',
+  blur: '#2F3531',
+};
+
+const CUSTOM_TEXT_LIMIT = 8;
+export const CUSTOM_PATTERN_LIMIT = 8;
+const EXTRA_FIELD_LIMIT = 24;
+const FIELD_WEIGHTS = [300, 400, 500, 600, 700];
+const FIELD_STYLE_KEY = /^(?:model|lens|focal|aperture|shutter|iso|date|custom:[A-Za-z0-9_-]{1,60}|exif:(?:exif|makerNotes|system):[^\u0000-\u001f]{1,200})$/;
+const FIELD_FONT_VALUES = ['mixed', 'sans', 'serif', 'mono'];
+const FIELD_FONT_LOGO_IDS = ['mashan', 'longcang', 'greatvibes', 'allura'];
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Sanitizes custom text entries (new schema) while preserving stable ids. */
+export function sanitizeCustomTexts(list) {
+  const result = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (result.length >= CUSTOM_TEXT_LIMIT) break;
+    const source = isPlainObject(entry) ? entry : { text: String(entry ?? '') };
+    const rawId = typeof source.id === 'string' ? source.id : '';
+    let id = /^[A-Za-z0-9_-]{1,60}$/.test(rawId) ? rawId : `custom-${result.length + 1}`;
+    while (seen.has(id)) id = `${id}-${result.length + 1}`;
+    seen.add(id);
+    const text = typeof source.text === 'string' ? source.text.replace(/\s+/g, ' ').slice(0, 48) : '';
+    result.push({ id, text });
+  }
+  return result;
+}
+
+/** Sanitizes user-uploaded decorative patterns. Image data lives in IndexedDB. */
+export function sanitizeCustomPatterns(list) {
+  const result = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (result.length >= CUSTOM_PATTERN_LIMIT) break;
+    if (!isPlainObject(entry)) continue;
+    const rawId = typeof entry.id === 'string' ? entry.id : '';
+    let id = /^[A-Za-z0-9_-]{1,60}$/.test(rawId) ? rawId : `pattern-${result.length + 1}`;
+    while (seen.has(id)) id = `${id}-${result.length + 1}`;
+    seen.add(id);
+    const name =
+      typeof entry.name === 'string' && entry.name.trim()
+        ? entry.name.trim().slice(0, 48)
+        : `自定义图案 ${result.length + 1}`;
+    result.push({
+      id,
+      name,
+      scale: clampNumber(entry.scale, 0.4, 2, 1),
+    });
+  }
+  return result;
+}
+
+/** Sanitizes user-selected extra EXIF fields. Unknown keys are ignored. */
+export function sanitizeExtraFields(list) {
+  const result = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (result.length >= EXTRA_FIELD_LIMIT || !isPlainObject(entry)) continue;
+    const source = ['makerNotes', 'system'].includes(entry.source) ? entry.source : 'exif';
+    const key = typeof entry.key === 'string' ? entry.key.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 200) : '';
+    if (!key) continue;
+    const id = `${source}:${key}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label =
+      typeof entry.label === 'string' && entry.label.trim()
+        ? entry.label.trim().slice(0, 80)
+        : key.split('.').pop().slice(0, 80);
+    result.push({ id, source, key, label, enabled: entry.enabled !== false });
+  }
+  return result;
+}
+
+/** Sanitizes per-field typography/color overrides. */
+export function sanitizeFieldStyles(raw) {
+  const result = {};
+  if (!isPlainObject(raw)) return result;
+  for (const [key, style] of Object.entries(raw)) {
+    if (!FIELD_STYLE_KEY.test(key) || !isPlainObject(style)) continue;
+    const next = {};
+    if (style.size !== undefined) {
+      next.size = clampNumber(style.size, 0.5, 2, 1);
+    }
+    if (style.weight !== undefined) {
+      const weight = Number(style.weight);
+      next.weight = FIELD_WEIGHTS.includes(weight) ? weight : 'auto';
+    }
+    if (style.colorFollow !== undefined) {
+      next.colorFollow = style.colorFollow !== false;
+    }
+    if (typeof style.color === 'string' && HEX.test(style.color)) {
+      next.color = style.color.toUpperCase();
+    }
+    if (style.fontFollow !== undefined) {
+      next.fontFollow = style.fontFollow !== false;
+    }
+    if (typeof style.font === 'string') {
+      const font = style.font;
+      if (
+        FIELD_FONT_VALUES.includes(font) ||
+        (font.startsWith('logo:') && FIELD_FONT_LOGO_IDS.includes(font.slice(5))) ||
+        /^user:[A-Za-z0-9_-]{1,80}$/.test(font)
+      ) {
+        next.font = font;
+      }
+    }
+    if (Object.keys(next).length) result[key] = next;
+  }
+  return result;
+}
+
+export function mergeConfig(raw) {
+  const base = clone(DEFAULT_CONFIG);
+  if (!raw || typeof raw !== 'object') return base;
+  // When a legacy template has no groups, normalizeElementGroups() must build
+  // one from the merged elements/order instead of keeping the static default.
+  const rawHasGroups = Array.isArray(raw.elementGroups) && raw.elementGroups.some((entry) => entry && typeof entry === 'object');
+  base.elementGroups = Array.isArray(raw.elementGroups) ? clone(raw.elementGroups) : [];
+  base.elementGroupsVersion = 2;
+
+  // Early builds called the overlay style "caption"; migrate it silently.
+  const style = raw.style === 'caption' ? 'overlay' : raw.style;
+  base.style = pick(style, ['frame', 'overlay', 'board'], base.style);
+
+  if (raw.frame && typeof raw.frame === 'object') {
+    base.frame.kind = pick(raw.frame.kind, ['full', 'single'], base.frame.kind);
+    base.frame.side = pick(raw.frame.side, ['top', 'right', 'bottom', 'left'], base.frame.side);
+    base.frame.zone = pick(raw.frame.zone, ['top', 'right', 'bottom', 'left'], base.frame.zone);
+    base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'weighted'], base.frame.fullMode);
+    base.frame.fullWidth = clampNumber(raw.frame.fullWidth, 4, 11.5, base.frame.fullWidth);
+    base.frame.fullThinWidth = clampNumber(raw.frame.fullThinWidth, 2.5, 5.5, base.frame.fullThinWidth);
+    base.frame.fullInfoWidth = clampNumber(raw.frame.fullInfoWidth, 8, 18, base.frame.fullInfoWidth);
+    base.frame.singleWidth = clampNumber(raw.frame.singleWidth, 6, 14, base.frame.singleWidth);
+  }
+
+  if (raw.overlay && typeof raw.overlay === 'object') {
+    base.overlay.inset = clampNumber(raw.overlay.inset, 2.5, 9, base.overlay.inset);
+    base.overlay.tone = pick(raw.overlay.tone, ['auto', 'light', 'dark', 'custom'], base.overlay.tone);
+  }
+
+  if (raw.board && typeof raw.board === 'object') {
+    base.board.ratio = pick(raw.board.ratio, BOARD_RATIOS, base.board.ratio);
+    base.board.zone = pick(raw.board.zone, ['top', 'bottom'], base.board.zone);
+    base.board.padding = clampNumber(raw.board.padding, 2, 14, base.board.padding);
+    base.board.radius = clampNumber(raw.board.radius, 0, 12, base.board.radius);
+    base.board.shadow = clampNumber(raw.board.shadow, 0, 100, base.board.shadow);
+  }
+
+  if (raw.typography && typeof raw.typography === 'object') {
+    const fontId = raw.typography.fontId;
+    if (
+      typeof fontId === 'string' &&
+      /^(mixed|sans|serif|mono|user:[A-Za-z0-9_-]{1,80})$/.test(fontId)
+    ) {
+      base.typography.fontId = fontId;
+    }
+  }
+
+  if (typeof raw.paperColor === 'string' && HEX.test(raw.paperColor)) {
+    base.paperColor = raw.paperColor.toUpperCase();
+  }
+  if (typeof raw.inkColor === 'string' && HEX.test(raw.inkColor)) {
+    base.inkColor = raw.inkColor.toUpperCase();
+  }
+
+  const validPaperPresets = [...Object.keys(PAPER_PRESET_COLORS), 'custom'];
+  if (typeof raw.paperPreset === 'string' && validPaperPresets.includes(raw.paperPreset)) {
+    base.paperPreset = raw.paperPreset;
+  } else {
+    const matchedPreset = Object.entries(PAPER_PRESET_COLORS).find(
+      ([, paper]) => paper === base.paperColor,
+    );
+    base.paperPreset = matchedPreset ? matchedPreset[0] : 'custom';
+  }
+  if (base.paperPreset !== 'custom') {
+    base.paperColor = PAPER_PRESET_COLORS[base.paperPreset];
+  }
+  if (raw.paperAccent !== undefined) {
+    base.paperAccent = clampNumber(Math.trunc(Number(raw.paperAccent)), 0, 4, 0);
+  }
+  if (raw.paperBlur !== undefined) {
+    base.paperBlur = clampNumber(raw.paperBlur, 0, 100, 50);
+  }
+
+  if (raw.logo && typeof raw.logo === 'object') {
+    base.logo.mode = LOGO_MODES.has(raw.logo.mode) ? raw.logo.mode : base.logo.mode;
+    base.logo.prevMode = pick(raw.logo.prevMode, ['auto', 'library', 'upload', 'text'], 'auto');
+    base.logo.brand = typeof raw.logo.brand === 'string' && raw.logo.brand ? raw.logo.brand : null;
+    base.logo.scale = clampNumber(raw.logo.scale, 0.5, 2, base.logo.scale);
+    base.logo.text =
+      typeof raw.logo.text === 'string'
+        ? raw.logo.text.replace(/\s+/g, ' ').slice(0, 40)
+        : base.logo.text;
+    base.logo.font =
+      LOGO_FONT_IDS.includes(raw.logo.font) ||
+      (typeof raw.logo.font === 'string' && /^user:[A-Za-z0-9_-]{1,80}$/.test(raw.logo.font))
+        ? raw.logo.font
+        : base.logo.font;
+  }
+
+  if (raw.elements && typeof raw.elements === 'object') {
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+      base.elements[key] = typeof raw.elements[key] === 'boolean' ? raw.elements[key] : base.elements[key];
+    }
+    const hasGranular = ['focal', 'aperture', 'shutter', 'iso'].some(
+      (key) => typeof raw.elements[key] === 'boolean',
+    );
+    if (!hasGranular && typeof raw.elements.exposure === 'boolean') {
+      for (const key of ['focal', 'aperture', 'shutter', 'iso']) {
+        base.elements[key] = raw.elements.exposure;
+      }
+    }
+  }
+
+  if (Array.isArray(raw.customTexts)) {
+    base.customTexts = sanitizeCustomTexts(raw.customTexts);
+  } else if (raw.elements && raw.elements.custom === false) {
+    base.customTexts = [];
+  } else if (typeof raw.customText === 'string') {
+    base.customTexts = raw.customText.trim()
+      ? sanitizeCustomTexts([{ id: 'custom-1', text: raw.customText }])
+      : [];
+  }
+
+  if (Array.isArray(raw.customPatterns)) {
+    base.customPatterns = sanitizeCustomPatterns(raw.customPatterns);
+  }
+
+  if (Array.isArray(raw.extraFields)) {
+    base.extraFields = sanitizeExtraFields(raw.extraFields);
+  }
+
+  if (raw.fieldStyles && typeof raw.fieldStyles === 'object') {
+    const rawStyles = { ...raw.fieldStyles };
+    if (rawStyles.exposure && typeof rawStyles.exposure === 'object') {
+      for (const key of ['focal', 'aperture', 'shutter', 'iso']) {
+        if (!rawStyles[key]) rawStyles[key] = rawStyles.exposure;
+      }
+      delete rawStyles.exposure;
+    }
+    base.fieldStyles = sanitizeFieldStyles(rawStyles);
+  }
+
+  if (raw.output && typeof raw.output === 'object') {
+    base.output.format = pick(raw.output.format, ['jpeg', 'png', 'webp'], base.output.format);
+    base.output.quality = clampNumber(raw.output.quality, 0.6, 1, base.output.quality);
+    // The old default was 92%. Migrate it once to the new 100% default while
+    // preserving any other quality the user chose.
+    if (!(Number(raw.output.qualityVersion) >= 2) && Math.abs(base.output.quality - 0.92) < 0.0001) {
+      base.output.quality = 1;
+    }
+    base.output.qualityVersion = 2;
+    base.output.keepExif = raw.output.keepExif === true;
+    base.output.keepGps = raw.output.keepGps === true;
+  }
+
+  // Groups replace the old align/free plus logo-text separation controls. Derive
+  // a sensible fallback position so legacy templates keep their approximate
+  // placement; the old text order becomes the initial token order.
+  let legacyX = 0;
+  let legacyY = 100;
+  if (raw.free && typeof raw.free === 'object') {
+    const x = Number(raw.free.x);
+    const y = Number(raw.free.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      legacyX = x * 100;
+      legacyY = y * 100;
+    }
+  } else {
+    const legacyAlign = pick(raw.align, ['left', 'center', 'right'], 'left');
+    legacyX = legacyAlign === 'center' ? 50 : legacyAlign === 'right' ? 100 : 0;
+    legacyY = base.style === 'overlay' ? (raw.frame?.zone === 'top' ? 0 : 100) : 50;
+  }
+  normalizeElementGroups(base, {
+    legacyOrder: Array.isArray(raw.textOrder) ? raw.textOrder : [],
+    fallbackMainPosition: { x: legacyX, y: legacyY },
+    lineBreak: raw.textFlow?.enabled !== true,
+    // The old global text alignment becomes each group's own alignment.
+    defaultAlign: pick(raw.textAlign, ['left', 'center', 'right'], 'left'),
+  });
+
+  // Element groups created before line-break tokens existed are migrated once
+  // to the familiar two-row layout. Later user edits are preserved because the
+  // version travels with the configuration.
+  if (rawHasGroups && !(Number(raw.elementGroupsVersion) >= 2)) {
+    insertDefaultLineBreak(base.elementGroups[0]);
+  }
+
+  return base;
+}
+
+export function loadConfig() {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    if (!raw) return mergeConfig(null);
+    return mergeConfig(JSON.parse(raw));
+  } catch {
+    return mergeConfig(null);
+  }
+}
+
+export function saveConfig(config) {
+  try {
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Custom logo storage — IndexedDB first, localStorage as a fallback.  */
+/* ------------------------------------------------------------------ */
+
+const DB_NAME = 'luokuan-studio';
+const STORE_NAME = 'assets';
+const FONTS_STORE_NAME = 'fonts';
+const PHOTOS_STORE_NAME = 'photos';
+const PRESETS_STORE_NAME = 'presets';
+const DB_VERSION = 3;
+const LOGO_KEY = 'user-logo';
+const LOGO_LS_KEY = 'luokuan.userLogo.v1';
+let dbPromise = null;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable'));
+      return;
+    }
+    let request;
+    try {
+      request = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(FONTS_STORE_NAME)) {
+        db.createObjectStore(FONTS_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(PHOTOS_STORE_NAME)) {
+        db.createObjectStore(PHOTOS_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(PRESETS_STORE_NAME)) {
+        db.createObjectStore(PRESETS_STORE_NAME, { keyPath: 'id' });
+      }
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => reject(request.error || new Error('IndexedDB open failed'));
+    request.onblocked = () => reject(new Error('IndexedDB is blocked'));
+  }).catch((error) => {
+    dbPromise = null;
+    throw error;
+  });
+  return dbPromise;
+}
+
+function idbRequest(storeName, mode, operation) {
+  return openDB().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        let tx;
+        try {
+          tx = db.transaction(storeName, mode);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        const store = tx.objectStore(storeName);
+        let request;
+        try {
+          request = operation(store);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        tx.oncomplete = () => resolve(request?.result);
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      }),
+  );
+}
+
+function withTimeout(promise, ms = 2200) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Storage operation timed out')), ms);
+    }),
+  ]);
+}
+
+function sanitizeAsset(asset) {
+  if (!asset || typeof asset !== 'object') return null;
+  if (typeof asset.dataUrl !== 'string' || !asset.dataUrl.startsWith('data:image/')) return null;
+  const aspect = Number(asset.aspect);
+  if (!Number.isFinite(aspect) || aspect <= 0) return null;
+  return {
+    dataUrl: asset.dataUrl,
+    aspect,
+    name: typeof asset.name === 'string' ? asset.name.slice(0, 120) : '自定义标识',
+    kind: typeof asset.kind === 'string' ? asset.kind : 'image',
+  };
+}
+
+export async function loadUserLogo() {
+  try {
+    const stored = await withTimeout(idbRequest(STORE_NAME, 'readonly', (store) => store.get(LOGO_KEY)));
+    const asset = sanitizeAsset(stored);
+    if (asset) return asset;
+  } catch {
+    /* fall through to localStorage */
+  }
+  try {
+    const raw = localStorage.getItem(LOGO_LS_KEY);
+    if (raw) return sanitizeAsset(JSON.parse(raw));
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+/**
+ * Persists a user-uploaded logo and reports how it was stored.
+ * @returns {Promise<{persisted: boolean, method: 'indexeddb'|'localstorage'|'memory'}>}
+ */
+export async function saveUserLogo(asset) {
+  const cleanAsset = sanitizeAsset(asset);
+  if (!cleanAsset) return { persisted: false, method: 'memory' };
+  try {
+    await withTimeout(idbRequest(STORE_NAME, 'readwrite', (store) => store.put(cleanAsset, LOGO_KEY)));
+    return { persisted: true, method: 'indexeddb' };
+  } catch {
+    /* fall through */
+  }
+  try {
+    localStorage.setItem(LOGO_LS_KEY, JSON.stringify(cleanAsset));
+    return { persisted: true, method: 'localstorage' };
+  } catch {
+    return { persisted: false, method: 'memory' };
+  }
+}
+
+export async function removeUserLogo() {
+  try {
+    await withTimeout(idbRequest(STORE_NAME, 'readwrite', (store) => store.delete(LOGO_KEY)));
+  } catch {
+    /* ignore */
+  }
+  try {
+    localStorage.removeItem(LOGO_LS_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* User-uploaded custom patterns — IndexedDB, one array record.         */
+/* ------------------------------------------------------------------ */
+
+const CUSTOM_PATTERNS_KEY = 'custom-patterns';
+const CUSTOM_PATTERNS_LS_KEY = 'luokuan.customPatterns.v1';
+
+function sanitizePatternAsset(asset) {
+  const base = sanitizeAsset(asset);
+  const id = String(asset?.id || '');
+  if (!base || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return null;
+  return {
+    id,
+    ...base,
+    name: typeof asset?.name === 'string' && asset.name.trim() ? asset.name.trim().slice(0, 48) : '自定义图案',
+  };
+}
+
+export async function loadCustomPatternAssets() {
+  try {
+    const stored = await withTimeout(
+      idbRequest(STORE_NAME, 'readonly', (store) => store.get(CUSTOM_PATTERNS_KEY)),
+    );
+    if (Array.isArray(stored)) {
+      return stored.map(sanitizePatternAsset).filter(Boolean);
+    }
+  } catch {
+    /* fall through to localStorage */
+  }
+  try {
+    const raw = localStorage.getItem(CUSTOM_PATTERNS_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(sanitizePatternAsset).filter(Boolean);
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+export async function saveCustomPatternAssets(assets) {
+  const clean = (Array.isArray(assets) ? assets : [])
+    .map(sanitizePatternAsset)
+    .filter(Boolean);
+  try {
+    await withTimeout(
+      idbRequest(STORE_NAME, 'readwrite', (store) => store.put(clean, CUSTOM_PATTERNS_KEY)),
+    );
+    return { persisted: true, method: 'indexeddb' };
+  } catch {
+    /* fall through */
+  }
+  try {
+    localStorage.setItem(CUSTOM_PATTERNS_LS_KEY, JSON.stringify(clean));
+    return { persisted: true, method: 'localstorage' };
+  } catch {
+    return { persisted: false, method: 'memory' };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* User-uploaded fonts — IndexedDB only (files can be several MB).      */
+/* ------------------------------------------------------------------ */
+
+function sanitizeFontRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const id = String(record.id || '');
+  const family = String(record.family || '');
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(id)) return null;
+  if (!/^[A-Za-z][A-Za-z0-9-]{2,63}$/.test(family)) return null;
+  if (!(record.blob instanceof Blob) || !record.blob.size) return null;
+  return {
+    id,
+    name: String(record.name || '自定义字体').slice(0, 80),
+    family,
+    size: Number(record.size) || record.blob.size,
+    format: String(record.format || '').slice(0, 12),
+    addedAt: Number(record.addedAt) || Date.now(),
+    blob: record.blob,
+  };
+}
+
+/** Returns all persisted custom fonts, newest last. */
+export async function loadUserFonts() {
+  try {
+    const records = await withTimeout(
+      idbRequest(FONTS_STORE_NAME, 'readonly', (store) => store.getAll()),
+      4500,
+    );
+    if (!Array.isArray(records)) return [];
+    return records.map(sanitizeFontRecord).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserFont(record) {
+  const clean = sanitizeFontRecord(record);
+  if (!clean) return false;
+  try {
+    await withTimeout(
+      idbRequest(FONTS_STORE_NAME, 'readwrite', (store) => store.put(clean, clean.id)),
+      5000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteUserFont(id) {
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(String(id || ''))) return false;
+  try {
+    await withTimeout(
+      idbRequest(FONTS_STORE_NAME, 'readwrite', (store) => store.delete(id)),
+      3000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Uploaded photos — IndexedDB so the working set survives a refresh.  */
+/* A Blob is stored verbatim; metadata is re-read on the next load.    */
+/* ------------------------------------------------------------------ */
+
+const PHOTO_ID = /^photo-[A-Za-z0-9_-]{3,120}$/;
+
+function sanitizePhotoRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const id = String(record.id || '');
+  if (!PHOTO_ID.test(id)) return null;
+  if (!(record.blob instanceof Blob) || !record.blob.size) return null;
+  return {
+    id,
+    name: String(record.name || '照片').slice(0, 180),
+    type: String(record.type || record.blob.type || '').slice(0, 80),
+    size: Number(record.size) || record.blob.size,
+    addedAt: Number(record.addedAt) || Date.now(),
+    blob: record.blob,
+  };
+}
+
+/** Returns persisted user photos, oldest first. */
+export async function loadUserPhotos() {
+  try {
+    const records = await withTimeout(
+      idbRequest(PHOTOS_STORE_NAME, 'readonly', (store) => store.getAll()),
+      9000,
+    );
+    if (!Array.isArray(records)) return [];
+    return records.map(sanitizePhotoRecord).filter(Boolean).sort((a, b) => a.addedAt - b.addedAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserPhoto(record) {
+  const clean = sanitizePhotoRecord(record);
+  if (!clean) return false;
+  try {
+    await withTimeout(
+      idbRequest(PHOTOS_STORE_NAME, 'readwrite', (store) => store.put(clean)),
+      15000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteUserPhoto(id) {
+  if (!PHOTO_ID.test(String(id || ''))) return false;
+  try {
+    await withTimeout(
+      idbRequest(PHOTOS_STORE_NAME, 'readwrite', (store) => store.delete(id)),
+      4000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Saved watermark presets — IndexedDB, same database as the assets.   */
+/* Automatic modes (logo / paper accent / blur / tone) stay automatic; */
+/* only the mode plus choices such as the accent ordinal are stored.   */
+/* ------------------------------------------------------------------ */
+
+const PRESET_ID = /^[A-Za-z0-9_-]{3,90}$/;
+
+function sanitizePresetRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const id = String(record.id || '');
+  if (!PRESET_ID.test(id)) return null;
+  const name = String(record.name || '').trim().slice(0, 40);
+  if (!name) return null;
+  const config = mergeConfig(record.config || {});
+  // Never freeze a brand that was merely resolved by automatic logo mode.
+  if (config.logo?.mode === 'auto') config.logo.brand = null;
+  return {
+    id,
+    name,
+    createdAt: Number(record.createdAt) || Date.now(),
+    updatedAt: Number(record.updatedAt) || Number(record.createdAt) || Date.now(),
+    config,
+  };
+}
+
+/** Returns saved presets, newest first. */
+export async function loadUserPresets() {
+  try {
+    const records = await withTimeout(
+      idbRequest(PRESETS_STORE_NAME, 'readonly', (store) => store.getAll()),
+      5000,
+    );
+    if (!Array.isArray(records)) return [];
+    return records
+      .map(sanitizePresetRecord)
+      .filter(Boolean)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserPreset(record) {
+  const clean = sanitizePresetRecord(record);
+  if (!clean) return false;
+  try {
+    await withTimeout(
+      idbRequest(PRESETS_STORE_NAME, 'readwrite', (store) => store.put(clean)),
+      5000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteUserPreset(id) {
+  if (!PRESET_ID.test(String(id || ''))) return false;
+  try {
+    await withTimeout(
+      idbRequest(PRESETS_STORE_NAME, 'readwrite', (store) => store.delete(id)),
+      3500,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,1553 @@
+import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
+import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
+
+/* ------------------------------------------------------------------ */
+/* 落款 · canvas watermark renderer                                    */
+/* ------------------------------------------------------------------ */
+
+export const FONT_SANS =
+  '"Avenir Next", "Helvetica Neue", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+export const FONT_SERIF =
+  '"Iowan Old Style", "Baskerville", "Songti SC", "STSong", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif';
+export const FONT_MONO =
+  '"SFMono-Regular", "JetBrains Mono", "Cascadia Mono", "Roboto Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace';
+
+export const PREVIEW_MAX_EDGE = 1800;
+
+/** Built-in font pairings. "mixed" reproduces the original sans + serif look. */
+export const BUILTIN_FONTS = [
+  {
+    id: 'mixed',
+    name: '默认搭配',
+    note: '黑体参数 + 宋体署名',
+    sample: '落款 Aa',
+    sans: FONT_SANS,
+    serif: FONT_SERIF,
+  },
+  {
+    id: 'sans',
+    name: '现代黑体',
+    note: '干净、克制',
+    sample: '落款 Aa',
+    sans: FONT_SANS,
+    serif: FONT_SANS,
+  },
+  {
+    id: 'serif',
+    name: '文艺衬线',
+    note: '书卷、编辑感',
+    sample: '落款 Aa',
+    sans: FONT_SERIF,
+    serif: FONT_SERIF,
+  },
+  {
+    id: 'mono',
+    name: '等宽字体',
+    note: '参数、技术感',
+    sample: '落款 Aa',
+    sans: FONT_MONO,
+    serif: FONT_MONO,
+  },
+];
+
+/**
+ * Resolve a saved font id (built-in or "user:<id>") into the two families the
+ * renderer uses for sans and serif slots. Unknown custom ids fall back safely.
+ */
+/** Bundled calligraphy fonts offered when the logo mode is plain text. */
+export const TEXT_LOGO_FONTS = [
+  {
+    id: 'mashan',
+    name: '马善政毛笔楷书',
+    note: '中文毛笔楷书',
+    family: '"Ma Shan Zheng", "STKaiti", "KaiTi", serif',
+    loadFamily: 'Ma Shan Zheng',
+  },
+  {
+    id: 'longcang',
+    name: '龙藏行书',
+    note: '中文行草',
+    family: '"Long Cang", "Ma Shan Zheng", "STKaiti", cursive',
+    loadFamily: 'Long Cang',
+  },
+  {
+    id: 'greatvibes',
+    name: 'Great Vibes',
+    note: '英文花体',
+    family: '"Great Vibes", "Snell Roundhand", cursive',
+    loadFamily: 'Great Vibes',
+  },
+  {
+    id: 'allura',
+    name: 'Allura',
+    note: '英文手写',
+    family: '"Allura", "Snell Roundhand", cursive',
+    loadFamily: 'Allura',
+  },
+];
+
+/**
+ * Resolves the logo font setting (built-in id or `user:<id>`) to a CSS font
+ * family stack usable by both canvas and the inspector preview.
+ */
+export function resolveLogoFontFamily(fontId, userFonts = []) {
+  const fallback = TEXT_LOGO_FONTS[0].family;
+  if (typeof fontId === 'string' && fontId.startsWith('user:')) {
+    const id = fontId.slice(5);
+    const record = Array.isArray(userFonts) ? userFonts.find((font) => font.id === id) : null;
+    if (record?.family) {
+      const safeFamily = String(record.family).replace(/["';{}<>]/g, '');
+      return `"${safeFamily}", ${fallback}`;
+    }
+    return fallback;
+  }
+  const font = TEXT_LOGO_FONTS.find((candidate) => candidate.id === fontId) || TEXT_LOGO_FONTS[0];
+  return font.family;
+}
+
+/** Primary family name of a logo font, useful for `document.fonts.load`. */
+export function logoFontLoadFamily(fontId, userFonts = []) {
+  if (typeof fontId === 'string' && fontId.startsWith('user:')) {
+    const id = fontId.slice(5);
+    const record = Array.isArray(userFonts) ? userFonts.find((font) => font.id === id) : null;
+    if (record?.family) return record.family;
+  }
+  const font = TEXT_LOGO_FONTS.find((candidate) => candidate.id === fontId) || TEXT_LOGO_FONTS[0];
+  return font.loadFamily;
+}
+
+export function resolveFontFamilies(fontId, userFonts = []) {
+  if (typeof fontId === 'string' && fontId.startsWith('user:')) {
+    const id = fontId.slice(5);
+    const record = Array.isArray(userFonts) ? userFonts.find((font) => font.id === id) : null;
+    if (record?.family) {
+      const safeFamily = String(record.family).replace(/["';{}<>]/g, '');
+      const stack = `"${safeFamily}", ${FONT_SANS}`;
+      return { sans: stack, serif: stack, id: fontId, custom: true };
+    }
+  }
+  const font = BUILTIN_FONTS.find((candidate) => candidate.id === fontId) || BUILTIN_FONTS[0];
+  return { sans: font.sans, serif: font.serif, id: font.id, custom: false };
+}
+
+/** Resolves `logo:*` / `user:*` field-font ids into canvas-ready stacks. */
+export function buildFieldFontMap(userFonts = []) {
+  const map = {};
+  for (const font of TEXT_LOGO_FONTS) map[`logo:${font.id}`] = font.family;
+  for (const font of Array.isArray(userFonts) ? userFonts : []) {
+    if (!font?.id || !font?.family) continue;
+    const safe = String(font.family).replace(/["'\\;{}<>]/g, '');
+    if (safe) map[`user:${font.id}`] = `"${safe}", ${FONT_SANS}`;
+  }
+  return map;
+}
+
+export const PALETTES = [
+  { id: 'ivory', name: '暖白', paper: '#F3EEE4', ink: '#26231F', type: 'solid' },
+  { id: 'white', name: '纯白', paper: '#FFFFFF', ink: '#1F1D1A', type: 'solid' },
+  { id: 'fog', name: '雾灰', paper: '#D8D2C6', ink: '#25231F', type: 'solid' },
+  { id: 'charcoal', name: '墨黑', paper: '#201F1C', ink: '#F1EBDD', type: 'solid' },
+  { id: 'pine', name: '松墨', paper: '#2E3B35', ink: '#EEE8DA', type: 'solid' },
+  { id: 'clay', name: '陶土', paper: '#CBA98F', ink: '#2A211B', type: 'solid' },
+  // The fallback colours below pair with a light / dark frame. The actual
+  // border pixels are generated from the photo when rendering.
+  { id: 'auto', name: '自动强调', paper: '#E9E1D4', ink: '#26231F', type: 'auto' },
+  { id: 'blur', name: '虚化渐变', paper: '#2F3531', ink: '#F7F1E6', type: 'blur' },
+];
+
+export function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function normalizeHex(value, fallback = '#000000') {
+  const text = String(value || '').trim();
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toUpperCase() : fallback;
+}
+
+export function hexToRgb(value) {
+  const hex = normalizeHex(value);
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16),
+  };
+}
+
+export function withAlpha(value, alpha) {
+  const { r, g, b } = hexToRgb(value);
+  return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1)})`;
+}
+
+export function relativeLuminance(value) {
+  const { r, g, b } = hexToRgb(value);
+  const linear = [r, g, b].map((channel) => {
+    const s = channel / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+export function isLightColor(value) {
+  return relativeLuminance(value) > 0.42;
+}
+
+export function readableInk(paper) {
+  return isLightColor(paper) ? '#26231F' : '#F1EBDD';
+}
+
+function rgbToHsl(r, g, b) {
+  const red = r / 255;
+  const green = g / 255;
+  const blue = b / 255;
+  const max = Math.max(red, green, blue);
+  const min = Math.min(red, green, blue);
+  const lightness = (max + min) / 2;
+  if (max === min) return [0, 0, lightness];
+  const delta = max - min;
+  const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let hue;
+  if (max === red) hue = (green - blue) / delta + (green < blue ? 6 : 0);
+  else if (max === green) hue = (blue - red) / delta + 2;
+  else hue = (red - green) / delta + 4;
+  return [hue * 60, saturation, lightness];
+}
+
+function hslToHex(hue, saturation, lightness) {
+  const h = ((hue % 360) + 360) % 360;
+  const s = clamp(saturation, 0, 1);
+  const l = clamp(lightness, 0, 1);
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let [r, g, b] = [0, 0, 0];
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const toHex = (value) =>
+    Math.round((value + m) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+}
+
+/* ------------------------------------------------------------------ */
+/* Overlay ink & geometry                                              */
+/* ------------------------------------------------------------------ */
+
+export const OVERLAY_LIGHT_INK = '#F7F1E6';
+export const OVERLAY_DARK_INK = '#201D1A';
+
+/**
+ * Picks the overlay text/logo tone. In auto mode a lower luminance means the
+ * photo is dark, so light ink wins; `luminance` is null while unknown, which
+ * safely falls back to light ink (with a soft shadow).
+ */
+export function resolveOverlayInk(tone, luminance) {
+  if (tone === 'light') return OVERLAY_LIGHT_INK;
+  if (tone === 'dark') return OVERLAY_DARK_INK;
+  if (!Number.isFinite(luminance)) return OVERLAY_LIGHT_INK;
+  return luminance > 0.46 ? OVERLAY_DARK_INK : OVERLAY_LIGHT_INK;
+}
+
+/**
+ * Compute the final print geometry. The returned `band` is the area that hosts
+ * the watermark; vertical bands are drawn in a rotated local coordinate system
+ * so the same horizontal content layout can be reused.
+ *
+ *  - `frame` + `full`:   mat on all four sides. `fullMode` switches between an
+ *                         equal-width mat and a weighted mat where the side
+ *                         carrying the watermark gets its own width.
+ *  - `frame` + `single`: mat on one chosen side only.
+ *  - `overlay`:          no mat at all; the canvas stays the same size as the
+ *                         photo and the watermark floats directly on top.
+ */
+export function getComposition(meta, config) {
+  const W = Math.max(1, Math.round(Number(meta.width) || 1));
+  const H = Math.max(1, Math.round(Number(meta.height) || 1));
+  const S = Math.min(W, H);
+
+  if (config.style === 'overlay') {
+    const zone = config.frame.zone === 'top' ? 'top' : 'bottom';
+    return {
+      type: 'overlay',
+      style: 'overlay',
+      zone,
+      canvasW: W,
+      canvasH: H,
+      photo: { x: 0, y: 0, w: W, h: H },
+      band: { x: 0, y: 0, w: W, h: H },
+      localW: W,
+      localH: H,
+      rotation: 'none',
+      S,
+      sourceW: W,
+      sourceH: H,
+    };
+  }
+
+  if (config.style === 'board') {
+    const board = config.board || {};
+    const ratio = ['original', '1:1', '4:5', '3:4', '2:3', '3:2', '16:9', '9:16'].includes(board.ratio)
+      ? board.ratio
+      : 'original';
+    const ratios = {
+      '1:1': [1, 1],
+      '4:5': [4, 5],
+      '3:4': [3, 4],
+      '2:3': [2, 3],
+      '3:2': [3, 2],
+      '16:9': [16, 9],
+      '9:16': [9, 16],
+    };
+    let canvasW = W;
+    let canvasH = H;
+    if (ratio !== 'original') {
+      const [ratioW, ratioH] = ratios[ratio];
+      const longEdge = Math.max(W, H);
+      if (ratioW >= ratioH) {
+        canvasW = longEdge;
+        canvasH = Math.max(1, Math.round((longEdge * ratioH) / ratioW));
+      } else {
+        canvasH = longEdge;
+        canvasW = Math.max(1, Math.round((longEdge * ratioW) / ratioH));
+      }
+    }
+    const shortSide = Math.min(canvasW, canvasH);
+    const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
+    const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
+    // Keep a minimum reserved strip while laying out the photo. The group
+    // positioning area itself is expanded below to the complete gap between
+    // the photo and the chosen canvas edge (important for fixed ratios).
+    const zone = board.zone === 'top' ? 'top' : 'bottom';
+    const area =
+      zone === 'top'
+        ? {
+            x: padding,
+            y: bandHeight,
+            w: Math.max(1, canvasW - padding * 2),
+            h: Math.max(1, canvasH - bandHeight - padding),
+          }
+        : {
+            x: padding,
+            y: padding,
+            w: Math.max(1, canvasW - padding * 2),
+            h: Math.max(1, canvasH - bandHeight - padding),
+          };
+    const sourceRatio = W / Math.max(1, H);
+    const areaRatio = area.w / Math.max(1, area.h);
+    let photoW;
+    let photoH;
+    if (sourceRatio > areaRatio) {
+      photoW = area.w;
+      photoH = Math.max(1, Math.round(area.w / sourceRatio));
+    } else {
+      photoH = area.h;
+      photoW = Math.max(1, Math.round(area.h * sourceRatio));
+    }
+    const photo = {
+      x: Math.round(area.x + (area.w - photoW) / 2),
+      y: Math.round(area.y + (area.h - photoH) / 2),
+      w: photoW,
+      h: photoH,
+    };
+    // Fixed ratios often leave more background than the minimum strip. All of
+    // that space between the photo and the selected top/bottom edge belongs
+    // to the watermark positioning area, not just a fixed-height strip.
+    const band =
+      zone === 'top'
+        ? { x: 0, y: 0, w: canvasW, h: Math.max(1, photo.y) }
+        : {
+            x: 0,
+            y: photo.y + photo.h,
+            w: canvasW,
+            h: Math.max(1, canvasH - (photo.y + photo.h)),
+          };
+    // Rounded corners and shadow are independent user controls: 0 means off,
+    // regardless of whether the background is solid or blurred.
+    const radius = Math.round(
+      Math.min(photoW, photoH) * (clamp(Number(board.radius) || 0, 0, 12) / 100),
+    );
+    const shadow = clamp(Number(board.shadow) || 0, 0, 100);
+    return {
+      type: 'board',
+      style: 'board',
+      ratio,
+      zone,
+      canvasW,
+      canvasH,
+      photo,
+      band,
+      localW: canvasW,
+      localH: band.h,
+      rotation: 'none',
+      S: shortSide,
+      sourceW: W,
+      sourceH: H,
+      boardRadius: radius,
+      boardShadow: shadow,
+    };
+  }
+
+  if (config.frame.kind === 'full') {
+    const zone = ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
+      ? config.frame.zone
+      : 'bottom';
+    const fullMode = config.frame.fullMode === 'weighted' ? 'weighted' : 'equal';
+    let margins;
+    if (fullMode === 'equal') {
+      const margin = Math.max(18, Math.round((S * clamp(config.frame.fullWidth, 4, 12)) / 100));
+      margins = { top: margin, right: margin, bottom: margin, left: margin };
+    } else {
+      const thin = Math.max(10, Math.round((S * clamp(config.frame.fullThinWidth, 2, 10)) / 100));
+      const info = Math.max(
+        thin + Math.max(12, Math.round(S * 0.025)),
+        Math.round((S * clamp(config.frame.fullInfoWidth, 5, 22)) / 100),
+      );
+      margins = { top: thin, right: thin, bottom: thin, left: thin };
+      margins[zone] = info;
+    }
+    const { top, right, bottom, left } = margins;
+    const canvasW = W + left + right;
+    const canvasH = H + top + bottom;
+    const photo = { x: left, y: top, w: W, h: H };
+    let band;
+    let localW;
+    let localH;
+    let rotation = 'none';
+    if (zone === 'top') {
+      band = { x: 0, y: 0, w: canvasW, h: top };
+      localW = canvasW;
+      localH = top;
+    } else if (zone === 'left') {
+      band = { x: 0, y: 0, w: left, h: canvasH };
+      localW = canvasH;
+      localH = left;
+      rotation = 'left';
+    } else if (zone === 'right') {
+      band = { x: left + W, y: 0, w: right, h: canvasH };
+      localW = canvasH;
+      localH = right;
+      rotation = 'right';
+    } else {
+      band = { x: 0, y: top + H, w: canvasW, h: bottom };
+      localW = canvasW;
+      localH = bottom;
+    }
+    return {
+      type: 'frame-full',
+      style: 'frame',
+      frameKind: 'full',
+      fullMode,
+      zone,
+      canvasW,
+      canvasH,
+      photo,
+      band,
+      localW,
+      localH,
+      rotation,
+      S,
+      sourceW: W,
+      sourceH: H,
+    };
+  }
+
+  const thickness = Math.max(48, Math.round((S * clamp(config.frame.singleWidth, 5, 16)) / 100));
+  const side = config.frame.side || 'bottom';
+  if (side === 'top') {
+    return {
+      type: 'frame-single',
+      style: 'frame',
+      frameKind: 'single',
+      side,
+      canvasW: W,
+      canvasH: H + thickness,
+      photo: { x: 0, y: thickness, w: W, h: H },
+      band: { x: 0, y: 0, w: W, h: thickness },
+      localW: W,
+      localH: thickness,
+      rotation: 'none',
+      S,
+      sourceW: W,
+      sourceH: H,
+    };
+  }
+  if (side === 'left') {
+    return {
+      type: 'frame-single',
+      style: 'frame',
+      frameKind: 'single',
+      side,
+      canvasW: W + thickness,
+      canvasH: H,
+      photo: { x: thickness, y: 0, w: W, h: H },
+      band: { x: 0, y: 0, w: thickness, h: H },
+      localW: H,
+      localH: thickness,
+      rotation: 'left',
+      S,
+      sourceW: W,
+      sourceH: H,
+    };
+  }
+  if (side === 'right') {
+    return {
+      type: 'frame-single',
+      style: 'frame',
+      frameKind: 'single',
+      side,
+      canvasW: W + thickness,
+      canvasH: H,
+      photo: { x: 0, y: 0, w: W, h: H },
+      band: { x: W, y: 0, w: thickness, h: H },
+      localW: H,
+      localH: thickness,
+      rotation: 'right',
+      S,
+      sourceW: W,
+      sourceH: H,
+    };
+  }
+  return {
+    type: 'frame-single',
+    style: 'frame',
+    frameKind: 'single',
+    side: 'bottom',
+    canvasW: W,
+    canvasH: H + thickness,
+    photo: { x: 0, y: 0, w: W, h: H },
+    band: { x: 0, y: H, w: W, h: thickness },
+    localW: W,
+    localH: thickness,
+    rotation: 'none',
+    S,
+    sourceW: W,
+    sourceH: H,
+  };
+}
+
+function getPads(comp, config) {
+  if (comp.type === 'overlay') {
+    const inset = clamp(Number(config.overlay?.inset) || 4.5, 2, 12) / 100;
+    return {
+      u: Math.max(16, comp.sourceW * inset),
+      v: Math.max(14, comp.sourceH * inset),
+    };
+  }
+  if (comp.type === 'board') {
+    return {
+      u: Math.max(18, comp.S * 0.04),
+      v: Math.max(8, comp.localH * 0.18),
+    };
+  }
+  if (comp.type === 'frame-full') {
+    return { u: Math.max(12, comp.localH * 0.52), v: Math.max(5, comp.localH * 0.14) };
+  }
+  return { u: Math.max(18, comp.S * 0.032), v: Math.max(6, comp.localH * 0.16) };
+}
+
+function getBaseSizes(comp, config) {
+  const S = comp.S;
+  const logoScale = clamp(Number(config.logo?.scale) || 1, 0.4, 2);
+  if (comp.type === 'overlay') {
+    return { logo: S * 0.036 * logoScale, primary: S * 0.019, secondary: S * 0.0115 };
+  }
+  // A thicker band can carry larger typography. This also gives minimum-size
+  // bands (small photos, wide frames) content that still feels intentional.
+  if (comp.type === 'board') {
+    return {
+      logo: comp.S * 0.04 * logoScale,
+      primary: comp.S * 0.026,
+      secondary: comp.S * 0.016,
+    };
+  }
+  if (comp.type === 'frame-single') {
+    const effectiveS = Math.max(S, comp.localH / 0.085);
+    return {
+      logo: effectiveS * 0.031 * logoScale,
+      primary: effectiveS * 0.0175,
+      secondary: effectiveS * 0.011,
+    };
+  }
+  const effectiveS = Math.max(S, comp.localH / 0.06);
+  return {
+    logo: effectiveS * 0.03 * logoScale,
+    primary: effectiveS * 0.017,
+    secondary: effectiveS * 0.0108,
+  };
+}
+
+/** Map a point in composition space to the band's (possibly rotated) space. */
+export function canvasToBandLocal(comp, x, y) {
+  if (comp.rotation === 'left') {
+    return { u: comp.band.y + comp.band.h - y, v: x - comp.band.x };
+  }
+  if (comp.rotation === 'right') {
+    return { u: y - comp.band.y, v: comp.band.x + comp.band.w - x };
+  }
+  return { u: x - comp.band.x, v: y - comp.band.y };
+}
+
+/* ------------------------------------------------------------------ */
+/* Typography helpers                                                  */
+/* ------------------------------------------------------------------ */
+
+function useFont(ctx, font) {
+  ctx.font = `${font.weight} ${font.size}px ${font.family}`;
+  if ('letterSpacing' in ctx) {
+    ctx.letterSpacing = `${font.tracking || 0}px`;
+  }
+}
+
+function measureWidth(ctx, font, text) {
+  if (!text) return 0;
+  useFont(ctx, font);
+  return ctx.measureText(text).width;
+}
+
+function ellipsize(ctx, font, text, maxWidth) {
+  if (!text) return '';
+  const full = measureWidth(ctx, font, text);
+  if (full <= maxWidth) return text;
+  if (maxWidth <= 0) return '';
+  const glyphs = Array.from(text);
+  const ellipsis = '…';
+  const ellipsisWidth = measureWidth(ctx, font, ellipsis);
+  if (maxWidth <= ellipsisWidth) return ellipsis;
+  let low = 0;
+  let high = glyphs.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = glyphs.slice(0, mid).join('') + ellipsis;
+    if (measureWidth(ctx, font, candidate) <= maxWidth) low = mid;
+    else high = mid - 1;
+  }
+  return low > 0 ? glyphs.slice(0, low).join('') + ellipsis : ellipsis;
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-field watermark content                                       */
+/* ------------------------------------------------------------------ */
+
+const FIELD_FONT_CHOICE =
+  /^(?:mixed|sans|serif|mono|logo:(?:mashan|longcang|greatvibes|allura)|user:[A-Za-z0-9_-]{1,80})$/;
+
+/** Reads a per-field override. Missing/invalid values fall back to defaults. */
+function readFieldStyle(config, key) {
+  const source = config.fieldStyles && typeof config.fieldStyles[key] === 'object'
+    ? config.fieldStyles[key]
+    : {};
+  const sizeNumber = Number(source.size);
+  const size = Number.isFinite(sizeNumber) && sizeNumber > 0 ? clamp(sizeNumber, 0.5, 2) : 1;
+  const weightNumber = Number(source.weight);
+  const weight = [300, 400, 500, 600, 700].includes(weightNumber) ? weightNumber : 'auto';
+  const colorFollow = source.colorFollow !== false;
+  const color = !colorFollow && /^#[0-9a-f]{6}$/i.test(String(source.color || ''))
+    ? String(source.color).toUpperCase()
+    : null;
+  const fontFollow = source.fontFollow !== false;
+  const font =
+    typeof source.font === 'string' && FIELD_FONT_CHOICE.test(source.font) ? source.font : null;
+  return { size, weight, color, fontFollow, font };
+}
+
+function resolveFieldFontFamily(config, style, roleFamily) {
+  const fallback =
+    config._fonts?.[roleFamily] || (roleFamily === 'serif' ? FONT_SERIF : FONT_SANS);
+  if (style.fontFollow || !style.font) return fallback;
+  if (style.font === 'mixed') return roleFamily === 'serif' ? FONT_SERIF : FONT_SANS;
+  if (style.font === 'sans') return FONT_SANS;
+  if (style.font === 'serif') return FONT_SERIF;
+  if (style.font === 'mono') return FONT_MONO;
+  if (style.font.startsWith('logo:')) {
+    const font = TEXT_LOGO_FONTS.find((candidate) => candidate.id === style.font.slice(5));
+    if (font) return font.family;
+  }
+  if (style.font.startsWith('user:')) {
+    const family = config._fieldFonts?.[style.font];
+    if (family) return family;
+  }
+  return fallback;
+}
+
+function drawBandContent(ctx, comp, config, meta, logo) {
+  const pads = getPads(comp, config);
+  const availU = Math.max(8, comp.localW - pads.u * 2);
+  const availV = Math.max(8, comp.localH - pads.v * 2);
+  const base = getBaseSizes(comp, config);
+  const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  if (!groups.length) {
+    return { groups: [], availU, availV, padU: pads.u, padV: pads.v, x: 0, y: 0, contentW: 0, contentH: 0 };
+  }
+
+  const itemMap = buildTextItemMap(meta, config);
+  const patternMap = new Map(
+    (Array.isArray(config.customPatterns) ? config.customPatterns : []).map((entry) => [entry.id, entry]),
+  );
+  const patternImages =
+    config._patternImages instanceof Map ? config._patternImages : new Map();
+  const fontFamilies = config._fonts || { sans: FONT_SANS, serif: FONT_SERIF };
+  const ink = config.inkColor || '#26231F';
+  const overlay = comp.type === 'overlay';
+  const hasLogo = Boolean(logo && (logo.img || (logo.type === 'text' && logo.text)));
+  const logoIsText = Boolean(logo && logo.type === 'text' && logo.text);
+  let logoAspect = 1;
+  if (hasLogo) {
+    if (logoIsText) {
+      useFont(ctx, { family: logo.fontFamily || FONT_SERIF, weight: 400, size: 100, tracking: 0 });
+      logoAspect = clamp(ctx.measureText(logo.text).width / 100, 0.15, 20);
+    } else {
+      logoAspect = clamp(Number(logo.aspect) || 1, 0.15, 20);
+    }
+  }
+
+  const partGlyphs = new Set(PART_SEPARATOR_GLYPHS);
+
+  const rawEntriesFor = (groupTokens) => {
+    const raw = [];
+    (Array.isArray(groupTokens) ? groupTokens : []).forEach((token, index) => {
+      if (!token || typeof token !== 'object') return;
+      if (token.type === 'separator') {
+        const glyph = token.glyph || '·';
+        raw.push({
+          type: 'separator',
+          glyph,
+          index,
+          isPart: partGlyphs.has(glyph),
+        });
+        return;
+      }
+      if (token.type === 'break') {
+        raw.push({ type: 'break', index });
+        return;
+      }
+      if (token.type !== 'element') return;
+      if (token.id === 'logo') {
+        if (hasLogo) raw.push({ type: 'element', logo: true, tokenId: 'logo', index });
+        return;
+      }
+      if (typeof token.id === 'string' && token.id.startsWith('pattern:')) {
+        const patternId = token.id.slice('pattern:'.length);
+        const pattern = patternMap.get(patternId);
+        const patternImage = patternImages.get(patternId);
+        if (pattern && patternImage?.img) {
+          raw.push({
+            type: 'element',
+            pattern,
+            patternImage,
+            tokenId: token.id,
+            index,
+          });
+        }
+        return;
+      }
+      const item = itemMap.get(token.id);
+      if (item) raw.push({ type: 'element', item, tokenId: token.id, index });
+    });
+    return raw;
+  };
+
+  /** Cleans one part: drops leading/trailing field separators and stray breaks. */
+  const cleanPartEntries = (entries) => {
+    const raw = entries;
+    const nextElementAfter = new Array(raw.length).fill(-1);
+    let nextElement = -1;
+    for (let i = raw.length - 1; i >= 0; i -= 1) {
+      nextElementAfter[i] = nextElement;
+      if (raw[i].type === 'element') nextElement = i;
+    }
+
+    const visible = [];
+    let seenElement = false;
+    let previousKeptIndex = -2;
+    let previousKeptType = null;
+    for (let i = 0; i < raw.length; i += 1) {
+      const token = raw[i];
+      if (token.type === 'element') {
+        visible.push(token);
+        seenElement = true;
+        previousKeptIndex = token.index;
+        previousKeptType = 'element';
+        continue;
+      }
+      if (token.type === 'break') {
+        if (!seenElement || nextElementAfter[i] < 0) continue;
+        visible.push(token);
+        previousKeptIndex = token.index;
+        previousKeptType = 'break';
+        continue;
+      }
+      if (!seenElement || nextElementAfter[i] < 0) continue;
+      // A hidden element between two field-separator runs collapses the later
+      // run; explicit adjacent separators remain untouched.
+      if (previousKeptType === 'separator' && token.index > previousKeptIndex + 1) continue;
+      visible.push(token);
+      previousKeptIndex = token.index;
+      previousKeptType = 'separator';
+    }
+    return visible;
+  };
+
+  const segmentFor = (entry, fit) => {
+    if (entry.type === 'separator') {
+      const size = base.secondary * fit * 0.95;
+      const font = { family: fontFamilies.sans, weight: 400, size, tracking: 0 };
+      return {
+        kind: 'separator',
+        text: entry.glyph,
+        font,
+        width: measureWidth(ctx, font, entry.glyph),
+        height: size * 1.15,
+      };
+    }
+    if (entry.logo) {
+      let height = base.logo * fit;
+      let width = height * logoAspect;
+      const maxWidth = availU * (logoIsText ? 0.42 : 0.34);
+      if (width > maxWidth) {
+        width = maxWidth;
+        height = width / logoAspect;
+      }
+      return { kind: 'logo', width, height };
+    }
+    if (entry.pattern) {
+      const scale = clamp(Number(entry.pattern.scale) || 1, 0.4, 2);
+      const aspect = clamp(Number(entry.patternImage?.aspect) || 1, 0.05, 20);
+      let height = base.logo * fit * scale;
+      let width = height * aspect;
+      const maxWidth = availU * 0.42;
+      if (width > maxWidth) {
+        width = maxWidth;
+        height = width / aspect;
+      }
+      return {
+        kind: 'pattern',
+        image: entry.patternImage.img,
+        width,
+        height,
+      };
+    }
+    const item = entry.item;
+    const role = TEXT_ROLE_STYLES[item.role] || TEXT_ROLE_STYLES.detail;
+    const style = readFieldStyle(config, item.key);
+    const unit = item.role === 'model' || item.role === 'custom' ? base.primary : base.secondary;
+    const fontSize = unit * fit * role.scale * style.size;
+    const font = {
+      family: resolveFieldFontFamily(config, style, role.family),
+      weight: style.weight === 'auto' ? role.weight : style.weight,
+      size: fontSize,
+      tracking: fontSize * role.tracking,
+    };
+    return {
+      kind: 'text',
+      tokenId: item.key,
+      role: item.role,
+      text: item.text,
+      font,
+      width: measureWidth(ctx, font, item.text),
+      height: fontSize * role.lineHeight,
+      color: style.color,
+    };
+  };
+
+  const segmentListForAtom = (atom, fit) => [
+    segmentFor({ ...atom.element }, fit),
+    ...atom.separators.map((separator) => segmentFor(separator, fit)),
+  ];
+
+  const preparePart = (entries) => {
+    const visible = cleanPartEntries(entries);
+    if (!visible.some((token) => token.type === 'element')) return null;
+    const atoms = [];
+    let currentAtom = null;
+    for (const entry of visible) {
+      if (entry.type === 'element') {
+        if (currentAtom) atoms.push(currentAtom);
+        currentAtom = { element: entry, separators: [], breakAfter: false };
+      } else if (entry.type === 'break') {
+        if (currentAtom) {
+          currentAtom.separators = [];
+          currentAtom.breakAfter = true;
+          atoms.push(currentAtom);
+          currentAtom = null;
+        }
+      } else if (currentAtom) {
+        currentAtom.separators.push(entry);
+      }
+    }
+    if (currentAtom) atoms.push(currentAtom);
+    if (!atoms.length) return null;
+
+    // Decide line breaks at fit=1, then keep that grouping as the group scales.
+    const gapAtOne = base.secondary * 0.44;
+    const lineAtoms = [];
+    let currentLine = [];
+    let currentWidth = 0;
+    for (const atom of atoms) {
+      const segments = segmentListForAtom(atom, 1);
+      const width =
+        segments.reduce((sum, segment) => sum + segment.width, 0) +
+        Math.max(0, segments.length - 1) * gapAtOne;
+      const extra = currentLine.length ? gapAtOne : 0;
+      if (currentLine.length && currentWidth + extra + width > availU) {
+        lineAtoms.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+      }
+      currentWidth += (currentLine.length ? gapAtOne : 0) + width;
+      currentLine.push(atom);
+      if (atom.breakAfter) {
+        lineAtoms.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+      }
+    }
+    if (currentLine.length) lineAtoms.push(currentLine);
+    return { lineAtoms };
+  };
+
+  const measurePart = (part, fit) => {
+    const gap = base.secondary * fit * 0.44;
+    const lineGap = base.secondary * fit * 0.7;
+    const lines = part.lineAtoms.map((atomList) => {
+      const segments = atomList.flatMap((atom) => segmentListForAtom(atom, fit));
+      const width =
+        segments.reduce((sum, segment) => sum + segment.width, 0) +
+        Math.max(0, segments.length - 1) * gap;
+      const height = segments.reduce(
+        (max, segment) => Math.max(max, segment.height),
+        0,
+      );
+      return { segments, width, height };
+    });
+    const width = lines.reduce((max, line) => Math.max(max, line.width), 0);
+    const height =
+      lines.reduce((sum, line) => sum + line.height, 0) +
+      Math.max(0, lines.length - 1) * lineGap;
+    return { lines, gap, lineGap, width, height };
+  };
+
+  const buildGroupLayout = (group) => {
+    const orientation = group.orientation === 'vertical' ? 'vertical' : 'horizontal';
+    const groupAlign = ['left', 'center', 'right'].includes(group.align)
+      ? group.align
+      : 'left';
+    const raw = rawEntriesFor(group.tokens);
+    if (!raw.length) return null;
+
+    // `|` is the vertical divider that splits a group into side-by-side parts.
+    // Every other separator and every break stays inside its own part.
+    const chunks = [[]];
+    for (const entry of raw) {
+      if (entry.type === 'separator' && entry.isPart) {
+        chunks.push([]);
+      } else {
+        chunks[chunks.length - 1].push(entry);
+      }
+    }
+    const parts = chunks.map(preparePart).filter(Boolean);
+    if (!parts.length) return null;
+
+    const partGapAtOne = base.secondary * 0.8;
+    const separatorAtOne = Math.max(1, base.secondary * 0.08);
+    const naturalParts = parts.map((part) => measurePart(part, 1));
+    const naturalWidth =
+      orientation === 'vertical'
+        ? naturalParts.reduce((max, part) => Math.max(max, part.width), 0)
+        : naturalParts.reduce((sum, part) => sum + part.width, 0) +
+          Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2);
+    const naturalHeight =
+      orientation === 'vertical'
+        ? naturalParts.reduce((sum, part) => sum + part.height, 0) +
+          Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2)
+        : naturalParts.reduce((max, part) => Math.max(max, part.height), 0);
+    const fit = Math.max(
+      0.25,
+      Math.min(
+        1,
+        availU / Math.max(1, naturalWidth),
+        availV / Math.max(1, naturalHeight),
+      ),
+    );
+    const partGap = base.secondary * fit * 0.8;
+    const separatorWidth = Math.max(1, base.secondary * fit * 0.08);
+    const measuredParts = parts.map((part) => measurePart(part, fit));
+    const contentW =
+      orientation === 'vertical'
+        ? measuredParts.reduce((max, part) => Math.max(max, part.width), 0)
+        : measuredParts.reduce((sum, part) => sum + part.width, 0) +
+          Math.max(0, measuredParts.length - 1) * (separatorWidth + partGap * 2);
+    const contentH =
+      orientation === 'vertical'
+        ? measuredParts.reduce((sum, part) => sum + part.height, 0) +
+          Math.max(0, measuredParts.length - 1) * (separatorWidth + partGap * 2)
+        : measuredParts.reduce((max, part) => Math.max(max, part.height), 0);
+    return {
+      orientation,
+      align: groupAlign,
+      parts: measuredParts,
+      partGap,
+      separatorWidth,
+      contentW,
+      contentH,
+      fit,
+    };
+  };
+
+  const groupsWithLayout = groups
+    .map((group) => ({ group, layout: buildGroupLayout(group) }))
+    .filter((entry) => entry.layout);
+
+  const layoutGroups = [];
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  for (const entry of groupsWithLayout) {
+    const { group, layout } = entry;
+    const slackU = Math.max(0, availU - layout.contentW);
+    const slackV = Math.max(0, availV - layout.contentH);
+    const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
+    const yPct =
+      config.style === 'frame' ? 0.5 : clamp(Number(group.y) || 0, 0, 100) / 100;
+    const box = {
+      x: pads.u + xPct * slackU,
+      y: pads.v + yPct * slackV,
+      w: layout.contentW,
+      h: layout.contentH,
+    };
+    layoutGroups.push({
+      id: group.id,
+      name: group.name,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      xPct: xPct * 100,
+      yPct: yPct * 100,
+      fit: layout.fit,
+    });
+    drawGroup(ctx, layout, box);
+  }
+
+  ctx.restore();
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+
+  return {
+    groups: layoutGroups,
+    availU,
+    availV,
+    padU: pads.u,
+    padV: pads.v,
+    x: 0,
+    y: 0,
+    contentW: 0,
+    contentH: 0,
+  };
+
+  function drawGroup(context, layout, box) {
+    context.save();
+    if (overlay) {
+      context.shadowColor = isLightColor(ink) ? 'rgba(0, 0, 0, 0.42)' : 'rgba(255, 255, 255, 0.5)';
+      context.shadowBlur = Math.max(2, base.secondary * layout.fit * 0.28);
+      context.shadowOffsetX = 0;
+      context.shadowOffsetY = Math.max(1, base.secondary * layout.fit * 0.08);
+    } else {
+      context.shadowColor = 'transparent';
+      context.shadowBlur = 0;
+      context.shadowOffsetX = 0;
+      context.shadowOffsetY = 0;
+    }
+    context.textBaseline = 'middle';
+    context.textAlign = 'left';
+
+    const vertical = layout.orientation === 'vertical';
+    const drawSeparator = (x, y, wide) => {
+      context.save();
+      context.shadowColor = 'transparent';
+      context.shadowBlur = 0;
+      context.shadowOffsetX = 0;
+      context.shadowOffsetY = 0;
+      context.fillStyle = withAlpha(ink, overlay ? 0.36 : 0.3);
+      if (wide) {
+        context.fillRect(x, y, layout.separatorWidth, layout.contentH * 0.9);
+      } else {
+        context.fillRect(x, y, layout.contentW * 0.9, layout.separatorWidth);
+      }
+      context.restore();
+    };
+    const drawPart = (part, left, top) => {
+      let lineTop = top;
+      for (const line of part.lines) {
+        const offset =
+          layout.align === 'center'
+            ? (part.width - line.width) / 2
+            : layout.align === 'right'
+              ? part.width - line.width
+              : 0;
+        let lineCursor = left + offset;
+        const lineCenterY = lineTop + line.height / 2;
+        for (const segment of line.segments) {
+          if (segment.kind === 'logo') {
+            if (logoIsText) {
+              useFont(context, {
+                family: logo.fontFamily || FONT_SERIF,
+                weight: 400,
+                size: segment.height,
+                tracking: 0,
+              });
+              context.fillStyle = ink;
+              context.fillText(logo.text, lineCursor, lineCenterY);
+            } else {
+              context.imageSmoothingEnabled = true;
+              context.imageSmoothingQuality = 'high';
+              try {
+                context.drawImage(
+                  logo.img,
+                  lineCursor,
+                  lineCenterY - segment.height / 2,
+                  segment.width,
+                  segment.height,
+                );
+              } catch {
+                /* A broken upload must never stop the rest of the watermark. */
+              }
+            }
+          } else if (segment.kind === 'pattern') {
+            context.save();
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            try {
+              context.drawImage(
+                segment.image,
+                lineCursor,
+                lineCenterY - segment.height / 2,
+                segment.width,
+                segment.height,
+              );
+            } catch {
+              /* A broken uploaded pattern must never stop the rest of the watermark. */
+            }
+            context.restore();
+          } else if (segment.kind === 'separator') {
+            useFont(context, segment.font);
+            context.fillStyle = withAlpha(ink, 0.45);
+            context.fillText(segment.text, lineCursor, lineCenterY);
+          } else {
+            const identity = segment.role === 'model' || segment.role === 'custom';
+            const alpha = segment.color ? 1 : identity ? 1 : overlay ? 0.8 : 0.68;
+            useFont(context, segment.font);
+            context.fillStyle = segment.color || withAlpha(ink, alpha);
+            context.fillText(segment.text, lineCursor, lineCenterY);
+          }
+          lineCursor += segment.width + part.gap;
+        }
+        lineTop += line.height + part.lineGap;
+      }
+    };
+
+    if (vertical) {
+      let top = box.y;
+      layout.parts.forEach((part, partIndex) => {
+        if (partIndex > 0) {
+          top += layout.partGap;
+          drawSeparator(
+            box.x + layout.contentW * 0.05,
+            top,
+            false,
+          );
+          top += layout.separatorWidth + layout.partGap;
+        }
+        const offset =
+          layout.align === 'center'
+            ? (layout.contentW - part.width) / 2
+            : layout.align === 'right'
+              ? layout.contentW - part.width
+              : 0;
+        drawPart(part, box.x + offset, top);
+        top += part.height;
+      });
+    } else {
+      let cursor = box.x;
+      const centerY = box.y + layout.contentH / 2;
+      const lineHeight = Math.max(1, layout.contentH * 0.9);
+      layout.parts.forEach((part, partIndex) => {
+        if (partIndex > 0) {
+          cursor += layout.partGap;
+          drawSeparator(
+            cursor,
+            centerY - lineHeight / 2,
+            true,
+          );
+          cursor += layout.separatorWidth + layout.partGap;
+        }
+        drawPart(part, cursor, box.y + (layout.contentH - part.height) / 2);
+        cursor += part.width;
+      });
+    }
+    context.restore();
+  }
+}
+
+function applyBandTransform(ctx, comp) {
+  if (comp.rotation === 'left') {
+    ctx.translate(comp.band.x, comp.band.y + comp.band.h);
+    ctx.rotate(-Math.PI / 2);
+  } else if (comp.rotation === 'right') {
+    ctx.translate(comp.band.x + comp.band.w, comp.band.y);
+    ctx.rotate(Math.PI / 2);
+  } else {
+    ctx.translate(comp.band.x, comp.band.y);
+  }
+}
+
+let paperProbe = null;
+
+function getProbeContext(width, height) {
+  if (typeof document === 'undefined') return null;
+  if (!paperProbe) paperProbe = document.createElement('canvas');
+  paperProbe.width = Math.max(1, width);
+  paperProbe.height = Math.max(1, height);
+  const context = paperProbe.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  return context;
+}
+
+function imageSizeOf(image) {
+  const width = Number(image?.naturalWidth || image?.videoWidth || image?.width) || 0;
+  const height = Number(image?.naturalHeight || image?.videoHeight || image?.height) || 0;
+  return { width, height };
+}
+
+function coverRect(srcW, srcH, dstW, dstH) {
+  const sourceRatio = srcW / Math.max(1, srcH);
+  const destRatio = dstW / Math.max(1, dstH);
+  if (sourceRatio > destRatio) {
+    const sw = srcH * destRatio;
+    return { sx: (srcW - sw) / 2, sy: 0, sw, sh: srcH };
+  }
+  const sh = srcW / destRatio;
+  return { sx: 0, sy: (srcH - sh) / 2, sw: srcW, sh };
+}
+
+/** Blurred cover of the photo for the "虚化渐变" paper. */
+function paintBlurPaper(ctx, image, comp, config) {
+  const { width: srcW, height: srcH } = imageSizeOf(image);
+  const strength = clamp(Number(config.paperBlur) || 0, 0, 100);
+  // Higher strength → a much smaller probe that gets upscaled into a heavy
+  // blur. At 0 the probe is close to the canvas resolution.
+  const divisor = Math.pow(2, (strength / 100) * 8.5);
+  const probeW = Math.max(4, Math.min(1536, Math.round(comp.canvasW / divisor)));
+  const probeH = Math.max(4, Math.round((probeW * comp.canvasH) / Math.max(1, comp.canvasW)));
+  const probe = getProbeContext(probeW, probeH);
+  if (!probe || !srcW || !srcH) return false;
+  const crop = coverRect(srcW, srcH, comp.canvasW, comp.canvasH);
+  probe.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, probeW, probeH);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(paperProbe, 0, 0, comp.canvasW, comp.canvasH);
+  const scrim = ctx.createLinearGradient(0, 0, comp.canvasW, comp.canvasH);
+  scrim.addColorStop(0, 'rgba(12, 16, 14, 0.34)');
+  scrim.addColorStop(0.55, 'rgba(8, 12, 10, 0.44)');
+  scrim.addColorStop(1, 'rgba(5, 8, 7, 0.58)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, comp.canvasW, comp.canvasH);
+  ctx.restore();
+  return true;
+}
+
+export const ACCENT_FALLBACK_COLORS = [
+  '#E9E1D3',
+  '#DDE7E4',
+  '#E9DED6',
+  '#E1E3E9',
+  '#E5E9DC',
+];
+
+function circularHueDistance(a, b) {
+  const diff = Math.abs(a - b) % 360;
+  return Math.min(diff, 360 - diff);
+}
+
+/**
+ * Monet-like automatic accents: samples the photo, finds up to five distinct
+ * chromatic hues, and converts each into a soft light surface colour suitable
+ * for dark ink. Low-colour / greyscale photos fall back to neutral accents so
+ * the picker always offers five usable choices.
+ */
+export function deriveAccentPalette(image) {
+  const { width: srcW, height: srcH } = imageSizeOf(image);
+  const size = 40;
+  const probe = getProbeContext(size, size);
+  if (!probe || !srcW || !srcH) return [...ACCENT_FALLBACK_COLORS];
+  try {
+    probe.drawImage(image, 0, 0, srcW, srcH, 0, 0, size, size);
+  } catch {
+    return [...ACCENT_FALLBACK_COLORS];
+  }
+  let pixels;
+  try {
+    pixels = probe.getImageData(0, 0, size, size).data;
+  } catch {
+    return [...ACCENT_FALLBACK_COLORS];
+  }
+  const buckets = new Float64Array(12);
+  const hueSums = new Float64Array(12);
+  const satSums = new Float64Array(12);
+  let weightSum = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    if (pixels[index + 3] < 16) continue;
+    const [hue, saturation, lightness] = rgbToHsl(
+      pixels[index],
+      pixels[index + 1],
+      pixels[index + 2],
+    );
+    if (lightness < 0.06 || lightness > 0.96) continue;
+    if (saturation < 0.07) continue;
+    // Mid-tones with stronger colour dominate; pure shadows and blown-out
+    // highlights barely move the result.
+    const weight = (0.3 + saturation) * (1 - Math.min(1, Math.abs(lightness - 0.5) * 1.5));
+    if (weight <= 0) continue;
+    const bucket = Math.min(11, Math.floor(hue / 30));
+    buckets[bucket] += weight;
+    hueSums[bucket] += hue * weight;
+    satSums[bucket] += saturation * weight;
+    weightSum += weight;
+  }
+  if (weightSum < 0.8) return [...ACCENT_FALLBACK_COLORS];
+
+  const candidates = [];
+  for (let bucket = 0; bucket < buckets.length; bucket += 1) {
+    if (buckets[bucket] <= 0) continue;
+    candidates.push({
+      weight: buckets[bucket],
+      hue: hueSums[bucket] / buckets[bucket],
+      saturation: satSums[bucket] / buckets[bucket],
+    });
+  }
+  candidates.sort((a, b) => b.weight - a.weight);
+
+  // Keep the strongest hues but reject near-duplicates so the five menu
+  // choices stay visibly distinct.
+  const picked = [];
+  for (const candidate of candidates) {
+    if (
+      picked.every((existing) => circularHueDistance(existing.hue, candidate.hue) >= 16) &&
+      picked.length < 5
+    ) {
+      picked.push(candidate);
+    }
+  }
+
+  const colors = picked.map((candidate) =>
+    hslToHex(
+      candidate.hue,
+      clamp(0.24 + candidate.saturation * 0.5, 0.24, 0.64),
+      0.87,
+    ),
+  );
+  for (const fallback of ACCENT_FALLBACK_COLORS) {
+    if (colors.length >= 5) break;
+    if (!colors.includes(fallback)) colors.push(fallback);
+  }
+  return colors.slice(0, 5);
+}
+
+/**
+ * Draws the paper layer according to the active preset:
+ *  - solid / custom: one flat paper colour
+ *  - auto:          a Monet-like tint derived from the photo
+ *  - blur:          a heavily blurred, darkened extension of the photo
+ * Overlay mode never shows paper, so it always falls back to a flat fill.
+ */
+function paintPaper(ctx, image, comp, config) {
+  const width = comp.canvasW;
+  const height = comp.canvasH;
+  const preset = config.paperPreset || 'custom';
+  if ((comp.style === 'frame' || comp.style === 'board') && image) {
+    if (preset === 'blur' && paintBlurPaper(ctx, image, comp, config)) return null;
+    if (preset === 'auto') {
+      const palette = deriveAccentPalette(image);
+      const index = Math.min(4, Math.max(0, Math.trunc(Number(config.paperAccent) || 0)));
+      const accent = palette[index] || palette[0];
+      if (accent) {
+        ctx.fillStyle = accent;
+        ctx.fillRect(0, 0, width, height);
+        return { palette, index };
+      }
+    }
+  }
+  const paper = normalizeHex(config.paperColor, '#F3EEE4');
+  ctx.fillStyle = paper;
+  ctx.fillRect(0, 0, width, height);
+  return null;
+}
+
+function roundedRectPath(ctx, x, y, width, height, radius) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  if (!r) {
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + width, y, x + width, y + height, r);
+  ctx.arcTo(x + width, y + height, x, y + height, r);
+  ctx.arcTo(x, y + height, x, y, r);
+  ctx.arcTo(x, y, x + width, y, r);
+  ctx.closePath();
+}
+
+function paintBoardPhoto(ctx, image, comp) {
+  if (!image) return;
+  const { photo, boardRadius, boardShadow } = comp;
+  const radius = boardRadius;
+  const shadow = boardShadow;
+  const minSide = Math.min(photo.w, photo.h);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (shadow > 0) {
+    const strength = shadow / 100;
+    ctx.save();
+    ctx.shadowColor = 'rgba(5, 7, 6, 0.48)';
+    ctx.shadowBlur = Math.max(2, minSide * 0.085 * strength);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, minSide * 0.028 * strength);
+    ctx.fillStyle = '#1E1D1A';
+    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, radius);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.save();
+  if (radius > 0) {
+    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, radius);
+    ctx.clip();
+  }
+  ctx.drawImage(image, photo.x, photo.y, photo.w, photo.h);
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Paint the complete print (paper, photo and watermark) into an already-sized
+ * context. The context is expected to be in composition coordinates unless a
+ * `scale` is supplied.
+ */
+export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const accentInfo = paintPaper(ctx, image, comp, config);
+
+  if (image) {
+    try {
+      if (comp.style === 'board') {
+        paintBoardPhoto(ctx, image, comp);
+      } else {
+        ctx.drawImage(image, comp.photo.x, comp.photo.y, comp.photo.w, comp.photo.h);
+      }
+    } catch (error) {
+      // Surface the error to the caller; the paper remains as a graceful base.
+      ctx.restore();
+      throw error;
+    }
+  }
+
+  ctx.save();
+  applyBandTransform(ctx, comp);
+  let layout = null;
+  try {
+    layout = drawBandContent(ctx, comp, config, meta, logo);
+  } finally {
+    ctx.restore();
+  }
+
+  ctx.restore();
+  return {
+    layout: layout ? { ...layout, comp } : null,
+    accentColors: accentInfo?.palette || null,
+    accentIndex: accentInfo?.index ?? null,
+  };
+}
+
+/**
+ * Full-resolution export render. The canvas is resized to the final
+ * composition and the source image is drawn at native resolution.
+ */
+export function paintToCanvas(canvas, image, meta, config, logo, scale = 1) {
+  const comp = getComposition(meta, config);
+  const outputScale = Math.max(1, Number(scale) || 1);
+  canvas.width = Math.max(1, Math.round(comp.canvasW * outputScale));
+  canvas.height = Math.max(1, Math.round(comp.canvasH * outputScale));
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const result = paintComposition(ctx, image, comp, config, meta, logo, outputScale);
+  return {
+    comp,
+    layout: result.layout,
+    accentColors: result.accentColors,
+    scale: outputScale,
+    width: canvas.width,
+    height: canvas.height,
+  };
+}
+
+/**
+ * Draw the scaled preview (or the original photo for before/after compare).
+ */
+export function renderPreviewCanvas(canvas, image, meta, config, logo, options = {}) {
+  const maxEdge = options.maxEdge || PREVIEW_MAX_EDGE;
+  const original = Boolean(options.original);
+  const comp = original ? null : getComposition(meta, config);
+  const W = original ? Math.max(1, Math.round(meta.width)) : comp.canvasW;
+  const H = original ? Math.max(1, Math.round(meta.height)) : comp.canvasH;
+
+  // Always give the preview a generous pixel buffer. Large photos are
+  // downsampled to ~1800px; small photos are supersampled (up to 6×) so the
+  // canvas-drawn watermark stays crisp when the preview fills the stage.
+  const scale = Math.max(0.01, Math.min(6, maxEdge / Math.max(W, H)));
+  canvas.width = Math.max(1, Math.round(W * scale));
+  canvas.height = Math.max(1, Math.round(H * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  if (original) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#D8D2C7';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return {
+      canvasW: W,
+      canvasH: H,
+      scale,
+      comp: null,
+      layout: null,
+      accentColors: null,
+      original: true,
+    };
+  }
+
+  const result = paintComposition(ctx, image, comp, config, meta, logo, scale);
+  return {
+    canvasW: W,
+    canvasH: H,
+    scale,
+    comp,
+    layout: result.layout,
+    accentColors: result.accentColors,
+    original: false,
+  };
+}
