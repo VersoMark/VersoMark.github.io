@@ -1,2 +1,4 @@
 node_modules/
-release/
+src-tauri/target/
+src-tauri/icons/
+src-tauri/gen/

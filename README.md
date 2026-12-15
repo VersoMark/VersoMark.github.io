@@ -24,10 +24,10 @@ npm run preview    # http://localhost:4173
 
 通过 `dist/` 可以直接部署到任意静态托管服务或子目录。
 
-## Android 与 桌面版
+## Android、桌面版
 
 ### Android
-最低系统要求：Android 10。
+最低系统要求：Android 10（API 29）
 
 本地重新生成安卓网页资源：
 
@@ -36,14 +36,15 @@ npm run build:android-web
 ```
 
 ### 桌面版
-支持 Windows、macOS、Linux 及其 x64 / arm64 架构系统。
+支持 Windows、macOS、Linux 的 x64 / arm64
 
-本地运行桌面版：
+本地构建需要 Rust 稳定版和对应平台的 Tauri 系统依赖：
 
 ```bash
 npm run build
-npm ci --prefix desktop
-npm start --prefix desktop
+npm install --prefix desktop
+npm --prefix desktop run icons
+npm --prefix desktop run tauri -- build
 ```
 
 ## 隐私说明
