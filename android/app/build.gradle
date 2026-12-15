@@ -9,6 +9,17 @@ if (!keystorePropertiesFile.exists()) {
 }
 keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 
+def appVersionCode = 1
+def appVersionName = '1.0.0'
+def versionCodeProperty = project.findProperty('versionCode')
+def versionNameProperty = project.findProperty('versionName')
+if (versionCodeProperty != null) {
+    appVersionCode = versionCodeProperty.toString().toInteger()
+}
+if (versionNameProperty != null) {
+    appVersionName = versionNameProperty.toString()
+}
+
 android {
     namespace 'com.luokuan.watermark'
     compileSdk 34
@@ -18,8 +29,8 @@ android {
         applicationId 'com.luokuan.watermark'
         minSdk 29
         targetSdk 34
-        versionCode (project.findProperty('versionCode') ?: '1').toInteger()
-        versionName (project.findProperty('versionName') ?: '1.0.0').toString()
+        versionCode appVersionCode
+        versionName appVersionName
     }
 
     signingConfigs {
