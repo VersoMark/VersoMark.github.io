@@ -37,7 +37,8 @@
         "AppImage"
       ],
       "category": "Graphics",
-      "artifactName": "落•款-Linux-${arch}.${ext}"
+      "artifactName": "落•款-Linux-${arch}.${ext}",
+      "executableName": "luokuan"
     },
     "win": {
       "target": [
