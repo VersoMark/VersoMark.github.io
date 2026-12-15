@@ -10,7 +10,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.js'
-      - 'scripts/build-android-web.mjs'
+      - 'scripts/**'
       - 'android/**'
       - 'luokuan-android/**'
       - 'desktop/**'
@@ -25,7 +25,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      version_code: ${{ steps.read.outputs.version_code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Read version from package.json
+        id: read
+        run: node scripts/version.mjs >> "$GITHUB_OUTPUT"
+
   android:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -62,16 +76,15 @@ jobs:
       - name: Build signed APK
         working-directory: android
         run: |
-          version="1.0.${GITHUB_RUN_NUMBER}"
           gradle assembleRelease \
-            -PversionCode="${GITHUB_RUN_NUMBER}" \
-            -PversionName="${version}" \
+            -PversionCode="${{ needs.version.outputs.version_code }}" \
+            -PversionName="${{ needs.version.outputs.version }}" \
             --no-daemon
 
       - name: Prepare APK artifact
         run: |
           set -euo pipefail
-          version="1.0.${GITHUB_RUN_NUMBER}"
+          version="${{ needs.version.outputs.version }}"
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk "release/落•款-${version}.apk"
           ls -lh "release/落•款-${version}.apk"
@@ -84,6 +97,7 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +171,9 @@ jobs:
       - name: Install desktop dependencies
         run: npm install --prefix desktop --no-audit --no-fund
 
+      - name: Sync desktop version
+        run: node scripts/sync-version.mjs "${{ needs.version.outputs.version }}"
+
       - name: Generate application icons
         run: npm --prefix desktop run icons
 
@@ -165,6 +182,8 @@ jobs:
         run: npm run tauri -- build --target "${{ matrix.rust_target }}" --bundles "${{ matrix.bundle }}"
 
       - name: Collect desktop artifact
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
         run: node desktop/scripts/collect-artifact.mjs ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.rust_target }}
 
       - name: Upload desktop artifact
@@ -176,6 +195,7 @@ jobs:
 
   release:
     needs:
+      - version
       - android
       - desktop
     runs-on: ubuntu-latest
@@ -192,10 +212,10 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: 落•款 1.0.${{ github.run_number }}
+          tag_name: v${{ needs.version.outputs.version }}
+          name: 落•款 ${{ needs.version.outputs.version }}
           body: |
-            ## 落•款 1.0.${{ github.run_number }}
+            ## 落•款 ${{ needs.version.outputs.version }}
 
             以下发行资源包含 Android APK 与 Windows / macOS / Linux 桌面版 应用文件
           files: release-assets/*

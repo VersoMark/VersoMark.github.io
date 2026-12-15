@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [platform, arch, target] = process.argv.slice(2);
+const rootPackage = JSON.parse(
+  await fs.readFile(path.join(root, '..', 'package.json'), 'utf8'),
+);
+const version = process.env.APP_VERSION || rootPackage.version || '1.0.0';
 const labels = { linux: 'Linux', win: 'Windows', mac: 'macOS' };
 const extensions = { linux: '.AppImage', win: '.exe', mac: '.dmg' };
 // Tauri/linuxdeploy and NSIS leave their own executable tools next to the
@@ -70,7 +74,7 @@ async function main() {
   await fs.mkdir(destinationDir, { recursive: true });
   const destination = path.join(
     destinationDir,
-    `落•款-${label}-${arch}${extension}`,
+    `落•款-${version}-${label}-${arch}${extension}`,
   );
   await fs.copyFile(preferred, destination);
   console.log(destination);

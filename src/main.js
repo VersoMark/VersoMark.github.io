@@ -861,7 +861,7 @@ function renderExportControls() {
     : loading
       ? '照片仍在读取中'
       : readyCount > 1
-        ? `打包为 ZIP 下载 ${readyCount} 张照片`
+        ? `打包为 ZIP 保存 ${readyCount} 张照片`
         : readyCount === 1
           ? '导出照片'
           : '添加照片后可导出';
@@ -3858,6 +3858,13 @@ function supportsFolderExport() {
   return window.isSecureContext !== false && typeof window.showDirectoryPicker === 'function';
 }
 
+function isTauriDesktopApp() {
+  return Boolean(
+    window.__TAURI_INTERNALS__ &&
+      typeof window.__TAURI_INTERNALS__.invoke === 'function',
+  );
+}
+
 function chooseAndroidExportFolder() {
   return new Promise((resolve) => {
     let settled = false;
@@ -3886,6 +3893,18 @@ async function prepareExportDestination() {
     // "fallback" means the picker itself is unavailable; the native saveFile
     // path will then write to 下载/落•款/.
     return { type: 'android' };
+  }
+  if (isTauriDesktopApp()) {
+    try {
+      const folderName = await window.__TAURI_INTERNALS__.invoke('choose_export_folder', {});
+      if (!folderName) return { type: 'cancelled' };
+      return { type: 'tauri-folder', folderName: String(folderName) };
+    } catch (error) {
+      // A desktop without a usable native dialog still exports to Downloads
+      // through the Rust download handler.
+      console.warn('Desktop folder picker unavailable, falling back to download.', error);
+      return { type: 'download' };
+    }
   }
   if (!supportsFolderExport()) {
     return { type: 'download' };
@@ -3962,6 +3981,12 @@ async function triggerDownload(blob, filename, destination = null) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  if (target.type === 'tauri-folder') {
+    return {
+      status: 'folder',
+      folderName: target.folderName || '所选文件夹',
+    };
+  }
   return { status: 'download' };
 }
 

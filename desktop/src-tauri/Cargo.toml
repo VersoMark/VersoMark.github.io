@@ -1,6 +1,6 @@
 [package]
 name = "luokuan-desktop"
-version = "1.0.0"
+version = "1.0.6"
 description = "落•款 桌面版"
 authors = ["Luokuan"]
 edition = "2021"
@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

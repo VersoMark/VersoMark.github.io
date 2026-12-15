@@ -1,6 +1,22 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id 'com.android.application'
 }
+
+def rootPackageFile = rootProject.file('../package.json')
+if (!rootPackageFile.exists()) {
+    throw new GradleException('Missing root package.json for Android version.')
+}
+def rootPackage = new JsonSlurper().parseText(rootPackageFile.text)
+def packageVersion = (rootPackage.version ?: '').toString()
+def packageVersionMatch = packageVersion =~ /^(\d+)\.(\d+)\.(\d+)$/
+if (!packageVersionMatch.matches()) {
+    throw new GradleException("package.json version must be MAJOR.MINOR.PATCH, got '${packageVersion}'.")
+}
+def packageVersionCode = packageVersionMatch.group(1).toInteger() * 1000000 +
+    packageVersionMatch.group(2).toInteger() * 1000 +
+    packageVersionMatch.group(3).toInteger()
 
 def keystorePropertiesFile = rootProject.file('keystore.properties')
 def keystoreProperties = new Properties()
@@ -9,8 +25,8 @@ if (!keystorePropertiesFile.exists()) {
 }
 keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 
-def appVersionCode = 1
-def appVersionName = '1.0.0'
+def appVersionCode = packageVersionCode
+def appVersionName = packageVersion
 def versionCodeProperty = project.findProperty('versionCode')
 def versionNameProperty = project.findProperty('versionName')
 if (versionCodeProperty != null) {

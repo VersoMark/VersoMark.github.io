@@ -1,7 +1,7 @@
 {
   "name": "luokuan-desktop",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.6",
   "description": "落•款 桌面版",
   "scripts": {
     "tauri": "tauri",
