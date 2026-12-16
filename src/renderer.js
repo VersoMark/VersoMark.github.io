@@ -1376,7 +1376,8 @@ function coverRect(srcW, srcH, dstW, dstH) {
 
 /** Blurred cover of the photo for the "虚化渐变" paper. */
 function paintBlurPaper(ctx, image, comp, config) {
-  const { width: srcW, height: srcH } = imageSizeOf(image);
+  const source = config._fixedPaperImage || image;
+  const { width: srcW, height: srcH } = imageSizeOf(source);
   const strength = clamp(Number(config.paperBlur) || 0, 0, 100);
   // Higher strength → a much smaller probe that gets upscaled into a heavy
   // blur. At 0 the probe is close to the canvas resolution.
@@ -1386,7 +1387,7 @@ function paintBlurPaper(ctx, image, comp, config) {
   const probe = getProbeContext(probeW, probeH);
   if (!probe || !srcW || !srcH) return false;
   const crop = coverRect(srcW, srcH, comp.canvasW, comp.canvasH);
-  probe.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, probeW, probeH);
+  probe.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, probeW, probeH);
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';

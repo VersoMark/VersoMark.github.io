@@ -4884,14 +4884,21 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
     };
     if (
       state.config.video?.fixAutoColor === true &&
-      renderConfig.paperPreset === 'auto' &&
       (renderConfig.style === 'frame' || renderConfig.style === 'board')
     ) {
-      // Freeze the auto paper palette to the first frame for the whole video.
-      renderConfig = {
-        ...renderConfig,
-        _fixedAccentPalette: deriveAccentPalette(handle.drawable),
-      };
+      if (renderConfig.paperPreset === 'auto') {
+        // Freeze the auto paper palette to the first frame for the whole video.
+        renderConfig = {
+          ...renderConfig,
+          _fixedAccentPalette: deriveAccentPalette(handle.drawable),
+        };
+      } else if (renderConfig.paperPreset === 'blur') {
+        // The blurred paper is derived from the frame itself; reuse frame one.
+        renderConfig = {
+          ...renderConfig,
+          _fixedPaperImage: handle.drawable,
+        };
+      }
     }
     throwIfExportAborted(signal);
     const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);

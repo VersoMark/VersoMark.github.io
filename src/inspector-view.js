@@ -1134,14 +1134,18 @@ function positionSection(config, meta) {
 /* 05 · Fonts & colors                                                 */
 /* ------------------------------------------------------------------ */
 
-function videoPaperAutoColorFix(config) {
+function videoPaperAutoColorFix(config, mode = 'auto') {
+  const help =
+    mode === 'blur'
+      ? '视频导出时纸张/背景板的虚化渐变只使用第一帧画面，后续帧不再变化'
+      : '视频导出时纸张/背景板颜色只按第一帧自动取色，后续帧不再变化';
   return `
     <label class="meta-check video-auto-color-fix">
       <input type="checkbox" id="videoFixedAutoColorInput"${config.video?.fixAutoColor ? ' checked' : ''}>
       <span class="meta-check-box">${icon('check', 11)}</span>
       <span class="meta-check-text">
         <b>固定为第一帧颜色</b>
-        <em>视频导出时纸张/背景板颜色只按第一帧自动取色，后续帧不再变化</em>
+        <em>${esc(help)}</em>
       </span>
     </label>`;
 }
@@ -1327,6 +1331,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
                 ${rangeInput('paperBlur', config.paperBlur, 0, 100, 5, 'int', '纸张虚化强度')}
                 <div class="field-style-scale"><span>轻 · 0</span><span>强 · 100</span></div>
                 <p class="help">强度越高越接近大色块，越低越接近原图。</p>
+                ${isVideo ? videoPaperAutoColorFix(config, 'blur') : ''}
               </div>`
             : ''
       }
