@@ -3173,6 +3173,24 @@ a.brand:focus:not(:focus-visible),
    Overlays, toasts, progress
    ========================================================================== */
 
+.export-blocking-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: rgba(27, 25, 22, 0.55);
+  pointer-events: auto;
+  touch-action: none;
+  animation: fadeIn 0.16s ease;
+}
+
+/* The only control allowed above the export veil. Its frame is copied from
+   the header button by the script so it stays in the exact same place. */
+.export-cancel-floating {
+  position: fixed;
+  z-index: 1;
+  margin: 0;
+}
+
 .toast-root {
   position: fixed;
   bottom: 28px;

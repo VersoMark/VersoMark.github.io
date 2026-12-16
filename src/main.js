@@ -156,6 +156,8 @@ const dom = {
   headerUploadDesktop: $('#headerUploadDesktop'),
   exportAllBtn: $('#exportAllBtn'),
   exportAllIcon: $('#exportAllIcon'),
+  exportBlockingLayer: $('#exportBlockingLayer'),
+  exportFloatingCancel: $('#exportFloatingCancel'),
   exportAllLabel: $('#exportAllLabel'),
   exportFolderReset: $('#exportFolderReset'),
   heroUpload: $('#heroUpload'),
@@ -958,6 +960,7 @@ function scheduleHeaderFolderLayout() {
   headerFolderRaf = requestAnimationFrame(() => {
     headerFolderRaf = 0;
     updateHeaderFolderLayout();
+    updateExportBlockingButtonPosition();
   });
 }
 
@@ -1055,6 +1058,7 @@ function renderExportControls() {
     }
   }
   renderExportFolderControl();
+  syncExportBlockingUi();
 }
 
 function renderRail() {
@@ -4650,6 +4654,82 @@ function cancelExport() {
   showToast('正在取消导出…', 'info', 1800);
 }
 
+const exportBlocking = {
+  active: false,
+  lastFocus: null,
+  appInert: false,
+  modalInert: false,
+};
+
+function updateExportBlockingButtonPosition() {
+  if (!exportBlocking.active || !dom.exportBlockingLayer || dom.exportBlockingLayer.hidden) {
+    return;
+  }
+  const source = dom.exportAllBtn;
+  const target = dom.exportFloatingCancel;
+  if (!source || !target) return;
+  const rect = source.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  target.style.left = `${rect.left}px`;
+  target.style.top = `${rect.top}px`;
+  target.style.width = `${rect.width}px`;
+  target.style.height = `${rect.height}px`;
+}
+
+function activateExportBlockingUi() {
+  if (exportBlocking.active) return;
+  const layer = dom.exportBlockingLayer;
+  if (!layer) return;
+  exportBlocking.lastFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  exportBlocking.appInert = Boolean(dom.app?.inert);
+  exportBlocking.modalInert = Boolean(dom.modalRoot?.inert);
+  if (dom.app) dom.app.inert = true;
+  if (dom.modalRoot) dom.modalRoot.inert = true;
+  layer.hidden = false;
+  exportBlocking.active = true;
+  updateExportBlockingButtonPosition();
+  try {
+    dom.exportFloatingCancel?.focus({ preventScroll: true });
+  } catch {
+    /* Focus is an enhancement; the overlay still blocks interaction. */
+  }
+}
+
+function deactivateExportBlockingUi() {
+  const layer = dom.exportBlockingLayer;
+  if (!exportBlocking.active) {
+    if (layer) layer.hidden = true;
+    return;
+  }
+  const lastFocus = exportBlocking.lastFocus;
+  if (layer) layer.hidden = true;
+  if (dom.app) dom.app.inert = exportBlocking.appInert;
+  if (dom.modalRoot) dom.modalRoot.inert = exportBlocking.modalInert;
+  exportBlocking.active = false;
+  exportBlocking.lastFocus = null;
+  if (
+    lastFocus instanceof HTMLElement &&
+    lastFocus.isConnected &&
+    !lastFocus.closest('[inert]')
+  ) {
+    try {
+      lastFocus.focus({ preventScroll: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function syncExportBlockingUi() {
+  if (state.exporting && state.exportAbort) {
+    activateExportBlockingUi();
+    updateExportBlockingButtonPosition();
+  } else {
+    deactivateExportBlockingUi();
+  }
+}
+
 function canvasToBlob(canvas, mime, quality) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -5898,6 +5978,7 @@ function bindEvents() {
     }
     exportAll();
   });
+  dom.exportFloatingCancel?.addEventListener('click', cancelExport);
   dom.exportFolderReset?.addEventListener('click', () => {
     void reselectExportFolder();
   });
@@ -5985,6 +6066,7 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
+    if (state.exporting) return;
     if (state.modal) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -6219,13 +6301,14 @@ function setupAndroidExitConfirmation() {
   // Called by the native Activity's back handler. This works even when the
   // page has no history entry yet (for example immediately after launch).
   window.__luokuanRequestExit = () => {
+    if (state.exporting) return true;
     if (allowExit) return false;
     show();
     return true;
   };
 
   window.addEventListener('popstate', () => {
-    if (allowExit) return;
+    if (allowExit || state.exporting) return;
     show();
     arm();
   });
