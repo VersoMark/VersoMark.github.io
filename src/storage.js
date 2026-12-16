@@ -38,6 +38,7 @@ export const DEFAULT_CONFIG = {
     mode: 'auto',
     brand: null,
     variant: 'auto',
+    customColor: '#B2492F',
     scale: 1,
     prevMode: 'auto',
     text: '',
@@ -317,7 +318,14 @@ export function mergeConfig(raw) {
     base.logo.mode = LOGO_MODES.has(raw.logo.mode) ? raw.logo.mode : base.logo.mode;
     base.logo.prevMode = pick(raw.logo.prevMode, ['auto', 'library', 'upload', 'text'], 'auto');
     base.logo.brand = typeof raw.logo.brand === 'string' && raw.logo.brand ? raw.logo.brand : null;
-    base.logo.variant = pick(raw.logo.variant, ['auto', 'color', 'mono'], base.logo.variant);
+    base.logo.variant = pick(
+      raw.logo.variant,
+      ['auto', 'color', 'mono', 'custom'],
+      base.logo.variant,
+    );
+    if (typeof raw.logo.customColor === 'string' && HEX.test(raw.logo.customColor)) {
+      base.logo.customColor = raw.logo.customColor.toUpperCase();
+    }
     base.logo.scale = clampNumber(raw.logo.scale, 0.5, 2, base.logo.scale);
     base.logo.text =
       typeof raw.logo.text === 'string'

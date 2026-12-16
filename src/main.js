@@ -2229,7 +2229,7 @@ function handleInspectorClick(event) {
       if (['auto', 'library', 'upload', 'text', 'none'].includes(value)) changeLogoMode(value);
       break;
     case 'logo-variant':
-      if (['auto', 'color', 'mono'].includes(value)) {
+      if (['auto', 'color', 'mono', 'custom'].includes(value)) {
         mutateConfig((config) => {
           config.logo.variant = value;
         }, { rerender: true });
@@ -2532,6 +2532,17 @@ function handleInspectorInput(event) {
     return;
   }
 
+  if (input.id === 'logoCustomColorInput') {
+    const color = normalizeHex(input.value, '#B2492F').toUpperCase();
+    state.config.logo.customColor = color;
+    const code = input.closest('.custom-color-row')?.querySelector('code');
+    if (code) code.textContent = color;
+    state.configVersion += 1;
+    saveConfigSoon();
+    schedulePreviewIfReady();
+    return;
+  }
+
   if (input.id === 'fontColorInput') {
     const color = normalizeHex(input.value, '#26231F').toUpperCase();
     state.config.inkColor = color;
@@ -2571,7 +2582,11 @@ function handleInspectorChange(event) {
   if (state.exporting) return;
   const input = event.target;
   if (!(input instanceof HTMLInputElement) && !(input instanceof HTMLSelectElement)) return;
-  if (input.id === 'paperColorInput' || input.id === 'fontColorInput') {
+  if (
+    input.id === 'paperColorInput' ||
+    input.id === 'fontColorInput' ||
+    input.id === 'logoCustomColorInput'
+  ) {
     renderInspector();
     return;
   }
@@ -3301,10 +3316,10 @@ function openLogoModal() {
     const brands = BRANDS.filter((brand) => brand.group === group.id);
     const options = brands
       .map((brand) => {
-        const variant = ['auto', 'color', 'mono'].includes(state.config.logo.variant)
+        const variant = ['auto', 'color', 'mono', 'custom'].includes(state.config.logo.variant)
           ? state.config.logo.variant
           : 'auto';
-        const logo = brandLogo(brand, true, variant);
+        const logo = brandLogo(brand, true, variant, state.config.logo.customColor);
         const active = activeBrand === brand.id;
         return `
           <button type="button" class="brand-option${active ? ' is-active' : ''}" data-brand-id="${esc(brand.id)}" aria-label="选择 ${esc(brand.name)} 标识" aria-pressed="${active}">

@@ -353,7 +353,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       ? '#2C3833'
       : '#E8E2D7'
     : config.paperColor;
-  const variant = ['auto', 'color', 'mono'].includes(config.logo?.variant)
+  const variant = ['auto', 'color', 'mono', 'custom'].includes(config.logo?.variant)
     ? config.logo.variant
     : 'auto';
   const builtinBrand =
@@ -371,9 +371,11 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         ? onImage
           ? '手动使用单色版本，随水印深浅切换黑白。'
           : '手动使用单色版本，随纸面明暗切换黑白。'
-        : onImage
-          ? '随水印深浅自动反色。'
-          : '随纸面明暗自动反色。';
+        : effectiveVariant === 'custom'
+          ? '以单色素材为基底套用自定义颜色。'
+          : onImage
+            ? '随水印深浅自动反色。'
+            : '随纸面明暗自动反色。';
 
   const modeButtons = [
     ['auto', '自动'],
@@ -529,22 +531,43 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       </div>`;
   }
 
+  const customColor = normalizeHex(config.logo.customColor, '#B2492F').toUpperCase();
   const variantControl =
     builtinBrand && (mode === 'auto' || mode === 'library')
       ? `
       <div class="field-row">
         <label>标识版本</label>
-        <span class="value">${effectiveVariant === 'color' ? '彩色' : effectiveVariant === 'mono' ? '单色' : '自动'}</span>
+        <span class="value">${
+          effectiveVariant === 'custom'
+            ? '自定义'
+            : effectiveVariant === 'color'
+              ? '彩色'
+              : effectiveVariant === 'mono'
+                ? '单色'
+                : '自动'
+        }</span>
       </div>
       ${seg(
-        'three logo-variant-seg',
+        'four logo-variant-seg',
         [
           segButton('自动', 'logo-variant', 'auto', effectiveVariant === 'auto'),
           segButton('彩色', 'logo-variant', 'color', effectiveVariant === 'color', hasColor ? '' : 'disabled'),
           segButton('单色', 'logo-variant', 'mono', effectiveVariant === 'mono'),
+          segButton('自定义', 'logo-variant', 'custom', effectiveVariant === 'custom'),
         ].join(''),
       )}
-      ${hasColor ? '' : '<p class="help">这个品牌没有彩色版本，将使用单色标识。</p>'}` 
+      ${
+        effectiveVariant === 'custom'
+          ? `<div class="custom-color-row logo-color-row">
+        <input id="logoCustomColorInput" class="color-input" type="color" value="${customColor.toLowerCase()}" aria-label="自定义标识颜色" title="自定义标识颜色">
+        <div class="custom-color-info">
+          <span>自定义标识颜色</span>
+          <code>${customColor}</code>
+        </div>
+      </div>`
+          : ''
+      }
+      ${!hasColor && effectiveVariant !== 'custom' ? '<p class="help">这个品牌没有彩色版本，将使用单色标识。</p>' : ''}` 
       : '';
   const showScale = mode === 'text' || (mode !== 'none' && (mode !== 'auto' || Boolean(logoRef)));
   const scaleControl = showScale
@@ -564,13 +587,15 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         <span class="section-hint">${
           mode === 'none'
             ? '已关闭'
-            : effectiveVariant === 'color'
-              ? '彩色标识'
-              : effectiveVariant === 'mono'
-                ? '单色标识'
-                : overlay
-                  ? '随水印明暗反色'
-                  : '自动适配纸色'
+            : effectiveVariant === 'custom'
+              ? '自定义标识颜色'
+              : effectiveVariant === 'color'
+                ? '彩色标识'
+                : effectiveVariant === 'mono'
+                  ? '单色标识'
+                  : overlay
+                    ? '随水印明暗反色'
+                    : '自动适配纸色'
         }</span>
       </div>
       ${seg('five', modeButtons)}

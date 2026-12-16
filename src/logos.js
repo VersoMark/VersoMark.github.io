@@ -8,6 +8,15 @@ const URL_BY_FILE = Object.fromEntries(
   Object.entries(modules).map(([path, url]) => [path.split('/').pop(), url]),
 );
 
+const RAW_MODULES = import.meta.glob('../camera-svgs/*.svg', {
+  eager: true,
+  query: '?raw',
+  import: 'default',
+});
+const SVG_SOURCE_BY_FILE = Object.fromEntries(
+  Object.entries(RAW_MODULES).map(([path, source]) => [path.split('/').pop(), source]),
+);
+
 // Intrinsic aspect ratio (width / height) of every bundled SVG. Keeping this
 // explicit protects against browsers reporting a default 300×150 size for SVGs
 // that only declare a viewBox.
@@ -426,6 +435,65 @@ export function logoAspect(file) {
   return ASPECTS[file] || 1;
 }
 
+function normalizeLogoColor(value, fallback = '#B2492F') {
+  const text = String(value || '').trim();
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toUpperCase() : fallback;
+}
+
+function recolorSvg(svg, color) {
+  if (!svg || typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return svg;
+  }
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  } catch {
+    return svg;
+  }
+  const root = doc.documentElement;
+  if (!root || root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+    return svg;
+  }
+  const shouldRecolor = (value) => {
+    const text = String(value || '').trim().toLowerCase();
+    if (!text || text === 'none' || text === 'transparent' || text.startsWith('url(')) {
+      return false;
+    }
+    // Keep white knockout details in badge-style wordmarks (e.g. Xiaomi)
+    // while tinting the dark/coloured silhouette.
+    if (/^(?:#fff(?:fff)?|white|rgb\(255,\s*255,\s*255\))$/i.test(text)) return false;
+    return true;
+  };
+  root.setAttribute('fill', color);
+  const nodes = [root, ...root.querySelectorAll('*')];
+  for (const node of nodes) {
+    for (const attr of ['fill', 'stroke', 'stop-color']) {
+      const value = node.getAttribute(attr);
+      if (value && shouldRecolor(value)) node.setAttribute(attr, color);
+    }
+    const style = node.getAttribute('style');
+    if (style) {
+      node.setAttribute(
+        'style',
+        style.replace(/(fill|stroke|stop-color)\s*:\s*([^;}]+)/gi, (match, prop, value) =>
+          shouldRecolor(value) ? `${prop}:${color}` : match,
+        ),
+      );
+    }
+    if (node.nodeName.toLowerCase() === 'style') {
+      node.textContent = node.textContent.replace(
+        /(fill|stroke|stop-color)\s*:\s*([^;}]+)/gi,
+        (match, prop, value) => (shouldRecolor(value) ? `${prop}:${color}` : match),
+      );
+    }
+  }
+  try {
+    return new XMLSerializer().serializeToString(doc);
+  } catch {
+    return svg;
+  }
+}
+
 function selectBrandLogoFile(brand, lightPaper, variant = 'auto') {
   const files = brand?.files;
   if (!files) return null;
@@ -441,14 +509,43 @@ function selectBrandLogoFile(brand, lightPaper, variant = 'auto') {
       ? files.monoLight || files.light || files.dark
       : files.dark || files.light;
   }
+  if (variant === 'custom') {
+    // Custom colour always starts from the single-colour source.
+    return files.monoLight || files.light || files.color || files.dark;
+  }
   return lightPaper ? files.light || files.color || files.dark : files.dark || files.light;
 }
 
-export function brandLogo(brand, lightPaper = true, variant = 'auto') {
+const CUSTOM_SVG_CACHE = new Map();
+
+export function brandLogo(brand, lightPaper = true, variant = 'auto', customColor = null) {
   if (!brand) return null;
   const file = selectBrandLogoFile(brand, lightPaper, variant);
   const url = logoFileUrl(file);
   if (!url) return null;
+  if (variant === 'custom') {
+    const color = normalizeLogoColor(customColor);
+    const source = SVG_SOURCE_BY_FILE[file];
+    if (source) {
+      const cacheKey = `${file}|${color}`;
+      let url = CUSTOM_SVG_CACHE.get(cacheKey);
+      if (!url) {
+        const svg = recolorSvg(source, color);
+        url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        CUSTOM_SVG_CACHE.set(cacheKey, url);
+      }
+      return {
+        url,
+        aspect: logoAspect(file),
+        label: brand.name,
+        brandId: brand.id,
+        file,
+        key: `custom:${file}:${color}`,
+        source: 'builtin',
+        customColor: color,
+      };
+    }
+  }
   return {
     url,
     aspect: logoAspect(file),
@@ -482,6 +579,11 @@ export function resolveLogo(logoConfig, meta, lightPaper, userLogo) {
   }
   const brandId = logoConfig.mode === 'library' ? logoConfig.brand : meta?.brandId;
   const brand = brandById(brandId);
-  const logo = brandLogo(brand, lightPaper, logoConfig.variant || 'auto');
+  const logo = brandLogo(
+    brand,
+    lightPaper,
+    logoConfig.variant || 'auto',
+    logoConfig.customColor,
+  );
   return logo ? { ...logo, label: brand.name } : null;
 }
