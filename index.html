@@ -16,13 +16,13 @@
     <div id="app" data-view="landing">
       <header class="site-header">
         <div class="site-header-inner">
-          <div class="brand" aria-label="落款">
+          <a class="brand" href="https://github.com/lk-wm/lk-wm.github.io" target="_blank" rel="noopener noreferrer" aria-label="落款 · 打开 GitHub 仓库" title="打开 GitHub 仓库">
             <span class="brand-seal" aria-hidden="true">落</span>
             <span class="brand-type">
               <span class="brand-name">落款</span>
               <span class="brand-sub">PHOTO SIGNATURE</span>
             </span>
-          </div>
+          </a>
           <div class="header-actions">
             <span class="privacy-badge">
               <span data-icon="lock" data-icon-size="13"></span>
@@ -59,6 +59,7 @@
               <span data-icon="shield" data-icon-size="13"></span>
               <span>仅在本机处理</span>
             </p>
+            <button type="button" class="source-repo-link android-home-source" id="androidSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
           </div>
           <div class="hero">
             <div class="hero-copy">
@@ -94,6 +95,7 @@
                 <span>元素组与字段字体可自定义</span>
               </div>
               <p class="hero-footnote">也可以把照片直接拖进窗口。水印偏好会被记住，下次打开无需重设。</p>
+              <button type="button" class="source-repo-link" id="desktopSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
             </div>
 
             <div class="hero-visual" aria-label="水印成品示意">

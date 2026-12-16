@@ -76,6 +76,7 @@ const FORMATS = {
   webp: { mime: 'image/webp', ext: 'webp', label: 'WebP' },
 };
 const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
+const SOURCE_REPO_URL = 'https://github.com/lk-wm/lk-wm.github.io';
 const MAX_LOGO_BYTES = 4 * 1024 * 1024;
 const MAX_FONT_BYTES = 10 * 1024 * 1024;
 const MAX_USER_FONTS = 8;
@@ -3883,6 +3884,44 @@ function isTauriDesktopApp() {
   );
 }
 
+function setupWebRepoLink() {
+  if (!ANDROID_APP && !isTauriDesktopApp()) return;
+  const brand = document.querySelector('.site-header .brand');
+  if (!brand) return;
+  brand.removeAttribute('href');
+  brand.removeAttribute('target');
+  brand.removeAttribute('rel');
+  brand.removeAttribute('title');
+  brand.setAttribute('aria-label', '落款');
+}
+
+function setupSourceRepoLinks() {
+  const androidLink = document.getElementById('androidSourceRepo');
+  const desktopLink = document.getElementById('desktopSourceRepo');
+  if (androidLink) androidLink.hidden = !ANDROID_APP;
+  if (desktopLink) desktopLink.hidden = !isTauriDesktopApp();
+}
+
+function openSourceRepository() {
+  if (
+    window.LuokuanAndroid &&
+    typeof window.LuokuanAndroid.openExternalUrl === 'function'
+  ) {
+    window.LuokuanAndroid.openExternalUrl(SOURCE_REPO_URL);
+    return;
+  }
+  if (isTauriDesktopApp()) {
+    window.__TAURI_INTERNALS__
+      .invoke('open_source_repo', {})
+      .catch((error) => {
+        console.warn('无法打开源码仓库', error);
+        showToast('无法打开外部浏览器', 'error', 3200);
+      });
+    return;
+  }
+  window.open(SOURCE_REPO_URL, '_blank', 'noopener,noreferrer');
+}
+
 function chooseAndroidExportFolder() {
   return new Promise((resolve) => {
     let settled = false;
@@ -4286,6 +4325,9 @@ function bindEvents() {
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
   dom.exportAllBtn.addEventListener('click', exportAll);
+  document.querySelectorAll('.source-repo-link').forEach((button) => {
+    button.addEventListener('click', openSourceRepository);
+  });
 
   dom.fileInput.addEventListener('change', () => {
     const files = Array.from(dom.fileInput.files || []);
@@ -4612,6 +4654,8 @@ function init() {
     if (dom.railFolder) dom.railFolder.hidden = true;
   }
   hydrateIcons();
+  setupWebRepoLink();
+  setupSourceRepoLinks();
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   bindEvents();
   setupAndroidFolderImport();

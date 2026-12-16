@@ -32,6 +32,11 @@ fn unique_download_path(dir: PathBuf, file_name: &str) -> PathBuf {
 }
 
 #[tauri::command]
+fn open_source_repo() -> Result<(), String> {
+    open::that("https://github.com/lk-wm/lk-wm.github.io").map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn choose_export_folder(
     app: tauri::AppHandle,
     state: tauri::State<'_, ExportFolder>,
@@ -65,7 +70,7 @@ async fn choose_export_folder(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![choose_export_folder])
+        .invoke_handler(tauri::generate_handler![choose_export_folder, open_source_repo])
         .setup(|app| {
             app.manage(ExportFolder::default());
             // The window is declared in tauri.conf.json with `create: false`,

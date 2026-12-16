@@ -520,6 +520,23 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (!"https://github.com/lk-wm/lk-wm.github.io".equals(url)) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    startActivity(intent);
+                } catch (Exception error) {
+                    Toast.makeText(
+                            MainActivity.this,
+                            "无法打开外部浏览器",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void exitApp() {
             runOnUiThread(() -> MainActivity.this.finish());
         }

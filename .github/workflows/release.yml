@@ -214,9 +214,9 @@ jobs:
           tag_name: v${{ needs.version.outputs.version }}
           name: 落•款 ${{ needs.version.outputs.version }}
           body: |
-            ## 落•款 ${{ needs.version.outputs.version }}
+            ## Version: ${{ needs.version.outputs.version }}
 
-            以下发行资源包含 Android APK 与 Windows / macOS / Linux 桌面版 应用文件
+            The following resources are automatically built by GitHub Actions.
           files: release-assets/*
           fail_on_unmatched_files: true
           make_latest: true

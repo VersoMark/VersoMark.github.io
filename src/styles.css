@@ -160,7 +160,24 @@ svg {
   display: flex;
   align-items: center;
   gap: 12px;
+  color: inherit;
+  text-decoration: none;
   user-select: none;
+}
+
+a.brand[href] {
+  cursor: pointer;
+}
+
+a.brand[href]:hover .brand-name,
+a.brand[href]:focus-visible .brand-name {
+  color: var(--accent);
+}
+
+a.brand[href]:focus-visible {
+  outline: 2px solid rgba(178, 73, 47, 0.45);
+  outline-offset: 5px;
+  border-radius: 4px;
 }
 
 .brand-seal {
@@ -6880,4 +6897,44 @@ html.android-app #heroFolder {
 
 .group-placement-row {
   margin-top: 14px;
+}
+
+
+/* Home-only source repository link (desktop / Android shells) */
+.source-repo-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  text-decoration: underline;
+  text-decoration-color: rgba(33, 31, 27, 0.22);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition:
+    color 0.16s ease,
+    text-decoration-color 0.16s ease;
+}
+
+.source-repo-link:hover,
+.source-repo-link:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+  outline: none;
+}
+
+.source-repo-link[hidden] {
+  display: none !important;
+}
+
+html.android-app .android-home-source {
+  align-self: center;
+  margin-top: 13px;
 }
