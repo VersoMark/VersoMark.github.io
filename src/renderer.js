@@ -744,6 +744,7 @@ function drawBandContent(ctx, comp, config, meta, logo) {
           glyph,
           index,
           isPart: partGlyphs.has(glyph),
+          implicit: token.implicit === true && partGlyphs.has(glyph),
         });
         return;
       }
@@ -967,16 +968,22 @@ function drawBandContent(ctx, comp, config, meta, logo) {
 
     // `|` is the vertical divider that splits a group into side-by-side parts.
     // Every other separator and every break stays inside its own part.
-    const chunks = [[]];
+    const chunks = [{ entries: [], implicit: false }];
     for (const entry of raw) {
       if (entry.type === 'separator' && entry.isPart) {
-        chunks.push([]);
+        chunks.push({ entries: [], implicit: entry.implicit === true });
       } else {
-        chunks[chunks.length - 1].push(entry);
+        chunks[chunks.length - 1].entries.push(entry);
       }
     }
-    const parts = chunks.map(preparePart).filter(Boolean);
+    const preparedParts = chunks
+      .map((chunk) => ({ layout: preparePart(chunk.entries), implicit: chunk.implicit }))
+      .filter((entry) => entry.layout);
+    const parts = preparedParts.map((entry) => entry.layout);
     if (!parts.length) return null;
+    const separatorImplicit = preparedParts.map((entry, index) =>
+      index > 0 && entry.implicit === true,
+    );
 
     const partGapAtOne = base.secondary * 0.8;
     const separatorAtOne = Math.max(1, base.secondary * 0.08);
@@ -1016,6 +1023,7 @@ function drawBandContent(ctx, comp, config, meta, logo) {
       orientation,
       align: groupAlign,
       parts: measuredParts,
+      separatorImplicit,
       partGap,
       separatorWidth,
       contentW,
@@ -1181,11 +1189,13 @@ function drawBandContent(ctx, comp, config, meta, logo) {
       layout.parts.forEach((part, partIndex) => {
         if (partIndex > 0) {
           top += layout.partGap;
-          drawSeparator(
-            box.x + layout.contentW * 0.05,
-            top,
-            false,
-          );
+          if (!layout.separatorImplicit?.[partIndex]) {
+            drawSeparator(
+              box.x + layout.contentW * 0.05,
+              top,
+              false,
+            );
+          }
           top += layout.separatorWidth + layout.partGap;
         }
         const offset =
@@ -1204,11 +1214,13 @@ function drawBandContent(ctx, comp, config, meta, logo) {
       layout.parts.forEach((part, partIndex) => {
         if (partIndex > 0) {
           cursor += layout.partGap;
-          drawSeparator(
-            cursor,
-            centerY - lineHeight / 2,
-            true,
-          );
+          if (!layout.separatorImplicit?.[partIndex]) {
+            drawSeparator(
+              cursor,
+              centerY - lineHeight / 2,
+              true,
+            );
+          }
           cursor += layout.separatorWidth + layout.partGap;
         }
         drawPart(part, cursor, box.y + (layout.contentH - part.height) / 2);

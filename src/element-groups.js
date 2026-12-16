@@ -45,12 +45,14 @@ export function newGroupId() {
   return newTokenId('group');
 }
 
-export function makeSeparatorToken(glyph = SEPARATOR_GLYPHS[0]) {
-  return {
+export function makeSeparatorToken(glyph = SEPARATOR_GLYPHS[0], implicit = false) {
+  const token = {
     type: 'separator',
     id: newTokenId('sep'),
     glyph: SEPARATOR_GLYPHS.includes(glyph) ? glyph : SEPARATOR_GLYPHS[0],
   };
+  if (implicit === true && token.glyph === '|') token.implicit = true;
+  return token;
 }
 
 export function cycleSeparatorGlyph(glyph) {
@@ -312,7 +314,13 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
         let idSep = cleanId(rawToken.id, newGroupId());
         while (usedTokenIds.has(idSep)) idSep = newTokenId('sep');
         usedTokenIds.add(idSep);
-        group.tokens.push({ type: 'separator', id: idSep, glyph: cleanGlyph(rawToken.glyph) });
+        const tokenGlyph = cleanGlyph(rawToken.glyph);
+        group.tokens.push({
+          type: 'separator',
+          id: idSep,
+          glyph: tokenGlyph,
+          ...(tokenGlyph === '|' && rawToken.implicit === true ? { implicit: true } : {}),
+        });
       } else if (rawToken.type === 'break') {
         let idBreak = cleanId(rawToken.id, newGroupId());
         while (usedTokenIds.has(idBreak)) idBreak = newTokenId('break');

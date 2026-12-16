@@ -78,7 +78,7 @@ const FORMATS = {
 const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
 const SOURCE_REPO_URL = 'https://github.com/lk-wm/lk-wm.github.io';
 const MAX_LOGO_BYTES = 4 * 1024 * 1024;
-const MAX_FONT_BYTES = 10 * 1024 * 1024;
+const MAX_FONT_BYTES = 50 * 1024 * 1024;
 const MAX_USER_FONTS = 8;
 // The Android WebView build hides the marketing landing, sample photos and
 // brand block in the editor header while keeping the same watermark engine.
@@ -146,6 +146,7 @@ const dom = {
   logoInput: $('#logoInput'),
   patternInput: $('#patternInput'),
   fontInput: $('#fontInput'),
+  presetInput: $('#presetInput'),
   imageCount: $('#imageCount'),
   imageList: $('#imageList'),
   railAdd: $('#railAdd'),
@@ -215,6 +216,7 @@ const state = {
   inspectorOpen: false,
   mobileTab: 'layout',
   modal: null,
+  modalStack: [],
   drag: null,
   logoCache: new Map(),
   sampleCache: new Map(),
@@ -1886,6 +1888,90 @@ function addElementGroup() {
   );
 }
 
+function openDeleteConfirmModal({
+  title,
+  message,
+  confirmLabel = '删除',
+  note = '此操作无法撤销。',
+  onConfirm,
+}) {
+  if (state.exporting || typeof onConfirm !== 'function') return;
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">DELETE</div>
+            <h2 id="deleteConfirmTitle">${esc(title)}</h2>
+            <p>${esc(message)}</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">${esc(note)}</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-accent" data-action="confirm-delete">${esc(confirmLabel)}</button>
+          </div>
+        </div>
+      </div>
+    </div>`, {
+    type: 'delete-confirm',
+    confirm: onConfirm,
+  });
+}
+
+function openRemoveFontModal(fontId) {
+  const record = state.userFonts.find((font) => font.id === fontId);
+  if (!record) return;
+  openDeleteConfirmModal({
+    title: '移除字体？',
+    message: `字体“${record.name}”会从本机字体库中删除，并停止在水印中使用。`,
+    confirmLabel: '移除字体',
+    note: '移除后无法恢复。',
+    onConfirm: () => handleRemoveFont(fontId),
+  });
+}
+
+function openApplyPresetModal(id) {
+  const preset = state.userPresets.find((candidate) => candidate.id === id);
+  if (!preset) return;
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="applyPresetTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">APPLY PRESET</div>
+            <h2 id="applyPresetTitle">套用预设？</h2>
+            <p>当前水印设置会被“${esc(preset.name)}”替换，尚未保存为预设的修改将丢失。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">可以先取消，把当前设置保存为预设后再套用。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-apply-preset" data-value="${esc(preset.id)}">套用预设</button>
+          </div>
+        </div>
+      </div>
+    </div>`, { type: 'apply-preset-confirm', key: preset.id });
+}
+
+function openDeletePresetModal(id) {
+  const preset = state.userPresets.find((candidate) => candidate.id === id);
+  if (!preset) return;
+  openDeleteConfirmModal({
+    title: '删除预设？',
+    message: `预设“${preset.name}”会从本机永久删除。`,
+    confirmLabel: '删除预设',
+    note: '删除后无法恢复。',
+    onConfirm: async () => {
+      await deletePreset(id);
+    },
+  });
+}
+
 function openDeleteGroupModal(groupId) {
   if (state.exporting) return;
   const group = findElementGroup(groupId);
@@ -1936,7 +2022,7 @@ function removeElementGroup(groupId) {
   );
 }
 
-function addSeparatorToGroup(groupId, glyph = '·') {
+function addSeparatorToGroup(groupId, glyph = '·', implicit = false) {
   mutateConfig(
     (config) => {
       const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
@@ -1946,7 +2032,7 @@ function addSeparatorToGroup(groupId, glyph = '·') {
         showToast('这个组的元素太多了，请先整理或拆到其他组', 'info');
         return;
       }
-      group.tokens.push(makeSeparatorToken(glyph));
+      group.tokens.push(makeSeparatorToken(glyph, implicit));
     },
     { rerender: true },
   );
@@ -2002,6 +2088,11 @@ function cycleSeparatorToken(groupId, tokenId) {
         (entry) => entry.type === 'separator' && entry.id === tokenId,
       );
       if (!token) return;
+      if (token.implicit === true) {
+        token.implicit = false;
+        token.glyph = '|';
+        return;
+      }
       token.glyph = cycleSeparatorGlyph(token.glyph);
     },
     { rerender: true },
@@ -2122,7 +2213,7 @@ function handleInspectorClick(event) {
       dom.fontInput.click();
       break;
     case 'remove-font':
-      handleRemoveFont(value);
+      openRemoveFontModal(value);
       break;
     case 'font-color-auto':
       mutateConfig((config) => {
@@ -2136,6 +2227,13 @@ function handleInspectorClick(event) {
       break;
     case 'logo-mode':
       if (['auto', 'library', 'upload', 'text', 'none'].includes(value)) changeLogoMode(value);
+      break;
+    case 'logo-variant':
+      if (['auto', 'color', 'mono'].includes(value)) {
+        mutateConfig((config) => {
+          config.logo.variant = value;
+        }, { rerender: true });
+      }
       break;
     case 'logo-pick':
       openLogoModal();
@@ -2234,7 +2332,11 @@ function handleInspectorClick(event) {
       }
       break;
     case 'add-separator':
-      addSeparatorToGroup(value, target.dataset.glyph || '·');
+      addSeparatorToGroup(
+        value,
+        target.dataset.glyph || '·',
+        target.dataset.implicit === 'true',
+      );
       break;
     case 'add-break':
       addBreakToGroup(value);
@@ -2889,7 +2991,12 @@ function handleDragEnd(event) {
 /* ------------------------------------------------------------------ */
 
 function renderPresetModal() {
-  openModal(buildPresetsModalHtml({ presets: state.userPresets }), { type: 'presets' });
+  const html = buildPresetsModalHtml({ presets: state.userPresets });
+  if (state.modal?.type === 'presets') {
+    replaceTopModal(html, { type: 'presets' });
+  } else {
+    openModal(html, { type: 'presets' });
+  }
 }
 
 async function openPresetsModal() {
@@ -2900,6 +3007,13 @@ async function openPresetsModal() {
     /* keep whatever is already in memory */
   }
   renderPresetModal();
+}
+
+const PRESET_ID_PATTERN = /^[A-Za-z0-9_-]{3,90}$/;
+
+function newPresetId() {
+  const now = Date.now();
+  return `preset-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 /**
@@ -2927,7 +3041,7 @@ async function saveCurrentPreset() {
   );
   const now = Date.now();
   const record = {
-    id: existing?.id || `preset-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    id: existing?.id || newPresetId(),
     name,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
@@ -2978,29 +3092,196 @@ async function deletePreset(id) {
   if (modalStillOpen && state.modal?.type === 'presets') renderPresetModal();
 }
 
+async function exportUserPreset(id) {
+  if (state.exporting) return;
+  const preset = state.userPresets.find((candidate) => candidate.id === id);
+  if (!preset) {
+    showToast('找不到这个预设', 'info', 3000);
+    return;
+  }
+  state.exporting = true;
+  try {
+    const destination = await prepareExportDestination();
+    if (destination.type === 'cancelled') {
+      showToast('已取消导出', 'info', 2400);
+      return;
+    }
+    const payload = {
+      format: 'luokuan-presets',
+      formatVersion: 1,
+      app: '落•款',
+      exportedAt: new Date().toISOString(),
+      presets: [preset],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    // Keep the filename ASCII-safe; the preset name remains inside the JSON.
+    const idPart = preset.id.replace(/^preset-/, '');
+    const filename = `Luokuan-preset-${idPart}-${stampForFile()}.json`;
+    const result = await triggerDownload(blob, filename, destination);
+    showToast(
+      result.status === 'folder'
+        ? `预设「${preset.name}」已保存到「${result.folderName}」`
+        : `已导出预设「${preset.name}」`,
+      'success',
+      4200,
+    );
+  } catch (error) {
+    console.error('导出预设失败', error);
+    showToast(`导出预设失败：${error.message || '请重试'}`, 'error', 4800);
+  } finally {
+    state.exporting = false;
+    if (state.modal?.type === 'presets') renderPresetModal();
+  }
+}
+
+async function importUserPresetsFromFile(file) {
+  if (!file || state.exporting) return;
+  let payload;
+  try {
+    payload = JSON.parse(await file.text());
+  } catch (error) {
+    console.warn('无法读取预设文件', error);
+    showToast('无法读取预设文件：不是有效的 JSON', 'error', 4200);
+    return;
+  }
+  const records = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.presets)
+      ? payload.presets
+      : payload?.name && payload?.config
+        ? [payload]
+        : null;
+  if (!records) {
+    showToast('预设文件格式不正确', 'error', 4200);
+    return;
+  }
+  const current = await loadUserPresets();
+  const byName = new Map(current.map((preset) => [preset.name.trim().toLowerCase(), preset]));
+  const usedIds = new Set(current.map((preset) => preset.id));
+  const now = Date.now();
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (const raw of records) {
+    if (!raw || typeof raw !== 'object' || !raw.config || typeof raw.config !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const name = String(raw.name || '').trim().slice(0, 40);
+    if (!name) {
+      skipped += 1;
+      continue;
+    }
+    const config = mergeConfig(raw.config);
+    if (config.logo?.mode === 'auto') config.logo.brand = null;
+    const existing = byName.get(name.toLowerCase());
+    let id = existing?.id || String(raw.id || '');
+    if (!PRESET_ID_PATTERN.test(id) || (!existing && usedIds.has(id))) {
+      do {
+        id = newPresetId();
+      } while (usedIds.has(id));
+    }
+    const record = {
+      id,
+      name,
+      createdAt: existing?.createdAt || Number(raw.createdAt) || now,
+      updatedAt: now,
+      config,
+    };
+    const saved = await saveUserPreset(record);
+    if (!saved) {
+      skipped += 1;
+      continue;
+    }
+    usedIds.add(id);
+    byName.set(name.toLowerCase(), record);
+    if (existing) updated += 1;
+    else added += 1;
+  }
+
+  state.userPresets = await loadUserPresets();
+  if (state.modal?.type === 'presets') renderPresetModal();
+  if (!added && !updated) {
+    showToast(skipped ? '没有可导入的有效预设' : '没有可导入的预设', 'info', 3600);
+    return;
+  }
+  const parts = [];
+  if (added) parts.push(`新增 ${added} 个`);
+  if (updated) parts.push(`更新 ${updated} 个`);
+  if (skipped) parts.push(`跳过 ${skipped} 个`);
+  showToast(`预设导入完成：${parts.join('，')}`, 'success', 4600);
+}
+
 /* ------------------------------------------------------------------ */
 /* Modals                                                              */
 /* ------------------------------------------------------------------ */
 
-function openModal(html, options = {}) {
-  const previousFocus = state.modal?.focusReturn || document.activeElement;
-  dom.modalRoot.innerHTML = html;
-  state.modal = {
-    focusReturn: previousFocus instanceof HTMLElement ? previousFocus : null,
-    type: options.type || null,
-    key: options.key || null,
-  };
+function createModalElement(html) {
+  const template = document.createElement('template');
+  template.innerHTML = String(html || '').trim();
+  return template.content.firstElementChild;
+}
+
+function syncModalStackState() {
+  state.modal = state.modalStack[state.modalStack.length - 1] || null;
+  state.modalStack.forEach((entry, index) => {
+    const top = index === state.modalStack.length - 1;
+    if (entry.element) {
+      if ('inert' in entry.element) entry.element.inert = !top;
+      entry.element.setAttribute('aria-hidden', String(!top));
+    }
+  });
+}
+
+function focusModalLayer(modal) {
   const focusTarget =
-    dom.modalRoot.querySelector('[data-autofocus]') ||
-    dom.modalRoot.querySelector('.modal button');
+    modal.element.querySelector('[data-autofocus]') ||
+    modal.element.querySelector('.modal button');
   focusTarget?.focus({ preventScroll: true });
 }
 
+function openModal(html, options = {}) {
+  const previousFocus = document.activeElement;
+  const element = createModalElement(html);
+  if (!element) return;
+  dom.modalRoot.appendChild(element);
+  const entry = {
+    element,
+    focusReturn: previousFocus instanceof HTMLElement ? previousFocus : null,
+    type: options.type || null,
+    key: options.key || null,
+    confirm: typeof options.confirm === 'function' ? options.confirm : null,
+  };
+  state.modalStack.push(entry);
+  syncModalStackState();
+  focusModalLayer(entry);
+}
+
+function replaceTopModal(html, options = {}) {
+  if (!state.modal) {
+    openModal(html, options);
+    return;
+  }
+  const entry = state.modal;
+  const element = createModalElement(html);
+  if (!element) return;
+  entry.element.replaceWith(element);
+  entry.element = element;
+  entry.type = options.type || entry.type || null;
+  entry.key = options.key || null;
+  syncModalStackState();
+  focusModalLayer(entry);
+}
+
 function closeModal() {
-  if (!state.modal) return;
-  const { focusReturn, type } = state.modal;
-  state.modal = null;
-  dom.modalRoot.innerHTML = '';
+  if (!state.modalStack.length) return;
+  const entry = state.modalStack.pop();
+  const { focusReturn, type, element } = entry;
+  element?.remove();
+  syncModalStackState();
   // These two modals edit properties rendered in the inspector; refresh it
   // so custom-style dots and newly added fields appear immediately.
   if (type === 'field-style' || type === 'add-field') renderInspector();
@@ -3020,7 +3301,10 @@ function openLogoModal() {
     const brands = BRANDS.filter((brand) => brand.group === group.id);
     const options = brands
       .map((brand) => {
-        const logo = brandLogo(brand, true);
+        const variant = ['auto', 'color', 'mono'].includes(state.config.logo.variant)
+          ? state.config.logo.variant
+          : 'auto';
+        const logo = brandLogo(brand, true, variant);
         const active = activeBrand === brand.id;
         return `
           <button type="button" class="brand-option${active ? ' is-active' : ''}" data-brand-id="${esc(brand.id)}" aria-label="选择 ${esc(brand.name)} 标识" aria-pressed="${active}">
@@ -3043,7 +3327,7 @@ function openLogoModal() {
           <div>
             <div class="eyebrow">BUILT-IN LIBRARY</div>
             <h2 id="logoModalTitle">内置标识库</h2>
-            <p>选择一个品牌标识。它会随纸张明暗自动切换黑白版本，也会根据画面尺寸等比缩放。</p>
+            <p>选择一个品牌标识，可在标识面板切换自动、彩色或单色版本；标识会按画面尺寸等比缩放。</p>
           </div>
           ${modalCloseButton()}
         </div>
@@ -3058,11 +3342,15 @@ function openLogoModal() {
 function chooseBrand(brandId) {
   if (state.exporting) return;
   if (!brandById(brandId)) return;
+  const brand = brandById(brandId);
   mutateConfig(
     (config) => {
       config.logo.mode = 'library';
       config.logo.prevMode = 'library';
       config.logo.brand = brandId;
+      if (!brand?.files?.color && config.logo.variant === 'color') {
+        config.logo.variant = 'auto';
+      }
     },
     { rerender: true },
   );
@@ -3262,6 +3550,19 @@ function handleModalClick(event) {
       if (groupId) removeElementGroup(groupId);
       break;
     }
+    case 'confirm-delete': {
+      const run = state.modal?.confirm;
+      closeModal();
+      if (typeof run === 'function') {
+        Promise.resolve()
+          .then(run)
+          .catch((error) => {
+            console.error('删除失败', error);
+            showToast(`删除失败：${error.message || '请重试'}`, 'error', 4200);
+          });
+      }
+      break;
+    }
     case 'add-extra-field':
       addExtraFieldFromButton(actionEl);
       break;
@@ -3279,11 +3580,23 @@ function handleModalClick(event) {
     case 'save-preset':
       void saveCurrentPreset();
       break;
-    case 'apply-preset':
-      applyPreset(actionEl.dataset.value);
+    case 'export-preset':
+      void exportUserPreset(actionEl.dataset.value);
       break;
+    case 'import-presets':
+      dom.presetInput?.click();
+      break;
+    case 'apply-preset':
+      openApplyPresetModal(actionEl.dataset.value);
+      break;
+    case 'confirm-apply-preset': {
+      const presetId = actionEl.dataset.value;
+      closeModal();
+      if (presetId) applyPreset(presetId);
+      break;
+    }
     case 'delete-preset':
-      void deletePreset(actionEl.dataset.value);
+      openDeletePresetModal(actionEl.dataset.value);
       break;
     default:
       break;
@@ -3292,8 +3605,9 @@ function handleModalClick(event) {
 
 function trapModalFocus(event) {
   if (!state.modal || event.key !== 'Tab') return;
+  const trapRoot = state.modal?.element || dom.modalRoot;
   const focusable = Array.from(
-    dom.modalRoot.querySelectorAll(
+    trapRoot.querySelectorAll(
       'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     ),
   ).filter((node) => node.offsetParent !== null);
@@ -3309,7 +3623,7 @@ function trapModalFocus(event) {
   } else if (!event.shiftKey && document.activeElement === last) {
     event.preventDefault();
     first.focus();
-  } else if (!dom.modalRoot.contains(document.activeElement)) {
+  } else if (!trapRoot.contains(document.activeElement)) {
     event.preventDefault();
     first.focus();
   }
@@ -3569,7 +3883,7 @@ async function handleFontFile(file) {
     return;
   }
   if (file.size > MAX_FONT_BYTES) {
-    showToast('字体文件超过 10 MB，请压缩或裁剪后再上传', 'error', 4200);
+    showToast('字体文件超过 50 MB，请压缩或裁剪后再上传', 'error', 4200);
     return;
   }
 
@@ -3775,10 +4089,14 @@ function safeStem(name) {
 }
 
 function exportDateTag(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0');
   const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  const month = pad(date.getMonth() + 1);
+  const day = pad(date.getDate());
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+  const seconds = pad(date.getSeconds());
+  return `${year}-${month}-${day}-${hours}${minutes}${seconds}`;
 }
 
 function uniqueEntryName(filename, used) {
@@ -4061,7 +4379,7 @@ function hideExportProgress() {
 
 function stampForFile(date = new Date()) {
   const pad = (value) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
 function guardExportAvailable() {
@@ -4325,6 +4643,11 @@ function bindEvents() {
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
   dom.exportAllBtn.addEventListener('click', exportAll);
+  dom.presetInput?.addEventListener('change', () => {
+    const file = dom.presetInput.files?.[0];
+    dom.presetInput.value = '';
+    if (file) void importUserPresetsFromFile(file);
+  });
   document.querySelectorAll('.source-repo-link').forEach((button) => {
     button.addEventListener('click', openSourceRepository);
   });
@@ -4649,6 +4972,7 @@ function setupAndroidExitConfirmation() {
 
 function init() {
   if (ANDROID_APP) document.documentElement.classList.add('android-app');
+  if (isTauriDesktopApp()) document.documentElement.classList.add('desktop-app');
   if (!ANDROID_APP && !supportsFolderSelection()) {
     if (dom.heroFolder) dom.heroFolder.hidden = true;
     if (dom.railFolder) dom.railFolder.hidden = true;

@@ -5551,13 +5551,32 @@ a.brand:focus:not(:focus-visible),
 
 .preset-list-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin: 21px 0 10px;
   color: var(--ink);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+.preset-list-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.preset-transfer-actions {
+  display: flex;
+  flex: none;
+  gap: 5px;
+}
+
+.preset-transfer-actions .btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 10.5px;
 }
 
 .preset-count {
@@ -5620,7 +5639,8 @@ a.brand:focus:not(:focus-visible),
   white-space: nowrap;
 }
 
-.preset-apply {
+.preset-apply,
+.preset-export {
   flex: none;
   height: 30px;
   padding: 0 11px;
@@ -5628,6 +5648,7 @@ a.brand:focus:not(:focus-visible),
   border-radius: 5px;
   font-size: 10.5px;
 }
+
 
 .preset-delete {
   width: 30px;
@@ -5694,7 +5715,8 @@ a.brand:focus:not(:focus-visible),
     padding-left: 10px;
   }
 
-  .preset-apply {
+  .preset-apply,
+  .preset-export {
     height: 34px;
     padding: 0 10px;
   }
@@ -6949,4 +6971,18 @@ html.android-app #heroFolder {
 html.android-app .android-home-source {
   align-self: center;
   margin-top: 13px;
+}
+
+
+/* ==========================================================================
+   Tauri desktop landing: single-screen home, without the long marketing tail.
+   ========================================================================== */
+html.desktop-app #landing {
+  overflow-y: hidden;
+  scroll-behavior: auto;
+}
+
+html.desktop-app #landing .modes,
+html.desktop-app #landing .landing-footer {
+  display: none !important;
 }

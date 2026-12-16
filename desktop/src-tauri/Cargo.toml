@@ -1,6 +1,6 @@
 [package]
 name = "luokuan-desktop"
-version = "1.0.7"
+version = "1.0.8"
 description = "落•款 桌面版"
 authors = ["Luokuan"]
 edition = "2021"

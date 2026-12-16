@@ -93,14 +93,24 @@ export const BRANDS = [
     name: 'Canon',
     group: 'camera',
     detect: /canon|佳能/i,
-    files: { light: 'Canon_Color.svg', dark: 'Canon_White.svg' },
+    files: {
+      light: 'Canon_Color.svg',
+      dark: 'Canon_White.svg',
+      color: 'Canon_Color.svg',
+      monoLight: 'Canon_Black.svg',
+    },
   },
   {
     id: 'nikon',
     name: 'Nikon',
     group: 'camera',
     detect: /nikon|尼康/i,
-    files: { light: 'Nikon_Black.svg', dark: 'Nikon_White.svg' },
+    files: {
+      light: 'Nikon_Black.svg',
+      dark: 'Nikon_White.svg',
+      color: 'Nikon_Color.svg',
+      monoLight: 'Nikon_Black.svg',
+    },
   },
   {
     id: 'sony',
@@ -110,18 +120,34 @@ export const BRANDS = [
     files: { light: 'SONY_Black.svg', dark: 'SONY_White.svg' },
   },
   {
+    id: 'sonyalpha',
+    name: 'Sony α',
+    group: 'camera',
+    files: { light: 'SONYalpha_Black.svg', dark: 'SONYalpha_White.svg' },
+  },
+  {
     id: 'fujifilm',
     name: 'Fujifilm',
     group: 'camera',
     detect: /fujifilm|finepix|富士/i,
-    files: { light: 'Fujifilm_Color.svg', dark: 'Fujifilm_White.svg' },
+    files: {
+      light: 'Fujifilm_Color.svg',
+      dark: 'Fujifilm_White.svg',
+      color: 'Fujifilm_Color.svg',
+      monoLight: 'Fujifilm_BLack.svg',
+    },
   },
   {
     id: 'leica',
     name: 'Leica',
     group: 'camera',
     detect: /leica|徕卡/i,
-    files: { light: 'Leica_Color.svg', dark: 'Leica_White.svg' },
+    files: {
+      light: 'Leica_Color.svg',
+      dark: 'Leica_White.svg',
+      color: 'Leica_Color.svg',
+      monoLight: 'Leica_Black.svg',
+    },
   },
   {
     id: 'hasselblad',
@@ -135,7 +161,12 @@ export const BRANDS = [
     name: 'Phase One',
     group: 'camera',
     detect: /phase\s*one|飞思/i,
-    files: { light: 'phaseone.svg', dark: 'phaseone_White.svg' },
+    files: {
+      light: 'phaseone.svg',
+      dark: 'phaseone_White.svg',
+      color: 'phaseone_Color.svg',
+      monoLight: 'phaseone.svg',
+    },
   },
   {
     id: 'lumix',
@@ -170,7 +201,12 @@ export const BRANDS = [
     name: 'GoPro',
     group: 'action',
     detect: /gopro/i,
-    files: { light: 'GoPro_Color.svg', dark: 'GoPro_White.svg' },
+    files: {
+      light: 'GoPro_Color.svg',
+      dark: 'GoPro_White.svg',
+      color: 'GoPro_Color.svg',
+      monoLight: 'GoPro_Black.svg',
+    },
   },
   {
     id: 'apple',
@@ -184,14 +220,24 @@ export const BRANDS = [
     name: 'Xiaomi',
     group: 'phone',
     detect: /xiaomi|redmi|poco|\bmi\b|小米/i,
-    files: { light: 'Xiaomi_Black.svg', dark: 'Xiaomi_White.svg' },
+    files: {
+      light: 'Xiaomi_Black.svg',
+      dark: 'Xiaomi_White.svg',
+      color: 'Xiaomi.svg',
+      monoLight: 'Xiaomi_Black.svg',
+    },
   },
   {
     id: 'huawei',
     name: 'HUAWEI',
     group: 'phone',
     detect: /huawei|华为/i,
-    files: { light: 'Huawei_Color.svg', dark: 'Huawei_White.svg' },
+    files: {
+      light: 'Huawei_Color.svg',
+      dark: 'Huawei_White.svg',
+      color: 'Huawei_Color.svg',
+      monoLight: 'Huawei_Black.svg',
+    },
   },
   {
     id: 'honor',
@@ -205,21 +251,36 @@ export const BRANDS = [
     name: 'OPPO',
     group: 'phone',
     detect: /oppo/i,
-    files: { light: 'OPPO_Color.svg', dark: 'OPPO_White.svg' },
+    files: {
+      light: 'OPPO_Color.svg',
+      dark: 'OPPO_White.svg',
+      color: 'OPPO_Color.svg',
+      monoLight: 'OPPO_Black.svg',
+    },
   },
   {
     id: 'vivo',
     name: 'vivo',
     group: 'phone',
     detect: /vivo/i,
-    files: { light: 'VIvo_Color.svg', dark: 'VIvo_White.svg' },
+    files: {
+      light: 'VIvo_Color.svg',
+      dark: 'VIvo_White.svg',
+      color: 'VIvo_Color.svg',
+      monoLight: 'VIvo_Black.svg',
+    },
   },
   {
     id: 'oneplus',
     name: 'OnePlus',
     group: 'phone',
     detect: /oneplus|一加/i,
-    files: { light: 'Oneplus_Color.svg', dark: 'Oneplus_White.svg' },
+    files: {
+      light: 'Oneplus_Color.svg',
+      dark: 'Oneplus_White.svg',
+      color: 'Oneplus_Color.svg',
+      monoLight: 'Oneplus_Black.svg',
+    },
   },
   {
     id: 'realme',
@@ -240,14 +301,24 @@ export const BRANDS = [
     name: 'MEIZU',
     group: 'phone',
     detect: /meizu|魅族/i,
-    files: { light: 'Meizu_Color.svg', dark: 'Meizu-White.svg' },
+    files: {
+      light: 'Meizu_Color.svg',
+      dark: 'Meizu-White.svg',
+      color: 'Meizu_Color.svg',
+      monoLight: 'Meizu-Black.svg',
+    },
   },
   {
     id: 'iqoo',
     name: 'iQOO',
     group: 'phone',
     detect: /iqoo/i,
-    files: { light: 'IQOO_Color.svg', dark: 'IQOO_White.svg' },
+    files: {
+      light: 'IQOO_Color.svg',
+      dark: 'IQOO_White.svg',
+      color: 'IQOO_Color.svg',
+      monoLight: 'IQOO.svg',
+    },
   },
 ];
 
@@ -355,9 +426,27 @@ export function logoAspect(file) {
   return ASPECTS[file] || 1;
 }
 
-export function brandLogo(brand, lightPaper = true) {
+function selectBrandLogoFile(brand, lightPaper, variant = 'auto') {
+  const files = brand?.files;
+  if (!files) return null;
+  if (variant === 'mono') {
+    return lightPaper
+      ? files.monoLight || files.light || files.dark
+      : files.dark || files.light;
+  }
+  if (variant === 'color') {
+    if (files.color) return files.color;
+    // Brands without a color wordmark keep their mono treatment.
+    return lightPaper
+      ? files.monoLight || files.light || files.dark
+      : files.dark || files.light;
+  }
+  return lightPaper ? files.light || files.color || files.dark : files.dark || files.light;
+}
+
+export function brandLogo(brand, lightPaper = true, variant = 'auto') {
   if (!brand) return null;
-  const file = lightPaper ? brand.files.light : brand.files.dark;
+  const file = selectBrandLogoFile(brand, lightPaper, variant);
   const url = logoFileUrl(file);
   if (!url) return null;
   return {
@@ -393,6 +482,6 @@ export function resolveLogo(logoConfig, meta, lightPaper, userLogo) {
   }
   const brandId = logoConfig.mode === 'library' ? logoConfig.brand : meta?.brandId;
   const brand = brandById(brandId);
-  const logo = brandLogo(brand, lightPaper);
+  const logo = brandLogo(brand, lightPaper, logoConfig.variant || 'auto');
   return logo ? { ...logo, label: brand.name } : null;
 }

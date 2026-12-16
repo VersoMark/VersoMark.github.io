@@ -353,7 +353,27 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       ? '#2C3833'
       : '#E8E2D7'
     : config.paperColor;
-  const variantNote = onImage ? '随水印深浅自动反色。' : '随纸面明暗自动反色。';
+  const variant = ['auto', 'color', 'mono'].includes(config.logo?.variant)
+    ? config.logo.variant
+    : 'auto';
+  const builtinBrand =
+    mode === 'library'
+      ? brandById(config.logo.brand)
+      : mode === 'auto' && meta?.brandId
+        ? brandById(meta.brandId)
+        : null;
+  const hasColor = Boolean(builtinBrand?.files?.color);
+  const effectiveVariant = variant === 'color' && !hasColor ? 'auto' : variant;
+  const variantNote =
+    effectiveVariant === 'color'
+      ? '手动使用彩色版本。'
+      : effectiveVariant === 'mono'
+        ? onImage
+          ? '手动使用单色版本，随水印深浅切换黑白。'
+          : '手动使用单色版本，随纸面明暗切换黑白。'
+        : onImage
+          ? '随水印深浅自动反色。'
+          : '随纸面明暗自动反色。';
 
   const modeButtons = [
     ['auto', '自动'],
@@ -509,6 +529,23 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       </div>`;
   }
 
+  const variantControl =
+    builtinBrand && (mode === 'auto' || mode === 'library')
+      ? `
+      <div class="field-row">
+        <label>标识版本</label>
+        <span class="value">${effectiveVariant === 'color' ? '彩色' : effectiveVariant === 'mono' ? '单色' : '自动'}</span>
+      </div>
+      ${seg(
+        'three logo-variant-seg',
+        [
+          segButton('自动', 'logo-variant', 'auto', effectiveVariant === 'auto'),
+          segButton('彩色', 'logo-variant', 'color', effectiveVariant === 'color', hasColor ? '' : 'disabled'),
+          segButton('单色', 'logo-variant', 'mono', effectiveVariant === 'mono'),
+        ].join(''),
+      )}
+      ${hasColor ? '' : '<p class="help">这个品牌没有彩色版本，将使用单色标识。</p>'}` 
+      : '';
   const showScale = mode === 'text' || (mode !== 'none' && (mode !== 'auto' || Boolean(logoRef)));
   const scaleControl = showScale
     ? `
@@ -524,10 +561,21 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       <div class="section-head">
         <span class="section-num">02</span>
         <h3>品牌标识</h3>
-        <span class="section-hint">${mode === 'none' ? '已关闭' : overlay ? '随水印明暗反色' : '自动适配纸色'}</span>
+        <span class="section-hint">${
+          mode === 'none'
+            ? '已关闭'
+            : effectiveVariant === 'color'
+              ? '彩色标识'
+              : effectiveVariant === 'mono'
+                ? '单色标识'
+                : overlay
+                  ? '随水印明暗反色'
+                  : '自动适配纸色'
+        }</span>
       </div>
       ${seg('five', modeButtons)}
       ${body}
+      ${variantControl}
       ${scaleControl}
       <p class="help">分组和顺序在“位置”页调整。</p>
     </div>`;
@@ -755,14 +803,17 @@ function groupTokenHtml(config, group, token, catalog) {
   if (token.type === 'separator') {
     const glyph = token.glyph || '·';
     const isPart = PART_SEPARATOR_GLYPHS.includes(glyph);
-    const displayGlyph = glyph === ' ' ? '␣' : glyph;
+    const implicit = isPart && token.implicit === true;
+    const displayGlyph = implicit ? '▯' : glyph === ' ' ? '␣' : glyph;
     const kindLabel = isPart
-      ? '分隔：拆成并列部分，换行只影响所在部分'
+      ? implicit
+        ? '隐式分隔符：拆成并列部分，但不显示竖线'
+        : '分隔：拆成并列部分，换行只影响所在部分'
       : glyph === ' '
         ? '空格分隔符：只分隔字段'
         : '字段分隔符：只分隔字段';
     return `
-      <div class="group-token is-separator${isPart ? ' is-part-separator' : ''}" data-group-id="${esc(group.id)}" data-token-id="${esc(token.id)}" title="拖动调整位置；点击符号切换（${kindLabel}）">
+      <div class="group-token is-separator${isPart ? ' is-part-separator' : ''}${implicit ? ' is-implicit-separator' : ''}" data-group-id="${esc(group.id)}" data-token-id="${esc(token.id)}" title="拖动调整位置；点击符号切换（${kindLabel}）">
         <span class="group-token-handle" data-token-handle title="拖动">${icon('dragHandle', 12)}</span>
         <button type="button" class="group-token-glyph" data-action="cycle-separator" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" title="切换分隔符符号（${kindLabel}）">${esc(displayGlyph)}</button>
         <button type="button" class="group-token-remove" data-action="remove-separator" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" aria-label="移除分隔符" title="移除分隔符">${icon('x', 11)}</button>
@@ -977,6 +1028,7 @@ function positionSection(config, meta) {
           <div class="group-card-foot">
             <div class="group-add-actions">
               <button type="button" class="group-add-separator group-add-part" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="|" title="添加竖线分隔，把组分成并排部分">| <span>分隔</span></button>
+              <button type="button" class="group-add-separator group-add-part" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="|" data-implicit="true" title="添加隐式分隔符：与竖线分隔占位一致，但不显示竖线">▯ <span>隐式分隔</span></button>
               <button type="button" class="group-add-separator" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="·" title="添加圆点，分隔字段">• <span>圆点</span></button>
               <button type="button" class="group-add-separator" data-action="add-separator" data-value="${esc(group.id)}" data-glyph=" " title="添加空格分隔符">␣ <span>空格</span></button>
               <button type="button" class="group-add-separator group-add-break" data-action="add-break" data-value="${esc(group.id)}" title="在组内加入一个强制换行">↵ <span>换行</span></button>
@@ -1008,7 +1060,7 @@ function positionSection(config, meta) {
         <button type="button" class="mini-add" data-action="add-group">${icon('plus', 13)}<span>添加元素组</span></button>
       </div>
       <div class="group-list">${cards || '<p class="sub-empty">当前没有元素组，点击上方按钮添加。</p>'}</div>
-      <p class="help">拖动可排序或换组；竖线 <code>|</code> 会拆分部分，圆点、空格只分隔字段，换行只作用于所在部分。</p>
+      <p class="help">拖动可排序或换组；分隔符会将同组元素拆分为多个部分，换行只作用于所在部分。</p>
     </div>`;
 }
 
@@ -1066,7 +1118,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
       <span class="upload-icon">${icon('upload', 18)}</span>
       <span>
         <span class="logo-upload-title">上传字体文件</span>
-        <span class="logo-upload-sub">TTF / OTF / WOFF / WOFF2 · 最大 10 MB · 仅保存在本机</span>
+        <span class="logo-upload-sub">TTF / OTF / WOFF / WOFF2 · 最大 50 MB · 仅保存在本机</span>
       </span>
     </button>`;
 
@@ -1706,6 +1758,7 @@ export function buildPresetsModalHtml({ presets }) {
             <em>${esc(presetSummary(preset.config))}${stamp ? ` · ${esc(stamp)}` : ''}</em>
           </div>
           <button type="button" class="btn btn-quiet preset-apply" data-action="apply-preset" data-value="${esc(preset.id)}">套用</button>
+          <button type="button" class="btn btn-quiet preset-export" data-action="export-preset" data-value="${esc(preset.id)}" title="导出这个预设" aria-label="导出预设 ${esc(preset.name)}">导出</button>
           <button type="button" class="icon-btn preset-delete" data-action="delete-preset" data-value="${esc(preset.id)}" title="删除预设（不可恢复）" aria-label="删除预设 ${esc(preset.name)}">${icon('trash', 15)}</button>
         </div>`;
     })
@@ -1733,14 +1786,19 @@ export function buildPresetsModalHtml({ presets }) {
           <div class="preset-save">
             <label class="field-row" for="presetNameInput"><span>保存当前设置</span><span class="value">同名预设会被更新</span></label>
             <div class="preset-save-row">
-              <input id="presetNameInput" class="text-input" type="text" maxlength="40" placeholder="给预设起个名字，例如：山野白边" autocomplete="off" spellcheck="false" data-autofocus>
+              <input id="presetNameInput" class="text-input" type="text" maxlength="40" placeholder="给预设起个名字，例如：山野白边" autocomplete="off" spellcheck="false">
               <button type="button" class="btn btn-primary" data-action="save-preset">${icon('archive', 15)}<span>保存</span></button>
             </div>
             <p class="help">保存版式、元素、字体、位置与导出设置；自动模式保持自动。</p>
           </div>
           <div class="preset-list-heading">
-            <span>已保存的预设</span>
-            <span class="preset-count">${list.length}</span>
+            <div class="preset-list-title">
+              <span>已保存的预设</span>
+              <span class="preset-count">${list.length}</span>
+            </div>
+            <div class="preset-transfer-actions">
+              <button type="button" class="btn btn-quiet" data-action="import-presets" title="从 JSON 文件导入预设">导入</button>
+            </div>
           </div>
           ${listHtml}
         </div>
