@@ -32,6 +32,7 @@ import {
   isLightColor,
   logoFontLoadFamily,
   normalizeHex,
+  paintMaskToCanvas,
   paintToCanvas,
   readableInk,
   renderPreviewCanvas,
@@ -1004,10 +1005,12 @@ function renderExportControls() {
   const readyItems = state.images.filter((item) => item.status === 'ready');
   const hasVideo = readyItems.some((item) => item.kind === 'video');
   const singleReady = readyCount === 1 ? readyItems[0] : null;
-  let label = singleReady?.kind === 'video' ? '导出视频' : '导出照片';
+  const maskOnly = state.config.output.maskOnly === true;
+  let label = maskOnly ? '导出遮罩' : singleReady?.kind === 'video' ? '导出视频' : '导出照片';
   if (state.exporting) label = '取消导出';
   else if (loading) label = '处理中…';
-  else if (readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
+  else if (maskOnly && readyCount > 1) label = `导出 ${readyCount} 个遮罩`;
+  else if (!maskOnly && readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
 
   dom.exportAllLabel.textContent = label;
   dom.exportAllBtn.disabled = state.exporting ? false : loading || readyCount === 0;
@@ -1016,12 +1019,18 @@ function renderExportControls() {
     : loading
       ? '文件仍在读取中'
       : readyCount > 1
-        ? `打包为 ZIP 保存 ${readyCount} 个文件`
+        ? maskOnly
+          ? '仅导出水印遮罩并打包为 ZIP'
+          : `打包为 ZIP 保存 ${readyCount} 个文件`
         : readyCount === 1
-          ? singleReady?.kind === 'video'
-            ? '导出视频'
-            : '导出照片'
-          : '添加照片或视频后可导出';
+          ? maskOnly
+            ? '仅导出水印遮罩（PNG）'
+            : singleReady?.kind === 'video'
+              ? '导出视频'
+              : '导出照片'
+          : maskOnly
+            ? '导出水印遮罩（PNG）'
+            : '添加照片或视频后可导出';
   dom.exportAllBtn.setAttribute('aria-busy', String(state.exporting));
   if (dom.exportAllIcon) {
     const iconName = state.exporting ? 'x' : 'archive';
@@ -1038,9 +1047,11 @@ function renderExportControls() {
     if (labelNode) {
       labelNode.textContent = state.exporting
         ? '正在导出…'
-        : current?.kind === 'video'
-          ? '导出当前视频'
-          : '导出当前照片';
+        : state.config.output.maskOnly === true
+          ? '导出当前遮罩'
+          : current?.kind === 'video'
+            ? '导出当前视频'
+            : '导出当前照片';
     }
   }
   renderExportFolderControl();
@@ -1246,6 +1257,17 @@ function currentVideoOutputResolution() {
 function updateVideoOutputResolution() {
   const node = dom.inspectorContent?.querySelector('[data-video-resolution]');
   if (!node) return;
+  if (state.config.output.maskOnly === true) {
+    const item = getSelected();
+    if (!item?.meta) return;
+    try {
+      const comp = getComposition(item.meta, state.config);
+      node.textContent = `${comp.canvasW} × ${comp.canvasH}`;
+    } catch {
+      /* Keep the existing text when geometry is unavailable. */
+    }
+    return;
+  }
   const resolution = currentVideoOutputResolution();
   if (resolution) node.textContent = `${resolution.width} × ${resolution.height}`;
 }
@@ -1308,6 +1330,12 @@ function updateVideoPlanUi() {
 }
 
 function scheduleVideoOutputPlan() {
+  if (state.config.output.maskOnly === true) {
+    window.clearTimeout(videoPlanTimer);
+    state.videoPlan = null;
+    state.videoPlanToken += 1;
+    return;
+  }
   const item = getSelected();
   const target = currentVideoOutputResolution();
   if (!item || item.kind !== 'video' || !item.meta || !target) {
@@ -3055,6 +3083,13 @@ function handleInspectorChange(event) {
     state.configVersion += 1;
     saveConfigSoon();
   }
+  if (input.id === 'maskOnlyInput') {
+    state.config.output.maskOnly = input.checked;
+    state.configVersion += 1;
+    saveConfigNow();
+    renderInspector();
+    renderExportControls();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -4634,11 +4669,11 @@ async function exportMediaItem(item, options = {}) {
   return exportImageItem(item, options);
 }
 
-async function exportImageItem(item, { signal = null } = {}) {
+async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
   throwIfExportAborted(signal);
   normalizeElementGroups(state.config);
   const output = state.config.output;
-  const format = FORMATS[output.format] || FORMATS.jpeg;
+  const format = maskOnly ? FORMATS.png : FORMATS[output.format] || FORMATS.jpeg;
   const quality = clampNumber(output.quality, 0.6, 1);
   const keepExif = output.keepExif === true;
   const keepGps = output.keepGps === true;
@@ -4657,7 +4692,8 @@ async function exportImageItem(item, { signal = null } = {}) {
     };
     throwIfExportAborted(signal);
     canvas = document.createElement('canvas');
-    const { width: outputW, height: outputH } = paintToCanvas(
+    const painter = maskOnly ? paintMaskToCanvas : paintToCanvas;
+    const { width: outputW, height: outputH } = painter(
       canvas,
       handle.drawable,
       item.meta,
@@ -4666,6 +4702,13 @@ async function exportImageItem(item, { signal = null } = {}) {
     );
     let blob = await canvasToBlob(canvas, format.mime, quality);
     throwIfExportAborted(signal);
+    if (maskOnly) {
+      return {
+        blob,
+        filename: `${safeStem(item.name)}-watermark-mask-${exportDateTag()}.png`,
+        metadata: null,
+      };
+    }
     let metadata = null;
     // Metadata is never converted between containers. Only a same-format
     // export may carry over the EXIF / GPS blocks from the original file.
@@ -4694,8 +4737,47 @@ async function exportImageItem(item, { signal = null } = {}) {
   }
 }
 
-async function exportVideoItem(item, { onProgress, signal = null } = {}) {
+async function exportVideoMaskItem(item, { signal = null } = {}) {
   throwIfExportAborted(signal);
+  const handle = await decodeVideoPreview(item.file, {
+    maxEdge: Number.POSITIVE_INFINITY,
+  });
+  const sceneCanvas = document.createElement('canvas');
+  try {
+    throwIfExportAborted(signal);
+    let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
+    await ensureFieldFontsLoaded(renderConfig);
+    throwIfExportAborted(signal);
+    const logo = await loadLogoAsset(item.meta, renderConfig);
+    renderConfig = {
+      ...renderConfig,
+      _patternImages: await loadPatternImages(renderConfig),
+    };
+    throwIfExportAborted(signal);
+    paintMaskToCanvas(
+      sceneCanvas,
+      handle.drawable,
+      item.meta,
+      renderConfig,
+      logo,
+    );
+    const blob = await canvasToBlob(sceneCanvas, FORMATS.png.mime);
+    throwIfExportAborted(signal);
+    return {
+      blob,
+      filename: `${safeStem(item.name)}-watermark-mask-${exportDateTag()}.png`,
+      metadata: null,
+    };
+  } finally {
+    sceneCanvas.width = 0;
+    sceneCanvas.height = 0;
+    safeClose(handle);
+  }
+}
+
+async function exportVideoItem(item, { onProgress, signal = null, maskOnly = false } = {}) {
+  throwIfExportAborted(signal);
+  if (maskOnly) return exportVideoMaskItem(item, { signal });
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
   }
@@ -5423,6 +5505,7 @@ async function exportCurrent() {
     showToast('请先选择一个已读取的文件', 'info');
     return;
   }
+  const maskOnly = state.config.output.maskOnly === true;
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
@@ -5439,10 +5522,11 @@ async function exportCurrent() {
     }
     throwIfExportAborted(signal);
     if (item.kind === 'video') {
-      showExportProgress('正在解析视频…', 0, 0);
+      showExportProgress(maskOnly ? '正在提取视频第一帧…' : '正在解析视频…', 0, 0);
     }
     const exported = await exportMediaItem(item, {
       signal,
+      maskOnly,
       onProgress: (done, total) => {
         if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
       },
@@ -5485,6 +5569,7 @@ async function exportAll() {
     showToast('还没有可导出的文件', 'info');
     return;
   }
+  const maskOnly = state.config.output.maskOnly === true;
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
@@ -5504,10 +5589,11 @@ async function exportAll() {
     throwIfExportAborted(signal);
     if (readyItems.length === 1) {
       if (readyItems[0].kind === 'video') {
-        showExportProgress('正在解析视频…', 0, 0);
+        showExportProgress(maskOnly ? '正在提取视频第一帧…' : '正在解析视频…', 0, 0);
       }
       const exported = await exportMediaItem(readyItems[0], {
         signal,
+        maskOnly,
         onProgress: (done, total) => {
           if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
         },
@@ -5539,6 +5625,7 @@ async function exportAll() {
         try {
           const exported = await exportMediaItem(item, {
             signal,
+            maskOnly,
             onProgress: (done, total) => {
               if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
             },
@@ -5570,7 +5657,7 @@ async function exportAll() {
       throwIfExportAborted(signal);
       const savedZip = await triggerDownload(
         zip,
-        `Luokuan-watermark-${stampForFile()}.zip`,
+        `Luokuan-${maskOnly ? 'watermark-mask' : 'watermark'}-${stampForFile()}.zip`,
         destination,
         signal,
       );

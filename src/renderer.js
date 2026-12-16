@@ -1544,36 +1544,37 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-function paintBoardPhoto(ctx, image, comp) {
-  if (!image) return;
+function paintBoardShadow(ctx, comp) {
   const { photo, boardRadius, boardShadow } = comp;
-  const radius = boardRadius;
   const shadow = boardShadow;
+  if (shadow <= 0) return;
   const minSide = Math.min(photo.w, photo.h);
+  const strength = shadow / 100;
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
+  ctx.shadowColor = 'rgba(5, 7, 6, 0.48)';
+  ctx.shadowBlur = Math.max(2, minSide * 0.085 * strength);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.max(1, minSide * 0.028 * strength);
+  ctx.fillStyle = '#1E1D1A';
+  roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, boardRadius);
+  ctx.fill();
+  ctx.restore();
+}
 
-  if (shadow > 0) {
-    const strength = shadow / 100;
-    ctx.save();
-    ctx.shadowColor = 'rgba(5, 7, 6, 0.48)';
-    ctx.shadowBlur = Math.max(2, minSide * 0.085 * strength);
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = Math.max(1, minSide * 0.028 * strength);
-    ctx.fillStyle = '#1E1D1A';
-    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, radius);
-    ctx.fill();
-    ctx.restore();
-  }
-
+function paintBoardPhoto(ctx, image, comp) {
+  if (!image) return;
+  const { photo, boardRadius } = comp;
+  paintBoardShadow(ctx, comp);
   ctx.save();
-  if (radius > 0) {
-    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, radius);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (boardRadius > 0) {
+    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, boardRadius);
     ctx.clip();
   }
   ctx.drawImage(image, photo.x, photo.y, photo.w, photo.h);
-  ctx.restore();
   ctx.restore();
 }
 
@@ -1714,6 +1715,75 @@ export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1
     layout: layout ? { ...layout, comp } : null,
     accentColors: accentInfo?.palette || null,
     accentIndex: accentInfo?.index ?? null,
+  };
+}
+
+/** Removes the source-photo aperture while keeping all added print elements. */
+function clearPhotoRegion(ctx, comp) {
+  if (comp.style === 'overlay') return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000';
+  if (comp.style === 'board') {
+    roundedRectPath(ctx, comp.photo.x, comp.photo.y, comp.photo.w, comp.photo.h, comp.boardRadius);
+    ctx.fill();
+  } else {
+    ctx.fillRect(comp.photo.x, comp.photo.y, comp.photo.w, comp.photo.h);
+  }
+  ctx.restore();
+}
+
+/**
+ * Render only the added artwork for a mask export. The original photo pixels
+ * are never painted. Frame and board backgrounds remain, with the photo
+ * aperture cleared to transparency; board shadows are drawn before the clear so
+ * the shadow and rounded aperture survive as mask elements. Overlay mode starts
+ * from a transparent canvas and draws only the watermark groups.
+ */
+export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, comp.canvasW, comp.canvasH);
+
+  let accentInfo = null;
+  if (comp.style !== 'overlay') {
+    // Auto/blur paper still needs the source image to reproduce the exact
+    // background tint or blur, but the image itself is never drawn.
+    accentInfo = paintPaper(ctx, image, comp, config);
+    if (comp.style === 'board') paintBoardShadow(ctx, comp);
+    clearPhotoRegion(ctx, comp);
+  }
+
+  const layout = drawComposedGroups(ctx, comp, config, meta, logo);
+  ctx.restore();
+  return {
+    layout: layout ? { ...layout, comp } : null,
+    accentColors: accentInfo?.palette || null,
+    accentIndex: accentInfo?.index ?? null,
+  };
+}
+
+/**
+ * Full-resolution mask export. The canvas has alpha and is sized to the final
+ * composition, including board ratio, padding and rounded-corner geometry.
+ */
+export function paintMaskToCanvas(canvas, image, meta, config, logo, scale = 1) {
+  const comp = getComposition(meta, config);
+  const outputScale = Math.max(1, Number(scale) || 1);
+  canvas.width = Math.max(1, Math.round(comp.canvasW * outputScale));
+  canvas.height = Math.max(1, Math.round(comp.canvasH * outputScale));
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const result = paintCompositionMask(ctx, image, comp, config, meta, logo, outputScale);
+  return {
+    comp,
+    layout: result.layout,
+    accentColors: result.accentColors,
+    scale: outputScale,
+    width: canvas.width,
+    height: canvas.height,
   };
 }
 

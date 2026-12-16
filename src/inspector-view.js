@@ -1358,6 +1358,26 @@ function videoOutputResolution(meta, config) {
   }
 }
 
+function maskOnlyOption(config) {
+  return `
+    <div class="export-meta mask-only-export">
+      <label class="meta-check">
+        <input type="checkbox" id="maskOnlyInput"${config.output.maskOnly ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text">
+          <b>仅导出水印遮罩</b>
+          <em>固定 PNG；图片区域透明，保留水印与装饰元素（含背景板圆角、阴影）；视频取第一帧</em>
+        </span>
+      </label>
+    </div>`;
+}
+
+function maskOutputResolution(meta, config) {
+  if (!meta || !Number(meta.width) || !Number(meta.height)) return null;
+  const comp = getComposition(meta, config);
+  return { width: comp.canvasW, height: comp.canvasH };
+}
+
 function outputSection(
   config,
   sourceFormat = '',
@@ -1365,6 +1385,7 @@ function outputSection(
   { isVideo = false, meta = null, hevcAvailable = false, videoPlan = null } = {},
 ) {
   const quality = formatSettingValue('quality', config.output.quality);
+  const maskOnly = config.output.maskOnly === true;
 
   if (isVideo) {
     const videoCodec = config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
@@ -1372,6 +1393,10 @@ function outputSection(
     const resolution = videoOutputResolution(meta, config);
     const resolutionText = resolution
       ? `${resolution.width} × ${resolution.height}`
+      : '读取中…';
+    const maskResolution = maskOutputResolution(meta, config);
+    const maskResolutionText = maskResolution
+      ? `${maskResolution.width} × ${maskResolution.height}`
       : '读取中…';
     const planApplies = Boolean(
       resolution &&
@@ -1401,13 +1426,22 @@ function outputSection(
             ? '当前设备未检测到 HEVC 编码器，导出时会自动改用 H.264。'
             : '当前设备未检测到 HEVC 编码器，H.265 暂不可用。';
 
-    return `
-      <div class="panel-section" data-section="output">
-        <div class="section-head">
-          <span class="section-num">06</span>
-          <h3>导出设置</h3>
-          <span class="section-hint">${codecLabel} · ${quality}%</span>
+    const videoBody = maskOnly
+      ? `
+        <div class="field-row">
+          <label>输出格式</label>
+          <span class="value">PNG</span>
         </div>
+        <div class="field-row">
+          <label>输出内容</label>
+          <span class="value">视频第 1 帧</span>
+        </div>
+        <div class="field-row">
+          <label>遮罩分辨率</label>
+          <span class="value" data-video-resolution>${maskResolutionText}</span>
+        </div>
+        <p class="help">仅保留第 1 帧上的水印与装饰元素；原画面区域完全透明，背景板的圆角与阴影保留。不编码音频。</p>`
+      : `
         <div class="field-row">
           <label>编码器</label>
           <span class="value">${codecLabel}</span>
@@ -1427,7 +1461,17 @@ function outputSection(
           <label for="qualityRange">画质</label>
           <span class="value" data-value-for="output.quality">${quality}</span>
         </div>
-        ${rangeInput('output.quality', config.output.quality, 0.7, 1, 0.01, 'quality', '视频导出画质')}
+        ${rangeInput('output.quality', config.output.quality, 0.7, 1, 0.01, 'quality', '视频导出画质')}`;
+
+    return `
+      <div class="panel-section" data-section="output">
+        <div class="section-head">
+          <span class="section-num">06</span>
+          <h3>导出设置</h3>
+          <span class="section-hint">${maskOnly ? 'PNG · 首帧遮罩' : `${codecLabel} · ${quality}%`}</span>
+        </div>
+        ${maskOnlyOption(config)}
+        ${videoBody}
         <div class="privacy-note">
           ${icon('shield', 15)}
           <span>照片和视频只在本机处理。</span>
@@ -1468,13 +1512,18 @@ function outputSection(
       <p class="help">两项都不勾选时不会写入任何元数据。</p>`
     : `<p class="help">仅同格式图片可保留元数据。</p>`;
 
-  return `
-    <div class="panel-section" data-section="output">
-      <div class="section-head">
-        <span class="section-num">06</span>
-        <h3>导出设置</h3>
-        <span class="section-hint">${formatLabels[format]} · ${format === 'png' ? '无损' : `${quality}%`}</span>
+  const imageBody = maskOnly
+    ? `
+      <div class="field-row">
+        <label>输出格式</label>
+        <span class="value">PNG</span>
       </div>
+      <div class="field-row">
+        <label>输出内容</label>
+        <span class="value">仅水印与装饰元素</span>
+      </div>
+      <p class="help">原图片区域完全透明；文字、标识、边框，以及背景板的圆角与阴影都会保留。</p>`
+    : `
       <div class="field-row">
         <label>输出格式</label>
         <span class="value">${formatLabels[format]}</span>
@@ -1485,7 +1534,17 @@ function outputSection(
         <span class="value" data-value-for="output.quality">${format === 'png' ? '无损' : quality}</span>
       </div>
       ${rangeInput('output.quality', config.output.quality, 0.7, 1, 0.01, 'quality', '导出画质', format === 'png')}
-      ${metadataControls}
+      ${metadataControls}`;
+
+  return `
+    <div class="panel-section" data-section="output">
+      <div class="section-head">
+        <span class="section-num">06</span>
+        <h3>导出设置</h3>
+        <span class="section-hint">${maskOnly ? 'PNG · 透明遮罩' : `${formatLabels[format]} · ${format === 'png' ? '无损' : `${quality}%`}`}</span>
+      </div>
+      ${maskOnlyOption(config)}
+      ${imageBody}
       <div class="privacy-note">
         ${icon('shield', 15)}
         <span>照片和视频只在本机处理。</span>

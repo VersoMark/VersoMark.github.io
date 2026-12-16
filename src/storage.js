@@ -98,6 +98,7 @@ export const DEFAULT_CONFIG = {
     keepExif: false,
     keepGps: false,
     videoCodec: 'h264',
+    maskOnly: false,
   },
 };
 
@@ -398,6 +399,7 @@ export function mergeConfig(raw) {
     base.output.keepExif = raw.output.keepExif === true;
     base.output.keepGps = raw.output.keepGps === true;
     base.output.videoCodec = pick(raw.output.videoCodec, ['h264', 'hevc'], base.output.videoCodec);
+    base.output.maskOnly = raw.output.maskOnly === true;
   }
 
   // Groups replace the old align/free plus logo-text separation controls. Derive
