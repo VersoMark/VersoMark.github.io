@@ -4238,7 +4238,9 @@ function setupSourceRepoLinks() {
   const androidLink = document.getElementById('androidSourceRepo');
   const desktopLink = document.getElementById('desktopSourceRepo');
   if (androidLink) androidLink.hidden = !ANDROID_APP;
-  if (desktopLink) desktopLink.hidden = !isTauriDesktopApp();
+  // Web and desktop both use the landing-page text link; Android has its own
+  // home-card link.
+  if (desktopLink) desktopLink.hidden = ANDROID_APP;
   const downloadLink = document.getElementById('webDownloadApp');
   if (downloadLink) downloadLink.hidden = ANDROID_APP || isTauriDesktopApp();
 }
