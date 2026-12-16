@@ -184,7 +184,7 @@ function layoutSection(config) {
           aria-label="保持主图原尺寸"
         ><span class="setting-switch-knob"></span></button>
       </div>
-      <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或“上下等高”时，导出尺寸可能明显变大。视频导出超出设备 H.264 编码上限时，会自动降低输出分辨率并提示。</p>
+      <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或“上下等高”时，导出尺寸可能明显变大。视频导出超出设备编码器上限时，会自动降低输出分辨率并提示。</p>
       <div class="field-row">
         <label for="boardRatioInput">导出比例</label>
         <span class="value">${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
