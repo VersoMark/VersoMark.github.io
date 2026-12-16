@@ -498,7 +498,7 @@ function evenDimension(value) {
 }
 
 function videoCodecLabel(videoCodec) {
-  return videoCodec === 'hevc' ? 'H.265 / HEVC' : 'H.264';
+  return videoCodec === 'hevc' ? 'H.265 (HEVC)' : 'H.264';
 }
 
 let hevcSupportPromise = null;

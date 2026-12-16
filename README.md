@@ -13,7 +13,7 @@
 - 照片输入：JPG、PNG、WebP、AVIF、HEIC/HEIF（解码能力取决于浏览器）
 - 视频输入：MP4、MOV、M4V
 - 照片导出：JPG、PNG、WebP
-- 视频导出：H.264 MP4；HEVC MP4
+- 视频导出：MP4: H.264 / H.256 (HEVC)
 
 ## 快速开始
 

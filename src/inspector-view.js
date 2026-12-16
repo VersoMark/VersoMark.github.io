@@ -1437,12 +1437,12 @@ function outputSection(
     ].join('');
     const codecHelp =
       hevcAvailable === null || hevcAvailable === undefined
-        ? '正在检测当前设备是否支持 H.265 / HEVC 编码…'
+        ? '正在检测当前设备是否支持 H.265 (HEVC) 编码…'
         : hevcAvailable
-          ? 'H.265 / HEVC 压缩效率更高，但兼容性和编码速度取决于设备硬件。'
+          ? 'H.265 (HEVC) 压缩效率更高，但兼容性和编码速度取决于设备硬件。'
           : videoCodec === 'hevc'
-            ? '当前设备未检测到 HEVC 编码器，导出时会自动改用 H.264。'
-            : '当前设备未检测到 HEVC 编码器，H.265 暂不可用。';
+            ? '当前设备未检测到 H.265 (HEVC) 编码器，导出时会自动改用 H.264。'
+            : '当前设备未检测到 H.265 (HEVC) 编码器，H.265 暂不可用。';
 
     const videoBody = maskOnly
       ? `

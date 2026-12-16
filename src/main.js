@@ -4949,7 +4949,7 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
           ? `当前设备的 ${result.videoCodec === 'hevc' ? 'H.265' : 'H.264'} 编码器不支持 ${result.requestedWidth}×${result.requestedHeight}，已按 ${result.width}×${result.height} 导出`
           : '',
         result.codecFallback
-          ? '当前设备不支持 H.265 / HEVC 编码，已改用 H.264 导出'
+          ? '当前设备不支持 H.265 (HEVC) 编码，已改用 H.264 导出'
           : '',
       ]
         .filter(Boolean)
