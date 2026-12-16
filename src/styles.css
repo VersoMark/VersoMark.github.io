@@ -74,6 +74,35 @@ svg {
   display: block;
 }
 
+/* The app behaves like a native tool: page chrome/content is not selectable,
+   copyable, draggable or right-clickable. Editable fields keep text selection
+   so parameters can still be edited normally. */
+html,
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+body {
+  -webkit-user-drag: none;
+}
+
+img,
+canvas,
+svg,
+a {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -150,7 +179,6 @@ svg {
   justify-content: space-between;
   gap: 20px;
   width: 100%;
-  max-width: 1520px;
   height: 100%;
   margin: 0 auto;
   padding: 0 32px;

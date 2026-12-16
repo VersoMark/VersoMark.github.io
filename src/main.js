@@ -4706,6 +4706,34 @@ function openFolderPicker() {
   dom.folderInput?.click();
 }
 
+function isEditableTarget(target) {
+  return (
+    target instanceof Element &&
+    Boolean(target.closest('input, textarea, [contenteditable="true"]'))
+  );
+}
+
+function setupContentProtection() {
+  document.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+  });
+
+  document.addEventListener('dragstart', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('img, canvas, svg, a')) event.preventDefault();
+  });
+
+  document.addEventListener('selectstart', (event) => {
+    if (isEditableTarget(event.target)) return;
+    event.preventDefault();
+  });
+
+  document.addEventListener('copy', (event) => {
+    if (isEditableTarget(event.target)) return;
+    event.preventDefault();
+  });
+}
+
 function bindEvents() {
   dom.heroUpload.addEventListener('click', () => dom.fileInput.click());
   dom.androidPick?.addEventListener('click', () => dom.fileInput.click());
@@ -5055,6 +5083,7 @@ function init() {
   hydrateIcons();
   setupWebRepoLink();
   setupSourceRepoLinks();
+  setupContentProtection();
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   bindEvents();
   setupAndroidFolderImport();
