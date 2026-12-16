@@ -481,7 +481,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         <span class="value">${Array.from(config.logo.text || '').length}/40</span>
       </div>
       <div class="text-field-wrap logo-text-field">
-        <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(config.logo.text || '')}" placeholder="输入文字标识，例如：落款 / Nikon" autocomplete="off" spellcheck="false">
+        <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(config.logo.text || '')}" placeholder="输入文字标识，例如：落•款 / Nikon" autocomplete="off" spellcheck="false">
       </div>
       <div class="field-row">
         <label for="logoFontInput">标识字体</label>
@@ -1049,7 +1049,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
       return `
         <div class="font-row${active ? ' is-active' : ''}">
           <button type="button" class="font-row-main" data-action="font-select" data-value="${esc(value)}" aria-pressed="${active}" title="使用字体：${esc(font.name)}">
-            <span class="font-row-sample" style="font-family:'${family}', 'Noto Sans SC', sans-serif">${esc(font.sample || '落款 Aa')}</span>
+            <span class="font-row-sample" style="font-family:'${family}', 'Noto Sans SC', sans-serif">${esc(font.sample || '落•款 Aa')}</span>
             <span class="font-row-info">
               <b>${esc(font.name)}</b>
               <em>${esc(formatFileSize(font.size))} · 本地字体</em>

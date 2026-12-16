@@ -1,10 +1,10 @@
-# 落款 · 本地照片水印工坊
+# 落•款 - 本地照片水印工坊
 
 > 为每一帧，留下署名。
 
 一款**纯前端**的照片水印 Web App。
 
-![落款首页](docs/screenshots/landing.png)
+![落•款首页](docs/screenshots/landing.png)
 
 ## 快速开始
 

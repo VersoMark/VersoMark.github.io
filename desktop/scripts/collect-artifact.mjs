@@ -74,7 +74,7 @@ async function main() {
   await fs.mkdir(destinationDir, { recursive: true });
   const destination = path.join(
     destinationDir,
-    `落•款-${version}-${label}-${arch}${extension}`,
+    `Luokuan-${version}-${label}-${arch}${extension}`,
   );
   await fs.copyFile(preferred, destination);
   console.log(destination);

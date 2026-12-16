@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.7",
   "type": "module",
-  "description": "落款 — 纯前端照片水印工坊",
+  "description": "落•款 — 纯前端照片水印工坊",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",

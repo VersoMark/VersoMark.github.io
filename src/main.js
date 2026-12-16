@@ -1528,7 +1528,7 @@ function changeLogoMode(mode) {
       }
       if (mode === 'text') {
         if (!String(config.logo.text || '').trim()) {
-          config.logo.text = getSelected()?.meta?.brandName || getSelected()?.meta?.vendorName || '落款';
+          config.logo.text = getSelected()?.meta?.brandName || getSelected()?.meta?.vendorName || '落•款';
         }
         if (!config.logo.font) config.logo.font = 'mashan';
       }
@@ -3096,7 +3096,7 @@ function openExifModal() {
             <div class="empty-state">
               <span class="empty-icon">${icon('aperture', 26)}</span>
               <b>没有可读取的 EXIF</b>
-              <p>照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名完成落款。</p>
+              <p>照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名完成落•款。</p>
             </div>
           </div>
           <div class="modal-footer">
@@ -3892,7 +3892,7 @@ function setupWebRepoLink() {
   brand.removeAttribute('target');
   brand.removeAttribute('rel');
   brand.removeAttribute('title');
-  brand.setAttribute('aria-label', '落款');
+  brand.setAttribute('aria-label', '落•款');
 }
 
 function setupSourceRepoLinks() {
@@ -4159,7 +4159,7 @@ async function exportAll() {
       const zip = makeZip(entries);
       const savedZip = await triggerDownload(
         zip,
-        `落款-水印-${stampForFile()}.zip`,
+        `Luokuan-watermark-${stampForFile()}.zip`,
         destination,
       );
       if (failures.length) {

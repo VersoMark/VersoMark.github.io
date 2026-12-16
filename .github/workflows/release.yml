@@ -1,4 +1,4 @@
-name: Build and Release 落•款
+name: Build and Release
 
 on:
   push:
@@ -85,8 +85,8 @@ jobs:
           set -euo pipefail
           version="${{ needs.version.outputs.version }}"
           mkdir -p release
-          cp android/app/build/outputs/apk/release/app-release.apk "release/落•款-${version}.apk"
-          ls -lh "release/落•款-${version}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release/Luokuan-${version}.apk"
+          ls -lh "release/Luokuan-${version}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

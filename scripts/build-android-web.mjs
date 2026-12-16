@@ -55,7 +55,7 @@ async function buildAndroidWeb() {
   );
   html = html.replace(/<title>.*?<\/title>/, '<title>落•款</title>');
   html = html.replace(
-    /content="落款 — 纯前端照片水印工坊。/g,
+    /content="落•款 — 纯前端照片水印工坊。/g,
     'content="落•款 — 纯前端照片水印工坊。',
   );
 

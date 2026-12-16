@@ -2,7 +2,7 @@ import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
 import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
 
 /* ------------------------------------------------------------------ */
-/* 落款 · canvas watermark renderer                                    */
+/* 落•款 · canvas watermark renderer                                    */
 /* ------------------------------------------------------------------ */
 
 export const FONT_SANS =
@@ -20,7 +20,7 @@ export const BUILTIN_FONTS = [
     id: 'mixed',
     name: '默认搭配',
     note: '黑体参数 + 宋体署名',
-    sample: '落款 Aa',
+    sample: '落•款 Aa',
     sans: FONT_SANS,
     serif: FONT_SERIF,
   },
@@ -28,7 +28,7 @@ export const BUILTIN_FONTS = [
     id: 'sans',
     name: '现代黑体',
     note: '干净、克制',
-    sample: '落款 Aa',
+    sample: '落•款 Aa',
     sans: FONT_SANS,
     serif: FONT_SANS,
   },
@@ -36,7 +36,7 @@ export const BUILTIN_FONTS = [
     id: 'serif',
     name: '文艺衬线',
     note: '书卷、编辑感',
-    sample: '落款 Aa',
+    sample: '落•款 Aa',
     sans: FONT_SERIF,
     serif: FONT_SERIF,
   },
@@ -44,7 +44,7 @@ export const BUILTIN_FONTS = [
     id: 'mono',
     name: '等宽字体',
     note: '参数、技术感',
-    sample: '落款 Aa',
+    sample: '落•款 Aa',
     sans: FONT_MONO,
     serif: FONT_MONO,
   },
