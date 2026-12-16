@@ -2,7 +2,7 @@ import './styles.css';
 import { icon, hydrateIcons } from './icons.js';
 import { SAMPLES } from './samples.js';
 import { BRANDS, LOGO_GROUPS, brandById, brandLogo, resolveLogo } from './logos.js';
-import { extractMetadata, formatKeyFromMime } from './exif.js';
+import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
 import {
   extraFieldId,
   labelForExtraField,
@@ -43,6 +43,7 @@ import {
   deleteUserPhoto,
   deleteUserPreset,
   loadConfig,
+  loadExportDirectoryHandle,
   loadUserFonts,
   loadUserLogo,
   loadUserPhotos,
@@ -50,6 +51,7 @@ import {
   loadUserPresets,
   mergeConfig,
   saveConfig,
+  saveExportDirectoryHandle,
   saveUserFont,
   saveUserLogo,
   saveUserPhoto,
@@ -63,7 +65,8 @@ import {
   buildPresetsModalHtml,
   fieldFontName,
 } from './inspector-view.js';
-import { makeZip } from './zip.js';
+import { makeZipFromBlobs } from './zip.js';
+import { decodeVideoPreview, exportVideoWatermark, isVideoFile } from './video.js';
 import { clampNumber, dataUrlToBlob, escapeHtml as esc, formatSettingValue } from './util.js';
 
 /* ------------------------------------------------------------------ */
@@ -84,8 +87,8 @@ const MAX_USER_FONTS = 8;
 // brand block in the editor header while keeping the same watermark engine.
 const ANDROID_APP =
   typeof window !== 'undefined' && window.__LUOKUAN_ANDROID__ === true;
-const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif)$/i;
-const SUPPORTED_MIME = /^image\/(jpeg|png|webp|avif|heic|heif)$/i;
+const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif|mp4|m4v|mov)$/i;
+const SUPPORTED_MIME = /^(image\/(jpeg|png|webp|avif|heic|heif)|video\/(mp4|quicktime|x-m4v))$/i;
 const FIELD_STYLE_TITLES = {
   model: '相机型号',
   lens: '镜头',
@@ -137,6 +140,7 @@ const dom = {
   headerUploadDesktop: $('#headerUploadDesktop'),
   exportAllBtn: $('#exportAllBtn'),
   exportAllLabel: $('#exportAllLabel'),
+  exportFolderReset: $('#exportFolderReset'),
   heroUpload: $('#heroUpload'),
   androidPick: $('#androidPick'),
   androidPickFolder: $('#androidPickFolder'),
@@ -214,6 +218,7 @@ const state = {
   tokenDrag: null,
   photoPersistWarned: false,
   exporting: false,
+  exportFolder: null,
   inspectorOpen: false,
   mobileTab: 'layout',
   modal: null,
@@ -276,10 +281,20 @@ function invalidatePreview() {
 function imageDecodeErrorMessage(file) {
   const name = String(file?.name || '').toLowerCase();
   const type = String(file?.type || '').toLowerCase();
+  if (isVideoFile(file)) {
+    return '无法读取这个视频，请使用 MP4 / MOV 格式';
+  }
   if (/(heic|heif)/.test(name) || /heic|heif/.test(type)) {
     return '无法解码 HEIC 照片，请先转换为 JPG';
   }
   return '无法解码这张图片';
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  const minutes = Math.floor(total / 60);
+  const remainder = Math.floor(total % 60);
+  return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }
 
 function saveConfigSoon() {
@@ -748,9 +763,13 @@ async function decodeImageFile(file) {
   }
 }
 
+async function decodeMediaPreviewFile(file, options = {}) {
+  return isVideoFile(file) ? decodeVideoPreview(file, options) : decodeImageFile(file);
+}
+
 async function ensureDecoded(item) {
   if (state.decoded?.id === item.id) return state.decoded.handle;
-  const handle = await decodeImageFile(item.file);
+  const handle = await decodeMediaPreviewFile(item.file);
   if (!state.images.includes(item)) {
     safeClose(handle);
     throw new Error('Image was removed');
@@ -773,8 +792,10 @@ function createImageItem(file, isSample = false) {
   return {
     id: `photo-${Date.now().toString(36)}-${state.sequence}`,
     file,
-    name: file.name || `照片-${state.sequence}`,
+    name: file.name || `文件-${state.sequence}`,
+    kind: isVideoFile(file) ? 'video' : 'image',
     url: URL.createObjectURL(file),
+    previewUrl: '',
     status: 'loading',
     width: 0,
     height: 0,
@@ -788,7 +809,7 @@ function createImageItem(file, isSample = false) {
 
 function addFolderFiles(files) {
   if (state.exporting) {
-    showToast('正在导出，请稍候再添加照片', 'info');
+    showToast('正在导出，请稍候再添加文件', 'info');
     return;
   }
   const incoming = Array.from(files || []);
@@ -869,22 +890,27 @@ function updateView() {
 function renderExportControls() {
   const readyCount = state.images.filter((item) => item.status === 'ready').length;
   const loading = anyLoading();
-  let label = '导出照片';
+  const readyItems = state.images.filter((item) => item.status === 'ready');
+  const hasVideo = readyItems.some((item) => item.kind === 'video');
+  const singleReady = readyCount === 1 ? readyItems[0] : null;
+  let label = singleReady?.kind === 'video' ? '导出视频' : '导出照片';
   if (state.exporting) label = '正在导出…';
   else if (loading) label = '处理中…';
-  else if (readyCount > 1) label = `导出 ${readyCount} 张`;
+  else if (readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
 
   dom.exportAllLabel.textContent = label;
   dom.exportAllBtn.disabled = state.exporting || loading || readyCount === 0;
   dom.exportAllBtn.title = state.exporting
     ? '正在导出'
     : loading
-      ? '照片仍在读取中'
+      ? '文件仍在读取中'
       : readyCount > 1
-        ? `打包为 ZIP 保存 ${readyCount} 张照片`
+        ? `打包为 ZIP 保存 ${readyCount} 个文件`
         : readyCount === 1
-          ? '导出照片'
-          : '添加照片后可导出';
+          ? singleReady?.kind === 'video'
+            ? '导出视频'
+            : '导出照片'
+          : '添加照片或视频后可导出';
   dom.exportAllBtn.setAttribute('aria-busy', String(state.exporting));
 
   const current = getSelected();
@@ -892,8 +918,15 @@ function renderExportControls() {
   if (currentBtn) {
     currentBtn.disabled = state.exporting || loading || current?.status !== 'ready';
     const labelNode = currentBtn.querySelector('span:last-child');
-    if (labelNode) labelNode.textContent = state.exporting ? '正在导出…' : '导出当前照片';
+    if (labelNode) {
+      labelNode.textContent = state.exporting
+        ? '正在导出…'
+        : current?.kind === 'video'
+          ? '导出当前视频'
+          : '导出当前照片';
+    }
   }
+  renderExportFolderControl();
 }
 
 function renderRail() {
@@ -903,15 +936,20 @@ function renderRail() {
       const selected = item.id === state.selectedId;
       const statusClass =
         item.status === 'loading' ? ' is-loading' : item.status === 'error' ? ' is-error' : '';
+      const thumbSrc = item.kind === 'video' ? item.previewUrl : item.url;
       const thumb =
         item.status === 'error'
           ? `<span class="thumb-wrap">${icon('image', 18)}</span>`
-          : `<span class="thumb-wrap"><img src="${esc(item.url)}" alt="" loading="lazy" draggable="false"></span>`;
+          : thumbSrc
+            ? `<span class="thumb-wrap"><img src="${esc(thumbSrc)}" alt="" loading="lazy" draggable="false"></span>`
+            : `<span class="thumb-wrap">${icon('image', 18)}</span>`;
 
       const pieces = [];
       if (item.status === 'ready') {
         pieces.push(`<span>${item.width} × ${item.height}</span>`);
-        if (item.isSample) {
+        if (item.kind === 'video') {
+          pieces.push('<span class="noexif-tag">视频</span>');
+        } else if (item.isSample) {
           pieces.push('<span class="sample-tag">示例</span>');
         } else if (!item.meta?.hasExif) {
           pieces.push('<span class="noexif-tag">无 EXIF</span>');
@@ -957,8 +995,8 @@ function syncStageVisibility() {
     dom.previewFrame.hidden = true;
     dom.stageLoading.hidden = true;
     dom.stageError.hidden = false;
-    dom.stageErrorTitle.textContent = '无法生成这张照片的预览';
-    dom.stageErrorText.textContent = '处理图片时遇到问题，请尝试其他格式或尺寸。';
+    dom.stageErrorTitle.textContent = item.kind === 'video' ? '无法生成这个视频的首帧预览' : '无法生成这张照片的预览';
+    dom.stageErrorText.textContent = '处理文件时遇到问题，请尝试其他格式或尺寸。';
     return;
   }
 
@@ -973,8 +1011,11 @@ function syncStageVisibility() {
     dom.previewFrame.hidden = true;
     dom.stageLoading.hidden = true;
     dom.stageError.hidden = false;
-    dom.stageErrorTitle.textContent = item.error || '无法读取这张照片';
-    dom.stageErrorText.textContent = '请将照片转换为 JPG、PNG 或 WebP 后重新添加。';
+    dom.stageErrorTitle.textContent = item.error || (item.kind === 'video' ? '无法读取这个视频' : '无法读取这张照片');
+    dom.stageErrorText.textContent =
+      item.kind === 'video'
+        ? '请使用 MP4 / MOV 视频后重新添加。'
+        : '请将照片转换为 JPG、PNG 或 WebP 后重新添加。';
     return;
   }
 
@@ -987,8 +1028,8 @@ function syncStageVisibility() {
     title.textContent = '正在套用水印';
     text.textContent = '生成实时预览…';
   } else {
-    title.textContent = '正在读取照片';
-    text.textContent = '解析 EXIF 与画面尺寸…';
+    title.textContent = item.kind === 'video' ? '正在读取视频' : '正在读取照片';
+    text.textContent = item.kind === 'video' ? '解析首帧与画面尺寸…' : '解析 EXIF 与画面尺寸…';
   }
 }
 
@@ -1017,7 +1058,11 @@ function renderStageChrome() {
     dom.stageMeta.innerHTML = '';
   } else if (ready) {
     const meta = item.meta;
-    if (meta?.hasExif) {
+    if (item.kind === 'video') {
+      const duration = item.duration ? `${formatDuration(item.duration)} · ` : '';
+      dom.stageMeta.classList.remove('is-empty');
+      dom.stageMeta.innerHTML = `${icon('info', 14)}<span class="stage-meta-title">视频 · ${duration}仅预览首帧</span>`;
+    } else if (meta?.hasExif) {
       const title = vendorModelTitle(meta);
       const detail = meta.exposureLine || meta.lens || meta.dateText || '';
       dom.stageMeta.classList.remove('is-empty');
@@ -1028,10 +1073,10 @@ function renderStageChrome() {
     }
   } else if (item.status === 'error') {
     dom.stageMeta.classList.add('is-empty');
-    dom.stageMeta.innerHTML = `${icon('info', 14)}<span class="stage-meta-text">无法读取照片信息</span>`;
+    dom.stageMeta.innerHTML = `${icon('info', 14)}<span class="stage-meta-text">无法读取文件信息</span>`;
   } else {
     dom.stageMeta.classList.add('is-empty');
-    dom.stageMeta.innerHTML = `${icon('info', 14)}<span class="stage-meta-text">正在读取 EXIF 与照片信息…</span>`;
+    dom.stageMeta.innerHTML = `${icon('info', 14)}<span class="stage-meta-text">正在读取文件信息…</span>`;
   }
 
   syncStageVisibility();
@@ -1263,7 +1308,7 @@ function refreshWorkspaceUi({ inspector = true } = {}) {
 
 function addFiles(files, options = {}) {
   if (state.exporting) {
-    showToast('正在导出，请稍候再添加照片', 'info');
+    showToast('正在导出，请稍候再添加文件', 'info');
     return;
   }
   const incoming = Array.from(files || []);
@@ -1275,7 +1320,7 @@ function addFiles(files, options = {}) {
     else rejected += 1;
   }
   if (rejected) {
-    showToast(`已忽略 ${rejected} 个不支持的文件（支持 JPG / PNG / WebP / AVIF）`, 'error', 4200);
+    showToast(`已忽略 ${rejected} 个不支持的文件（支持 JPG / PNG / WebP / AVIF / MP4 / MOV）`, 'error', 4200);
   }
   if (!accepted.length) return;
 
@@ -1351,7 +1396,9 @@ function createStoredImageItem(record) {
     id: record.id,
     file,
     name: record.name || file.name || '照片',
+    kind: isVideoFile(file) ? 'video' : 'image',
     url: URL.createObjectURL(record.blob),
+    previewUrl: '',
     status: 'loading',
     width: 0,
     height: 0,
@@ -1397,14 +1444,37 @@ async function restoreUserPhotos() {
 
 async function prepareItem(item) {
   try {
-    const handle = await decodeImageFile(item.file);
+    const video = isVideoFile(item.file);
+    const handle = video
+      ? await decodeVideoPreview(item.file, { withPreview: true })
+      : await decodeImageFile(item.file);
     try {
       item.width = handle.width;
       item.height = handle.height;
+      if (video) {
+        item.duration = handle.duration || 0;
+        if (handle.previewBlob && !item.previewUrl) {
+          item.previewUrl = URL.createObjectURL(handle.previewBlob);
+        }
+      }
     } finally {
       safeClose(handle);
     }
-    item.meta = await extractMetadata(item.file, item.width, item.height);
+    if (video) {
+      item.meta = buildMetadata(
+        {},
+        item.width,
+        item.height,
+        item.name,
+        item.file.type || 'video/mp4',
+        item.file.size,
+      );
+      item.meta.isVideo = true;
+      item.meta.videoDuration = item.duration || 0;
+      item.meta.hasExif = false;
+    } else {
+      item.meta = await extractMetadata(item.file, item.width, item.height);
+    }
     item.status = 'ready';
     item.error = '';
     // Keep the original upload in IndexedDB for the next visit. Samples and
@@ -1483,6 +1553,7 @@ function removeImage(id) {
 
   state.queue = state.queue.filter((queued) => queued !== item);
   safeRevokeUrl(item.url);
+  safeRevokeUrl(item.previewUrl);
   state.images.splice(index, 1);
   if (!item.isSample) void deleteUserPhoto(item.id);
 
@@ -4218,6 +4289,11 @@ function canvasToBlob(canvas, mime, quality) {
   });
 }
 
+async function exportMediaItem(item, options = {}) {
+  if (item.kind === 'video') return exportVideoItem(item, options);
+  return exportImageItem(item);
+}
+
 async function exportImageItem(item) {
   normalizeElementGroups(state.config);
   const output = state.config.output;
@@ -4270,6 +4346,59 @@ async function exportImageItem(item) {
   }
 }
 
+async function exportVideoItem(item, { onProgress } = {}) {
+  if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
+    throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
+  }
+  const handle = await decodeVideoPreview(item.file);
+  const sceneCanvas = document.createElement('canvas');
+  try {
+    let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
+    await ensureFieldFontsLoaded(renderConfig);
+    const logo = await loadLogoAsset(item.meta, renderConfig);
+    renderConfig = {
+      ...renderConfig,
+      _patternImages: await loadPatternImages(renderConfig),
+    };
+    const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);
+    const encodeWidth = probe.width + (probe.width % 2);
+    const encodeHeight = probe.height + (probe.height % 2);
+    const quality = clampNumber(state.config.output?.quality, 0.6, 1);
+    const result = await exportVideoWatermark({
+      file: item.file,
+      width: encodeWidth,
+      height: encodeHeight,
+      quality,
+      onProgress,
+      renderFrame: (targetCanvas, frame) => {
+        paintToCanvas(sceneCanvas, frame, item.meta, renderConfig, logo);
+        if (targetCanvas.width !== encodeWidth || targetCanvas.height !== encodeHeight) {
+          targetCanvas.width = encodeWidth;
+          targetCanvas.height = encodeHeight;
+        }
+        const context = targetCanvas.getContext('2d', { alpha: false });
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, encodeWidth, encodeHeight);
+        context.drawImage(sceneCanvas, 0, 0);
+      },
+    });
+    return {
+      blob: result.blob,
+      filename: `${safeStem(item.name)}-watermark-${exportDateTag()}.mp4`,
+      metadata: null,
+      cleanup: result.cleanup,
+      warning: result.audioSkipped
+        ? '原视频的音频编码不受支持，已仅导出画面'
+        : '',
+    };
+  } finally {
+    sceneCanvas.width = 0;
+    sceneCanvas.height = 0;
+    safeClose(handle);
+  }
+}
+
 function readBlobAsDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -4277,6 +4406,90 @@ function readBlobAsDataUrl(blob) {
     reader.onerror = () => reject(new Error('读取导出文件失败'));
     reader.readAsDataURL(blob);
   });
+}
+
+async function streamBlobChunks(blob, writeChunk) {
+  // Keep each bridge call small. A 1 MB slice turns into roughly 1.33 MB of
+  // base64 text, avoiding a single huge IPC payload and copying the output
+  // through the JavaScript heap one chunk at a time.
+  const chunkSize = 1024 * 1024;
+  for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    const part = blob.slice(offset, Math.min(blob.size, offset + chunkSize));
+    const dataUrl = await readBlobAsDataUrl(part);
+    const comma = dataUrl.indexOf(',');
+    const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+    if (!payload) throw new Error('导出文件分块读取失败');
+    await writeChunk(payload);
+  }
+}
+
+async function saveBlobToAndroidChunked(blob, filename, mime) {
+  const bridge = window.LuokuanAndroid;
+  if (
+    !bridge ||
+    typeof bridge.beginStreamFile !== 'function' ||
+    typeof bridge.writeStreamChunk !== 'function' ||
+    typeof bridge.finishStreamFile !== 'function'
+  ) {
+    return null;
+  }
+  if (!bridge.beginStreamFile(filename, mime)) return false;
+  try {
+    await streamBlobChunks(blob, (payload) => {
+      if (!bridge.writeStreamChunk(payload)) {
+        throw new Error('Android 分块写入失败');
+      }
+    });
+    return Boolean(bridge.finishStreamFile());
+  } catch (error) {
+    try {
+      bridge.abortStreamFile?.();
+    } catch {
+      /* ignore */
+    }
+    console.warn('Android 分块保存失败', error);
+    return false;
+  }
+}
+
+async function saveBlobToTauriChunked(blob, filename, destination) {
+  const internals = window.__TAURI_INTERNALS__;
+  if (!internals || typeof internals.invoke !== 'function') return false;
+  const invoke = (command, args) => internals.invoke(command, args);
+  try {
+    await invoke('begin_stream_file', {
+      fileName: filename,
+      useSelectedFolder: destination?.type === 'tauri-folder',
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Older desktop builds do not have the streaming commands. Let the
+    // existing WebView download handler save the file instead of failing.
+    // Real write/permission errors must not be hidden behind that fallback.
+    if (!/not found|unknown command/i.test(message)) throw error;
+    try {
+      await invoke('abort_stream_file', {});
+    } catch {
+      /* ignore */
+    }
+    console.warn('Desktop chunked save unavailable, falling back to download.', error);
+    return false;
+  }
+  try {
+    await streamBlobChunks(blob, (data) =>
+      invoke('write_stream_chunk', { data }),
+    );
+    await invoke('finish_stream_file', {});
+    return true;
+  } catch (error) {
+    try {
+      await invoke('abort_stream_file', {});
+    } catch {
+      /* ignore */
+    }
+    console.warn('Desktop chunked save failed', error);
+    throw error;
+  }
 }
 
 function supportsFolderExport() {
@@ -4351,21 +4564,161 @@ function chooseAndroidExportFolder() {
   });
 }
 
+function isAndroidSaveBridgeAvailable() {
+  return Boolean(
+    window.LuokuanAndroid &&
+      typeof window.LuokuanAndroid.saveFile === 'function',
+  );
+}
+
+function isAndroidFolderPickerAvailable() {
+  return Boolean(
+    isAndroidSaveBridgeAvailable() &&
+      typeof window.LuokuanAndroid.chooseExportFolder === 'function',
+  );
+}
+
+function androidHasSavedExportFolder() {
+  const bridge = window.LuokuanAndroid;
+  if (bridge && typeof bridge.hasExportFolder === 'function') {
+    try {
+      return Boolean(bridge.hasExportFolder());
+    } catch {
+      /* fall back to the in-memory hint below */
+    }
+  }
+  return state.exportFolder?.type === 'android';
+}
+
+function setExportFolder(target) {
+  state.exportFolder = target || null;
+  renderExportFolderControl();
+}
+
+function exportFolderName(target) {
+  return target?.folderName || target?.directory?.name || '';
+}
+
+function renderExportFolderControl() {
+  const control = dom.exportFolderReset;
+  if (!control) return;
+  const target = state.exportFolder;
+  control.hidden = !target;
+  control.disabled = state.exporting;
+  if (!target) return;
+  const name = exportFolderName(target);
+  control.title = name
+    ? `当前导出目录：${name}（点击重新选择）`
+    : '重新选择默认导出目录';
+}
+
+async function ensureDirectoryWritePermission(directory) {
+  if (!directory || typeof directory.queryPermission !== 'function') return true;
+  const options = { mode: 'readwrite' };
+  try {
+    let permission = await directory.queryPermission(options);
+    if (permission === 'granted') return true;
+    if (permission === 'prompt' && typeof directory.requestPermission === 'function') {
+      permission = await directory.requestPermission(options);
+    }
+    return permission === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+async function rememberWebExportFolder(directory) {
+  const target = {
+    type: 'folder',
+    directory,
+    folderName: directory?.name || '',
+  };
+  setExportFolder(target);
+  await saveExportDirectoryHandle(directory);
+  return target;
+}
+
+async function loadStoredWebExportFolder() {
+  const directory = await loadExportDirectoryHandle();
+  if (!directory) return null;
+  const target = {
+    type: 'folder',
+    directory,
+    folderName: directory.name || '',
+  };
+  setExportFolder(target);
+  return target;
+}
+
+async function loadTauriExportFolder() {
+  const folderName = await window.__TAURI_INTERNALS__.invoke('current_export_folder', {});
+  if (!folderName) {
+    if (state.exportFolder?.type === 'tauri-folder') setExportFolder(null);
+    return null;
+  }
+  const target = { type: 'tauri-folder', folderName: String(folderName) };
+  setExportFolder(target);
+  return target;
+}
+
+async function pickTauriExportFolder() {
+  const folderName = await window.__TAURI_INTERNALS__.invoke('choose_export_folder', {});
+  if (!folderName) return null;
+  const target = { type: 'tauri-folder', folderName: String(folderName) };
+  setExportFolder(target);
+  return target;
+}
+
+async function pickWebExportFolder() {
+  const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
+  return rememberWebExportFolder(directory);
+}
+
+async function initExportFolder() {
+  try {
+    if (isAndroidFolderPickerAvailable()) {
+      if (androidHasSavedExportFolder()) setExportFolder({ type: 'android' });
+    } else if (isTauriDesktopApp()) {
+      await loadTauriExportFolder();
+    } else if (supportsFolderExport()) {
+      await loadStoredWebExportFolder();
+    }
+  } catch (error) {
+    // A missing native command or an unavailable handle must not block startup.
+    console.warn('无法读取默认导出目录', error);
+  }
+  renderExportFolderControl();
+}
+
 async function prepareExportDestination() {
-  if (window.LuokuanAndroid && typeof window.LuokuanAndroid.saveFile === 'function') {
-    if (typeof window.LuokuanAndroid.chooseExportFolder === 'function') {
+  if (isAndroidFolderPickerAvailable()) {
+    const hasFolder = androidHasSavedExportFolder();
+    if (hasFolder) {
+      setExportFolder({ type: 'android' });
+    } else {
+      if (state.exportFolder?.type === 'android') setExportFolder(null);
       const result = await chooseAndroidExportFolder();
       if (result === 'cancelled') return { type: 'cancelled' };
+      if (result === 'folder') setExportFolder({ type: 'android' });
     }
-    // "fallback" means the picker itself is unavailable; the native saveFile
-    // path will then write to 下载/落•款/.
+    // "fallback" means the picker itself is unavailable; the native save path
+    // then writes to 下载/落•款/ without a remembered directory.
+    return { type: 'android' };
+  }
+  if (isAndroidSaveBridgeAvailable()) {
     return { type: 'android' };
   }
   if (isTauriDesktopApp()) {
     try {
-      const folderName = await window.__TAURI_INTERNALS__.invoke('choose_export_folder', {});
-      if (!folderName) return { type: 'cancelled' };
-      return { type: 'tauri-folder', folderName: String(folderName) };
+      const current = await loadTauriExportFolder();
+      if (current) return current;
+    } catch (error) {
+      console.warn('Desktop export folder state unavailable.', error);
+    }
+    try {
+      const selected = await pickTauriExportFolder();
+      if (!selected) return { type: 'cancelled' };
+      return selected;
     } catch (error) {
       // A desktop without a usable native dialog still exports to Downloads
       // through the Rust download handler.
@@ -4376,9 +4729,21 @@ async function prepareExportDestination() {
   if (!supportsFolderExport()) {
     return { type: 'download' };
   }
-  try {
-    const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
+  let directory = state.exportFolder?.type === 'folder'
+    ? state.exportFolder.directory
+    : null;
+  if (!directory) {
+    const stored = await loadStoredWebExportFolder();
+    directory = stored?.directory || null;
+  }
+  if (directory && (await ensureDirectoryWritePermission(directory))) {
+    // Reuse the remembered handle. Browsers may renew its permission prompt
+    // here, but they do not make the user choose the folder again.
     return { type: 'folder', directory };
+  }
+  try {
+    const target = await pickWebExportFolder();
+    return target;
   } catch (error) {
     if (error && error.name === 'AbortError') {
       return { type: 'cancelled' };
@@ -4386,6 +4751,56 @@ async function prepareExportDestination() {
     // The API exists but this browser/context cannot open a writable folder.
     console.warn('Folder saving is unavailable, falling back to download.', error);
     return { type: 'download' };
+  }
+}
+
+async function reselectExportFolder() {
+  if (state.exporting) return;
+  try {
+    if (isAndroidFolderPickerAvailable()) {
+      const result = await chooseAndroidExportFolder();
+      if (result === 'folder') {
+        setExportFolder({ type: 'android' });
+        showToast('导出目录已更新', 'success', 2600);
+      } else if (result === 'cancelled') {
+        if (state.exportFolder) {
+          showToast('已取消，继续使用原目录', 'info', 2600);
+        }
+      } else {
+        showToast('无法打开目录选择器', 'info', 3000);
+      }
+      return;
+    }
+    if (isTauriDesktopApp()) {
+      const target = await pickTauriExportFolder();
+      if (target) {
+        const name = exportFolderName(target);
+        showToast(name ? `导出目录已设为「${name}」` : '导出目录已更新', 'success', 2600);
+      } else if (state.exportFolder) {
+        showToast('已取消，继续使用原目录', 'info', 2600);
+      }
+      return;
+    }
+    if (supportsFolderExport()) {
+      try {
+        const target = await pickWebExportFolder();
+        const name = exportFolderName(target);
+        showToast(name ? `导出目录已设为「${name}」` : '导出目录已更新', 'success', 2600);
+      } catch (error) {
+        if (error && error.name === 'AbortError') {
+          if (state.exportFolder) {
+            showToast('已取消，继续使用原目录', 'info', 2600);
+          }
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+    showToast('当前环境不支持选择导出目录', 'info', 3000);
+  } catch (error) {
+    console.error('重新选择目录失败', error);
+    showToast(`重新选择目录失败：${error.message || '请重试'}`, 'error', 4200);
   }
 }
 
@@ -4406,6 +4821,15 @@ async function triggerDownload(blob, filename, destination = null) {
 
   if (target.type === 'android') {
     const androidBridge = window.LuokuanAndroid;
+    const chunked = await saveBlobToAndroidChunked(
+      blob,
+      filename,
+      blob.type || (/\.mp4$/i.test(filename) ? 'video/mp4' : 'application/octet-stream'),
+    );
+    if (chunked === true) return { status: 'android' };
+    if (chunked === false && androidBridge?.beginStreamFile) {
+      throw new Error('保存到下载目录失败');
+    }
     if (androidBridge && typeof androidBridge.saveFile === 'function') {
       const dataUrl = await readBlobAsDataUrl(blob);
       const comma = dataUrl.indexOf(',');
@@ -4438,6 +4862,15 @@ async function triggerDownload(blob, filename, destination = null) {
     return { status: 'cancelled' };
   }
 
+  if (isTauriDesktopApp()) {
+    const saved = await saveBlobToTauriChunked(blob, filename, target);
+    if (saved) {
+      return target.type === 'tauri-folder'
+        ? { status: 'folder', folderName: target.folderName || '所选文件夹' }
+        : { status: 'download' };
+    }
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -4457,10 +4890,21 @@ async function triggerDownload(blob, filename, destination = null) {
   return { status: 'download' };
 }
 
+function scheduleExportCleanup(cleanup, delay = 300000) {
+  if (typeof cleanup !== 'function') return;
+  window.setTimeout(() => {
+    try {
+      Promise.resolve(cleanup()).catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }, delay);
+}
+
 function showExportProgress(text, done, total) {
   dom.exportProgress.hidden = false;
   dom.exportProgressText.textContent = text;
-  dom.exportProgressCount.textContent = `${done} / ${total}`;
+  dom.exportProgressCount.textContent = total > 0 ? `${done} / ${total}` : '';
   dom.exportProgressBar.style.width = `${total > 0 ? clamp((done / total) * 100, 0, 100) : 0}%`;
 }
 
@@ -4477,7 +4921,7 @@ function stampForFile(date = new Date()) {
 function guardExportAvailable() {
   if (state.exporting) return false;
   if (anyLoading()) {
-    showToast('照片仍在读取中，请稍候再导出', 'info');
+    showToast('文件仍在读取中，请稍候再导出', 'info');
     return false;
   }
   return true;
@@ -4487,7 +4931,7 @@ async function exportCurrent() {
   if (!guardExportAvailable()) return;
   const item = getSelected();
   if (!item || item.status !== 'ready') {
-    showToast('请先选择一张已读取的照片', 'info');
+    showToast('请先选择一个已读取的文件', 'info');
     return;
   }
   state.exporting = true;
@@ -4499,18 +4943,26 @@ async function exportCurrent() {
       showToast('已取消保存', 'info', 2400);
       return;
     }
-    const { blob, filename } = await exportImageItem(item);
+    if (item.kind === 'video') {
+      showExportProgress('正在解析视频…', 0, 0);
+    }
+    const { blob, filename, warning, cleanup } = await exportMediaItem(item, {
+      onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+    });
     const result = await triggerDownload(blob, filename, destination);
+    scheduleExportCleanup(cleanup, result.status === 'android' ? 0 : 300000);
     showToast(
       result.status === 'folder'
         ? `已保存到「${result.folderName}」`
         : `已导出 ${filename}`,
       'success',
     );
+    if (warning) showToast(warning, 'info', 5200);
   } catch (error) {
     console.error('导出失败', error);
     showToast(`导出失败：${error.message || '请尝试其他格式或更小的照片'}`, 'error', 4800);
   } finally {
+    hideExportProgress();
     state.exporting = false;
     renderStageChrome();
     renderExportControls();
@@ -4521,7 +4973,7 @@ async function exportAll() {
   if (!guardExportAvailable()) return;
   const readyItems = state.images.filter((item) => item.status === 'ready');
   if (!readyItems.length) {
-    showToast('还没有可导出的照片', 'info');
+    showToast('还没有可导出的文件', 'info');
     return;
   }
   state.exporting = true;
@@ -4536,24 +4988,33 @@ async function exportAll() {
       return;
     }
     if (readyItems.length === 1) {
-      const result = await exportImageItem(readyItems[0]);
+      if (readyItems[0].kind === 'video') {
+        showExportProgress('正在解析视频…', 0, 0);
+      }
+      const result = await exportMediaItem(readyItems[0], {
+        onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+      });
       const saved = await triggerDownload(result.blob, result.filename, destination);
+      scheduleExportCleanup(result.cleanup, saved.status === 'android' ? 0 : 300000);
       showToast(
         saved.status === 'folder'
           ? `已保存到「${saved.folderName}」`
           : `已导出 ${result.filename}`,
         'success',
       );
+      if (result.warning) showToast(result.warning, 'info', 5200);
     } else {
       const used = new Set();
       for (let index = 0; index < readyItems.length; index += 1) {
         const item = readyItems[index];
         showExportProgress(`正在导出 ${index + 1} / ${readyItems.length}`, index, readyItems.length);
         try {
-          const { blob, filename } = await exportImageItem(item);
+          const { blob, filename, cleanup } = await exportMediaItem(item, {
+            onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+          });
           const name = uniqueEntryName(filename, used);
-          const data = new Uint8Array(await blob.arrayBuffer());
-          entries.push({ name, data });
+          entries.push({ name, blob });
+          scheduleExportCleanup(cleanup, 300000);
         } catch (error) {
           console.error('单张导出失败', item.name, error);
           failures.push(item.name);
@@ -4566,7 +5027,7 @@ async function exportAll() {
       }
       if (!entries.length) throw new Error('没有照片成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
-      const zip = makeZip(entries);
+      const zip = await makeZipFromBlobs(entries);
       const savedZip = await triggerDownload(
         zip,
         `Luokuan-watermark-${stampForFile()}.zip`,
@@ -4713,7 +5174,7 @@ function supportsFolderSelection() {
 
 function openFolderPicker() {
   if (state.exporting) {
-    showToast('正在导出，请稍候再添加照片', 'info');
+    showToast('正在导出，请稍候再添加文件', 'info');
     return;
   }
   if (ANDROID_APP && typeof window.LuokuanAndroid?.chooseFolder === 'function') {
@@ -4764,6 +5225,9 @@ function bindEvents() {
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
   dom.exportAllBtn.addEventListener('click', exportAll);
+  dom.exportFolderReset?.addEventListener('click', () => {
+    void reselectExportFolder();
+  });
   dom.presetInput?.addEventListener('change', () => {
     const file = dom.presetInput.files?.[0];
     dom.presetInput.value = '';
@@ -5113,6 +5577,7 @@ function init() {
   renderExportControls();
   setupResizeObserver();
   initUserLogo();
+  void initExportFolder();
   initUserFonts();
   initUserPatterns();
   initUserPresets();

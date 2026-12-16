@@ -5,6 +5,8 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.UriPermission;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -27,6 +29,9 @@ import androidx.webkit.WebViewAssetLoader;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -40,15 +45,62 @@ public class MainActivity extends Activity {
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_FOLDER_CHOOSER = 1002;
     private static final int REQUEST_EXPORT_FOLDER = 1003;
+    private static final String PREFERENCES_NAME = "luokuan-native";
+    private static final String EXPORT_FOLDER_KEY = "export_folder_uri";
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
     private final Map<String, Uri> folderFiles = new ConcurrentHashMap<>();
     private volatile Uri exportTreeUri;
+    private File exportStreamTemp;
+    private FileOutputStream exportStreamOutput;
+    private String exportStreamName;
+    private String exportStreamMime;
+
+    private SharedPreferences nativePreferences() {
+        return getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE);
+    }
+
+    private void rememberExportFolder(Uri treeUri) {
+        nativePreferences()
+                .edit()
+                .putString(EXPORT_FOLDER_KEY, treeUri.toString())
+                .apply();
+    }
+
+    private void forgetExportFolder() {
+        nativePreferences().edit().remove(EXPORT_FOLDER_KEY).apply();
+    }
+
+    private Uri loadSavedExportFolder() {
+        String raw = nativePreferences().getString(EXPORT_FOLDER_KEY, null);
+        if (raw == null || raw.trim().isEmpty()) return null;
+        try {
+            Uri treeUri = Uri.parse(raw);
+            boolean granted = false;
+            for (UriPermission permission : getContentResolver().getPersistedUriPermissions()) {
+                if (permission.isWritePermission() && treeUri.equals(permission.getUri())) {
+                    granted = true;
+                    break;
+                }
+            }
+            if (!granted) {
+                forgetExportFolder();
+                return null;
+            }
+            DocumentFile tree = DocumentFile.fromTreeUri(this, treeUri);
+            if (tree != null && tree.canWrite()) return treeUri;
+        } catch (Exception ignored) {
+            /* fall through and clear the unusable selection */
+        }
+        forgetExportFolder();
+        return null;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        exportTreeUri = loadSavedExportFolder();
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.rgb(243, 238, 228));
@@ -136,9 +188,10 @@ public class MainActivity extends Activity {
                     }
                 }
                 exportTreeUri = treeUri;
+                rememberExportFolder(treeUri);
                 sendExportFolderResult("folder");
             } else {
-                exportTreeUri = null;
+                // Keep the previous folder when the user cancels a reselect.
                 sendExportFolderResult("cancelled");
             }
             return;
@@ -427,7 +480,185 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void copyStream(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = input.read(buffer)) > 0) {
+            output.write(buffer, 0, read);
+        }
+    }
+
+    private boolean writeStreamToExportTree(File source, String name, String mime) {
+        Uri treeUri = exportTreeUri;
+        if (treeUri == null) return false;
+        try {
+            DocumentFile tree = DocumentFile.fromTreeUri(this, treeUri);
+            if (tree == null || !tree.canWrite()) return false;
+            DocumentFile file = tree.findFile(name);
+            if (file == null) {
+                file = tree.createFile(mime, name);
+            }
+            if (file == null || file.isDirectory()) return false;
+            try (InputStream input = new FileInputStream(source);
+                 OutputStream stream = getContentResolver().openOutputStream(file.getUri(), "wt")) {
+                if (stream == null) return false;
+                copyStream(input, stream);
+                stream.flush();
+            }
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private boolean writeStreamToDownloads(File source, String name, String mime) {
+        Uri inserted = null;
+        try {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            values.put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/落•款"
+            );
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            inserted = getContentResolver().insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values
+            );
+            if (inserted == null) throw new IOException("无法创建下载文件");
+            try (InputStream input = new FileInputStream(source);
+                 OutputStream stream = getContentResolver().openOutputStream(inserted)) {
+                if (stream == null) throw new IOException("无法打开输出文件");
+                copyStream(input, stream);
+                stream.flush();
+            }
+            ContentValues finished = new ContentValues();
+            finished.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(inserted, finished, null, null);
+            return true;
+        } catch (Exception error) {
+            if (inserted != null) {
+                try {
+                    getContentResolver().delete(inserted, null, null);
+                } catch (Exception ignored) {
+                    // Nothing more to clean up.
+                }
+            }
+            return false;
+        }
+    }
+
+    private void closeStreamOutput() {
+        if (exportStreamOutput != null) {
+            try {
+                exportStreamOutput.flush();
+                exportStreamOutput.close();
+            } catch (Exception ignored) {
+                // Nothing more to clean up.
+            }
+            exportStreamOutput = null;
+        }
+    }
+
+    private void deleteStreamTemp() {
+        closeStreamOutput();
+        if (exportStreamTemp != null) {
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                exportStreamTemp.delete();
+            } catch (Exception ignored) {
+                // Nothing more to clean up.
+            }
+            exportStreamTemp = null;
+        }
+        exportStreamName = null;
+        exportStreamMime = null;
+    }
+
     private class AndroidBridge {
+        @JavascriptInterface
+        public boolean beginStreamFile(String filename, String mimeType) {
+            if (filename == null || filename.trim().isEmpty()) return false;
+            synchronized (MainActivity.this) {
+                deleteStreamTemp();
+                String safeName = filename.replace('/', '_').replace('\\', '_');
+                String mime = (mimeType == null || mimeType.trim().isEmpty())
+                        ? "application/octet-stream"
+                        : mimeType;
+                try {
+                    exportStreamTemp = File.createTempFile("luokuan-export-", ".tmp", getCacheDir());
+                    exportStreamOutput = new FileOutputStream(exportStreamTemp);
+                    exportStreamName = safeName;
+                    exportStreamMime = mime;
+                    return true;
+                } catch (Exception error) {
+                    deleteStreamTemp();
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeStreamChunk(String base64Data) {
+            if (base64Data == null) return false;
+            synchronized (MainActivity.this) {
+                if (exportStreamOutput == null) return false;
+                try {
+                    exportStreamOutput.write(Base64.decode(base64Data, Base64.DEFAULT));
+                    return true;
+                } catch (Exception error) {
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean finishStreamFile() {
+            synchronized (MainActivity.this) {
+                if (exportStreamOutput == null || exportStreamTemp == null) return false;
+                closeStreamOutput();
+                File temp = exportStreamTemp;
+                String name = exportStreamName;
+                String mime = exportStreamMime;
+                boolean folderFailed = false;
+                boolean saved = false;
+                if (exportTreeUri != null) {
+                    if (writeStreamToExportTree(temp, name, mime)) {
+                        saved = true;
+                    } else {
+                        exportTreeUri = null;
+                        forgetExportFolder();
+                        folderFailed = true;
+                    }
+                }
+                if (!saved) {
+                    saved = writeStreamToDownloads(temp, name, mime);
+                }
+                deleteStreamTemp();
+                final boolean success = saved;
+                final boolean folderFallback = folderFailed;
+                runOnUiThread(() -> {
+                    if (!success) {
+                        Toast.makeText(MainActivity.this, "保存失败", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String message = folderFallback
+                            ? "所选文件夹不可写，已保存到 下载/落•款/" + name
+                            : "已保存到 " + (folderFallback ? "下载/落•款/" : exportTreeUri != null ? "所选文件夹/" : "下载/落•款/") + name;
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                });
+                return success;
+            }
+        }
+
+        @JavascriptInterface
+        public void abortStreamFile() {
+            synchronized (MainActivity.this) {
+                deleteStreamTemp();
+            }
+        }
+
         @JavascriptInterface
         public boolean saveFile(String filename, String mimeType, String base64Data) {
             if (filename == null || filename.trim().isEmpty() || base64Data == null) {
@@ -460,6 +691,7 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 exportTreeUri = null;
+                forgetExportFolder();
                 folderFailed = true;
             }
 
@@ -484,9 +716,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasExportFolder() {
+            Uri treeUri = exportTreeUri;
+            if (treeUri == null) return false;
+            try {
+                DocumentFile tree = DocumentFile.fromTreeUri(MainActivity.this, treeUri);
+                return tree != null && tree.canWrite();
+            } catch (Exception error) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public void chooseExportFolder() {
             runOnUiThread(() -> {
-                exportTreeUri = null;
                 try {
                     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

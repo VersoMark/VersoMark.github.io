@@ -1,11 +1,253 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 #[derive(Default)]
 struct ExportFolder(Mutex<Option<PathBuf>>);
+
+const EXPORT_FOLDER_SETTING_FILE: &str = "export-folder.txt";
+
+fn export_folder_setting_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|directory| directory.join(EXPORT_FOLDER_SETTING_FILE))
+}
+
+fn save_export_folder_setting(app: &tauri::AppHandle, folder: &Path) {
+    let Some(path) = export_folder_setting_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, folder.to_string_lossy().as_bytes());
+}
+
+fn clear_export_folder_setting(app: &tauri::AppHandle) {
+    if let Some(path) = export_folder_setting_path(app) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn load_export_folder_setting(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let path = export_folder_setting_path(app)?;
+    let raw = fs::read_to_string(path).ok()?;
+    let folder = PathBuf::from(raw.trim_end_matches(|character| character == '\r' || character == '\n'));
+    if folder.is_dir() {
+        Some(folder)
+    } else {
+        clear_export_folder_setting(app);
+        None
+    }
+}
+
+struct ActiveExport {
+    file: File,
+    part_path: PathBuf,
+    directory: PathBuf,
+    file_name: String,
+}
+
+#[derive(Default)]
+struct ExportStreamState(Mutex<Option<ActiveExport>>);
+
+/// Keeps the final save path inside the chosen folder. The frontend only sends
+/// generated filenames, but this also protects against path traversal.
+fn safe_file_name(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    for ch in name.trim().chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    while cleaned.ends_with('.') || cleaned.ends_with(' ') {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() {
+        "watermark".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn open_export_part(directory: &Path) -> std::io::Result<(PathBuf, File)> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..1000 {
+        // Write directly into the destination folder. Once complete, a cheap
+        // same-folder rename makes the finished file visible without copying
+        // the whole video through a second path.
+        let path = directory.join(format!(
+            ".luokuan-export-{}-{}-{}.part",
+            std::process::id(),
+            timestamp,
+            attempt
+        ));
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "无法创建临时导出文件",
+    ))
+}
+
+fn discard_active_export(active: ActiveExport) {
+    let ActiveExport {
+        mut file,
+        part_path,
+        ..
+    } = active;
+    let _ = file.flush();
+    drop(file);
+    let _ = fs::remove_file(part_path);
+}
+
+impl Drop for ExportStreamState {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(active) = guard.take() {
+                discard_active_export(active);
+            }
+        }
+    }
+}
+
+fn write_finished_stream(
+    mut file: File,
+    part_path: &Path,
+    directory: &Path,
+    file_name: &str,
+) -> Result<(), String> {
+    file.flush()
+        .map_err(|error| format!("无法写入导出文件：{error}"))?;
+    drop(file);
+
+    let destination = unique_download_path(directory.to_path_buf(), file_name);
+    fs::rename(part_path, &destination)
+        .map_err(|error| format!("无法完成导出保存：{error}"))
+}
+
+#[tauri::command]
+async fn begin_stream_file(
+    app: tauri::AppHandle,
+    file_name: String,
+    use_selected_folder: bool,
+    folders: tauri::State<'_, ExportFolder>,
+    state: tauri::State<'_, ExportStreamState>,
+) -> Result<(), String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "无法开始导出保存".to_string())?;
+    if let Some(previous) = guard.take() {
+        discard_active_export(previous);
+    }
+
+    let directory = if use_selected_folder {
+        let folder_guard = folders
+            .0
+            .lock()
+            .map_err(|_| "无法读取保存文件夹".to_string())?;
+        folder_guard
+            .clone()
+            .ok_or_else(|| "未选择保存文件夹".to_string())?
+    } else {
+        app.path()
+            .download_dir()
+            .or_else(|_| app.path().home_dir())
+            .unwrap_or_else(|_| std::env::temp_dir())
+    };
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("无法创建保存文件夹：{error}"))?;
+    let (part_path, file) =
+        open_export_part(&directory).map_err(|error| format!("无法创建临时导出文件：{error}"))?;
+
+    *guard = Some(ActiveExport {
+        file,
+        part_path,
+        directory,
+        file_name: safe_file_name(&file_name),
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn write_stream_chunk(
+    data: String,
+    state: tauri::State<'_, ExportStreamState>,
+) -> Result<(), String> {
+    let bytes = STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| "分块数据无效".to_string())?;
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "无法写入导出文件".to_string())?;
+    let active = guard
+        .as_mut()
+        .ok_or_else(|| "没有正在保存的导出任务".to_string())?;
+    active
+        .file
+        .write_all(&bytes)
+        .map_err(|error| format!("无法写入导出文件：{error}"))
+}
+
+#[tauri::command]
+async fn finish_stream_file(state: tauri::State<'_, ExportStreamState>) -> Result<(), String> {
+    let active = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "无法完成导出保存".to_string())?;
+        guard
+            .take()
+            .ok_or_else(|| "没有正在保存的导出任务".to_string())?
+    };
+    let ActiveExport {
+        file,
+        part_path,
+        directory,
+        file_name,
+    } = active;
+    let result = write_finished_stream(file, &part_path, &directory, &file_name);
+    let _ = fs::remove_file(part_path);
+    result
+}
+
+#[tauri::command]
+async fn abort_stream_file(state: tauri::State<'_, ExportStreamState>) -> Result<(), String> {
+    let active = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "无法取消导出保存".to_string())?;
+        guard.take()
+    };
+    if let Some(active) = active {
+        discard_active_export(active);
+    }
+    Ok(())
+}
 
 fn unique_download_path(dir: PathBuf, file_name: &str) -> PathBuf {
     let first = dir.join(file_name);
@@ -41,8 +283,7 @@ async fn choose_export_folder(
     app: tauri::AppHandle,
     state: tauri::State<'_, ExportFolder>,
 ) -> Result<Option<String>, String> {
-    // Never reuse a previous selection when the user cancels this dialog.
-    *state.0.lock().map_err(|_| "无法保存文件夹选择".to_string())? = None;
+    // Keep the previous selection when the user cancels this dialog.
     let picked = app
         .dialog()
         .file()
@@ -62,17 +303,55 @@ async fn choose_export_folder(
         .and_then(|value| value.to_str())
         .unwrap_or("所选文件夹")
         .to_string();
-    *state.0.lock().map_err(|_| "无法保存文件夹选择".to_string())? = Some(path);
+    *state.0.lock().map_err(|_| "无法保存文件夹选择".to_string())? = Some(path.clone());
+    save_export_folder_setting(&app, &path);
     Ok(Some(name))
+}
+
+#[tauri::command]
+fn current_export_folder(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ExportFolder>,
+) -> Result<Option<String>, String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "无法读取保存文件夹".to_string())?;
+    let Some(folder) = guard.clone() else {
+        return Ok(None);
+    };
+    if !folder.is_dir() {
+        // A moved/removed folder must not silently turn into a different one.
+        *guard = None;
+        clear_export_folder_setting(&app);
+        return Ok(None);
+    }
+    Ok(Some(
+        folder
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("所选文件夹")
+            .to_string(),
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![choose_export_folder, open_source_repo])
+        .invoke_handler(tauri::generate_handler![
+            choose_export_folder,
+            current_export_folder,
+            open_source_repo,
+            begin_stream_file,
+            write_stream_chunk,
+            finish_stream_file,
+            abort_stream_file
+        ])
         .setup(|app| {
-            app.manage(ExportFolder::default());
+            let initial_export_folder = load_export_folder_setting(app.handle());
+            app.manage(ExportFolder(Mutex::new(initial_export_folder)));
+            app.manage(ExportStreamState::default());
             // The window is declared in tauri.conf.json with `create: false`,
             // so we can attach the download handler before building it.
             let window_config = app

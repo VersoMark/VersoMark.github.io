@@ -459,7 +459,10 @@ const STORE_NAME = 'assets';
 const FONTS_STORE_NAME = 'fonts';
 const PHOTOS_STORE_NAME = 'photos';
 const PRESETS_STORE_NAME = 'presets';
-const DB_VERSION = 3;
+const VIDEO_BLOCKS_STORE_NAME = 'video-blocks';
+const EXPORT_DIRECTORY_STORE_NAME = 'export-directory';
+const EXPORT_DIRECTORY_KEY = 'current';
+const DB_VERSION = 5;
 const LOGO_KEY = 'user-logo';
 const LOGO_LS_KEY = 'luokuan.userLogo.v1';
 let dbPromise = null;
@@ -491,6 +494,12 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(PRESETS_STORE_NAME)) {
         db.createObjectStore(PRESETS_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(VIDEO_BLOCKS_STORE_NAME)) {
+        db.createObjectStore(VIDEO_BLOCKS_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(EXPORT_DIRECTORY_STORE_NAME)) {
+        db.createObjectStore(EXPORT_DIRECTORY_STORE_NAME);
       }
     };
     request.onsuccess = () => {
@@ -792,6 +801,115 @@ export async function deleteUserPhoto(id) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Temporary encoded-video blocks. Video export writes 1 MB blocks here */
+/* so it never has to keep the complete MP4 in JavaScript heap.        */
+/* ------------------------------------------------------------------ */
+
+function videoBlockKey(exportId, index) {
+  return `${exportId}:${String(index).padStart(8, '0')}`;
+}
+
+export async function putVideoBlock(exportId, index, blob) {
+  return idbRequest(VIDEO_BLOCKS_STORE_NAME, 'readwrite', (store) =>
+    store.put(blob, videoBlockKey(exportId, index)),
+  );
+}
+
+export async function getVideoBlock(exportId, index) {
+  return idbRequest(VIDEO_BLOCKS_STORE_NAME, 'readonly', (store) =>
+    store.get(videoBlockKey(exportId, index)),
+  );
+}
+
+export async function getVideoBlocks(exportId) {
+  const prefix = `${exportId}:`;
+  const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+  return openDB().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const blocks = [];
+        let tx;
+        try {
+          tx = db.transaction(VIDEO_BLOCKS_STORE_NAME, 'readonly');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        const request = tx.objectStore(VIDEO_BLOCKS_STORE_NAME).openCursor(range);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          const key = String(cursor.key || '');
+          const index = Number(key.slice(prefix.length));
+          blocks.push({ index, blob: cursor.value });
+          cursor.continue();
+        };
+        tx.oncomplete = () => {
+          blocks.sort((a, b) => a.index - b.index);
+          resolve(blocks);
+        };
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      }),
+  );
+}
+
+export async function clearVideoBlocks(exportId) {
+  const prefix = `${exportId}:`;
+  const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+  try {
+    await idbRequest(VIDEO_BLOCKS_STORE_NAME, 'readwrite', (store) => store.delete(range));
+  } catch {
+    /* A failed cleanup must not hide the export result. */
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Default browser export directory. Chromium allows a directory handle */
+/* to be structured-cloned into IndexedDB, so the next export can reuse  */
+/* the same folder without opening the picker again.                    */
+/* ------------------------------------------------------------------ */
+
+export async function loadExportDirectoryHandle() {
+  try {
+    const handle = await withTimeout(
+      idbRequest(EXPORT_DIRECTORY_STORE_NAME, 'readonly', (store) =>
+        store.get(EXPORT_DIRECTORY_KEY),
+      ),
+      3500,
+    );
+    return handle && typeof handle.getFileHandle === 'function' ? handle : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveExportDirectoryHandle(handle) {
+  if (!handle || typeof handle.getFileHandle !== 'function') return false;
+  try {
+    await withTimeout(
+      idbRequest(EXPORT_DIRECTORY_STORE_NAME, 'readwrite', (store) =>
+        store.put(handle, EXPORT_DIRECTORY_KEY),
+      ),
+      3500,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearExportDirectoryHandle() {
+  try {
+    await idbRequest(EXPORT_DIRECTORY_STORE_NAME, 'readwrite', (store) =>
+      store.delete(EXPORT_DIRECTORY_KEY),
+    );
+  } catch {
+    /* ignore */
   }
 }
 

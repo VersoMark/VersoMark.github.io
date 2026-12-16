@@ -38,6 +38,7 @@
               <span data-icon="upload" data-icon-size="15"></span>
               <span>选择图片</span>
             </button>
+            <button type="button" class="export-folder-reset workspace-only" id="exportFolderReset" hidden title="重新选择默认导出目录">重新选择目录</button>
             <button class="btn btn-accent workspace-only" id="exportAllBtn" type="button">
               <span data-icon="archive" data-icon-size="16"></span>
               <span id="exportAllLabel">导出照片</span>
@@ -319,14 +320,14 @@
     <input
       id="fileInput"
       type="file"
-      accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.avif,.heic,.heif"
+      accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,video/mp4,video/quicktime,video/x-m4v,.jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.mp4,.m4v,.mov"
       multiple
       hidden
     />
     <input
       id="folderInput"
       type="file"
-      accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.avif,.heic,.heif"
+      accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,video/mp4,video/quicktime,video/x-m4v,.jpg,.jpeg,.png,.webp,.avif,.heic,.heif,.mp4,.m4v,.mov"
       multiple
       webkitdirectory
       directory

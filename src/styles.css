@@ -286,6 +286,45 @@ a.brand:focus:not(:focus-visible),
   gap: 14px;
 }
 
+.export-folder-reset {
+  appearance: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.export-folder-reset.workspace-only {
+  height: auto;
+  padding: 0;
+  font-size: 10px;
+}
+
+.export-folder-reset:hover:not(:disabled) {
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.export-folder-reset:focus-visible {
+  outline: 2px solid rgba(178, 73, 47, 0.32);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.export-folder-reset:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
 .privacy-badge {
   display: inline-flex;
   align-items: center;
@@ -3407,6 +3446,10 @@ a.brand:focus:not(:focus-visible),
 
   .header-actions {
     gap: 8px;
+  }
+
+  .export-folder-reset.workspace-only {
+    font-size: 9.5px;
   }
 
   .privacy-badge > span:last-child {
@@ -7080,4 +7123,18 @@ html.desktop-app #landing .landing-footer {
 html.desktop-app #headerSample,
 html.desktop-app #heroSample {
   display: none !important;
+}
+
+@media (max-width: 340px) {
+  .brand {
+    gap: 8px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .brand-name {
+    white-space: nowrap;
+  }
 }

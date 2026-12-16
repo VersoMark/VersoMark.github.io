@@ -1294,8 +1294,22 @@ function getProbeContext(width, height) {
 }
 
 function imageSizeOf(image) {
-  const width = Number(image?.naturalWidth || image?.videoWidth || image?.width) || 0;
-  const height = Number(image?.naturalHeight || image?.videoHeight || image?.height) || 0;
+  const width =
+    Number(
+      image?.naturalWidth ||
+        image?.videoWidth ||
+        image?.displayWidth ||
+        image?.codedWidth ||
+        image?.width,
+    ) || 0;
+  const height =
+    Number(
+      image?.naturalHeight ||
+        image?.videoHeight ||
+        image?.displayHeight ||
+        image?.codedHeight ||
+        image?.height,
+    ) || 0;
   return { width, height };
 }
 
