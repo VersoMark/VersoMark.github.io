@@ -169,6 +169,13 @@ a.brand[href] {
   cursor: pointer;
 }
 
+/* Navigation elements should only use the app's own hover/focus treatment,
+   not the platform's transient blue tap highlight. */
+a.brand,
+.source-repo-link {
+  -webkit-tap-highlight-color: transparent;
+}
+
 a.brand[href]:hover .brand-name,
 a.brand[href]:focus-visible .brand-name {
   color: var(--accent);
@@ -178,6 +185,11 @@ a.brand[href]:focus-visible {
   outline: 2px solid rgba(178, 73, 47, 0.45);
   outline-offset: 5px;
   border-radius: 4px;
+}
+
+a.brand:focus:not(:focus-visible),
+.source-repo-link:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .brand-seal {
