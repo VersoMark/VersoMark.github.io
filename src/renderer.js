@@ -302,83 +302,126 @@ export function getComposition(meta, config) {
       '16:9': [16, 9],
       '9:16': [9, 16],
     };
-    let canvasW = W;
-    let canvasH = H;
+    let baseCanvasW = W;
+    let baseCanvasH = H;
     if (ratio !== 'original') {
       const [ratioW, ratioH] = ratios[ratio];
       const longEdge = Math.max(W, H);
       if (ratioW >= ratioH) {
-        canvasW = longEdge;
-        canvasH = Math.max(1, Math.round((longEdge * ratioH) / ratioW));
+        baseCanvasW = longEdge;
+        baseCanvasH = Math.max(1, Math.round((longEdge * ratioH) / ratioW));
       } else {
-        canvasH = longEdge;
-        canvasW = Math.max(1, Math.round((longEdge * ratioW) / ratioH));
+        baseCanvasH = longEdge;
+        baseCanvasW = Math.max(1, Math.round((longEdge * ratioW) / ratioH));
       }
     }
-    const shortSide = Math.min(canvasW, canvasH);
-    const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
-    const minPadding = Math.round(shortSide * 0.02);
-    const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
-    const heightMode = board.heightMode === 'equal' ? 'equal' : 'info';
-    const zone = board.zone === 'top' ? 'top' : 'bottom';
-    const sourceRatio = W / Math.max(1, H);
-    // The equal-height mode is calibrated against the info-side height of the
-    // weighted layout at minimum padding. This keeps the top and bottom strips
-    // equal while matching what users already see in "信息侧加高" mode.
-    const infoAreaAtMinPadding =
-      zone === 'top'
-        ? {
-            w: Math.max(1, canvasW - minPadding * 2),
-            h: Math.max(1, canvasH - bandHeight - minPadding),
-          }
-        : {
-            w: Math.max(1, canvasW - minPadding * 2),
-            h: Math.max(1, canvasH - bandHeight - minPadding),
-          };
-    const infoAreaMinRatio = infoAreaAtMinPadding.w / Math.max(1, infoAreaAtMinPadding.h);
-    const infoPhotoHeightAtMin =
-      sourceRatio > infoAreaMinRatio
-        ? infoAreaAtMinPadding.w / sourceRatio
-        : infoAreaAtMinPadding.h;
-    const infoSideHeightAtMin =
-      bandHeight + (infoAreaAtMinPadding.h - infoPhotoHeightAtMin) / 2;
-    const equalBandTarget = Math.min(
-      (canvasH - 1) / 2,
-      infoSideHeightAtMin + Math.max(0, padding - minPadding),
-    );
-    // "equal" reserves the same information strip above and below the photo;
-    // "info" keeps the current weighted layout where the chosen side is taller
-    // and the photo/content shift toward the opposite edge.
-    const area =
-      heightMode === 'equal'
-        ? {
-            x: padding,
-            y: equalBandTarget,
-            w: Math.max(1, canvasW - padding * 2),
-            h: Math.max(1, canvasH - equalBandTarget * 2),
-          }
-        : zone === 'top'
+
+    const metricsFor = (canvasW, canvasH) => {
+      const shortSide = Math.min(canvasW, canvasH);
+      const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
+      const minPadding = Math.round(shortSide * 0.02);
+      const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
+      const heightMode = board.heightMode === 'equal' ? 'equal' : 'info';
+      const zone = board.zone === 'top' ? 'top' : 'bottom';
+      const sourceRatio = W / Math.max(1, H);
+      // The equal-height mode is calibrated against the info-side height of the
+      // weighted layout at minimum padding. This keeps the top and bottom strips
+      // equal while matching what users already see in "信息侧加高" mode.
+      const infoAreaAtMinPadding =
+        zone === 'top'
           ? {
-              x: padding,
-              y: bandHeight,
-              w: Math.max(1, canvasW - padding * 2),
-              h: Math.max(1, canvasH - bandHeight - padding),
+              w: Math.max(1, canvasW - minPadding * 2),
+              h: Math.max(1, canvasH - bandHeight - minPadding),
             }
           : {
-              x: padding,
-              y: padding,
-              w: Math.max(1, canvasW - padding * 2),
-              h: Math.max(1, canvasH - bandHeight - padding),
+              w: Math.max(1, canvasW - minPadding * 2),
+              h: Math.max(1, canvasH - bandHeight - minPadding),
             };
-    const areaRatio = area.w / Math.max(1, area.h);
+      const infoAreaMinRatio = infoAreaAtMinPadding.w / Math.max(1, infoAreaAtMinPadding.h);
+      const infoPhotoHeightAtMin =
+        sourceRatio > infoAreaMinRatio
+          ? infoAreaAtMinPadding.w / sourceRatio
+          : infoAreaAtMinPadding.h;
+      const infoSideHeightAtMin =
+        bandHeight + (infoAreaAtMinPadding.h - infoPhotoHeightAtMin) / 2;
+      const equalBandTarget = Math.min(
+        (canvasH - 1) / 2,
+        infoSideHeightAtMin + Math.max(0, padding - minPadding),
+      );
+      // "equal" reserves the same information strip above and below the photo;
+      // "info" keeps the current weighted layout where the chosen side is taller
+      // and the photo/content shift toward the opposite edge.
+      const area =
+        heightMode === 'equal'
+          ? {
+              x: padding,
+              y: equalBandTarget,
+              w: Math.max(1, canvasW - padding * 2),
+              h: Math.max(1, canvasH - equalBandTarget * 2),
+            }
+          : zone === 'top'
+            ? {
+                x: padding,
+                y: bandHeight,
+                w: Math.max(1, canvasW - padding * 2),
+                h: Math.max(1, canvasH - bandHeight - padding),
+              }
+            : {
+                x: padding,
+                y: padding,
+                w: Math.max(1, canvasW - padding * 2),
+                h: Math.max(1, canvasH - bandHeight - padding),
+              };
+      return {
+        canvasW,
+        canvasH,
+        shortSide,
+        padding,
+        minPadding,
+        bandHeight,
+        heightMode,
+        zone,
+        sourceRatio,
+        area,
+      };
+    };
+
+    const keepOriginalSize = board.keepOriginalSize === true;
+    let scale = 1;
+    let metrics = metricsFor(baseCanvasW, baseCanvasH);
+    if (keepOriginalSize) {
+      // Keep the source pixels untouched. If the selected ratio or padding
+      // would otherwise require shrinking, grow the board proportionally until
+      // the original-size photo fits inside the content area.
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        if (metrics.area.w >= W && metrics.area.h >= H) break;
+        const factor = Math.max(
+          W / Math.max(1, metrics.area.w),
+          H / Math.max(1, metrics.area.h),
+        );
+        scale *= Math.max(1.01, factor + 0.001);
+        metrics = metricsFor(
+          Math.max(1, Math.round(baseCanvasW * scale)),
+          Math.max(1, Math.round(baseCanvasH * scale)),
+        );
+      }
+    }
+    const { canvasW, canvasH, shortSide, heightMode, zone, sourceRatio, area } = metrics;
+
     let photoW;
     let photoH;
-    if (sourceRatio > areaRatio) {
-      photoW = area.w;
-      photoH = Math.max(1, Math.round(area.w / sourceRatio));
+    if (keepOriginalSize) {
+      photoW = W;
+      photoH = H;
     } else {
-      photoH = area.h;
-      photoW = Math.max(1, Math.round(area.h * sourceRatio));
+      const areaRatio = area.w / Math.max(1, area.h);
+      if (sourceRatio > areaRatio) {
+        photoW = area.w;
+        photoH = Math.max(1, Math.round(area.w / sourceRatio));
+      } else {
+        photoH = area.h;
+        photoW = Math.max(1, Math.round(area.h * sourceRatio));
+      }
     }
     const photo = {
       x: Math.round(area.x + (area.w - photoW) / 2),
@@ -387,8 +430,8 @@ export function getComposition(meta, config) {
       h: photoH,
     };
     // Fixed ratios often leave more background than the minimum strip. All of
-    // that space between the photo and the selected top/bottom edge belongs
-    // to the watermark positioning area, not just a fixed-height strip.
+    // that space between the photo and the selected top/bottom edge belongs to
+    // the watermark positioning area, not just a fixed-height strip.
     const topBand = {
       band: { x: 0, y: 0, w: canvasW, h: Math.max(1, photo.y) },
       localW: canvasW,
@@ -1282,8 +1325,15 @@ function applyBandTransform(ctx, comp) {
 let paperProbe = null;
 
 function getProbeContext(width, height) {
-  if (typeof document === 'undefined') return null;
-  if (!paperProbe) paperProbe = document.createElement('canvas');
+  if (!paperProbe) {
+    if (typeof document !== 'undefined') {
+      paperProbe = document.createElement('canvas');
+    } else if (typeof OffscreenCanvas !== 'undefined') {
+      paperProbe = new OffscreenCanvas(1, 1);
+    } else {
+      return null;
+    }
+  }
   paperProbe.width = Math.max(1, width);
   paperProbe.height = Math.max(1, height);
   const context = paperProbe.getContext('2d', { willReadFrequently: true });

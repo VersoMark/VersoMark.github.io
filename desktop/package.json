@@ -2,7 +2,7 @@
   "name": "luokuan-desktop",
   "private": true,
   "version": "1.1.0",
-  "description": "落•款 桌面版",
+  "description": "落•款桌面版 — 本地照片与视频水印工坊",
   "scripts": {
     "tauri": "tauri",
     "icons": "tauri icon src-tauri/icon-source.png --output src-tauri/icons",

@@ -7,6 +7,7 @@ import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
 import {
   ACCENT_FALLBACK_COLORS,
   BUILTIN_FONTS,
+  getComposition,
   PALETTES,
   TEXT_LOGO_FONTS,
   isLightColor,
@@ -150,6 +151,7 @@ function layoutSection(config) {
       ? config.board.ratio
       : 'original';
     const heightMode = config.board.heightMode === 'equal' ? 'equal' : 'info';
+    const keepOriginalSize = config.board.keepOriginalSize === true;
     const ratioSelect = ratioOptions
       .map(
         ([value, label]) =>
@@ -170,6 +172,19 @@ function layoutSection(config) {
       <p class="help">圆角和阴影调到 0 即关闭。</p>`;
 
     return `
+      <div class="field-row">
+        <label for="boardKeepOriginalSwitch">保持主图原尺寸</label>
+        <button
+          id="boardKeepOriginalSwitch"
+          type="button"
+          class="setting-switch${keepOriginalSize ? ' is-on' : ''}"
+          data-action="board-keep-size"
+          role="switch"
+          aria-checked="${keepOriginalSize}"
+          aria-label="保持主图原尺寸"
+        ><span class="setting-switch-knob"></span></button>
+      </div>
+      <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或“上下等高”时，导出尺寸可能明显变大。视频导出超出设备 H.264 编码上限时，会自动降低输出分辨率并提示。</p>
       <div class="field-row">
         <label for="boardRatioInput">导出比例</label>
         <span class="value">${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
@@ -400,8 +415,8 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     const brand = meta?.brandId ? brandById(meta.brandId) : null;
     const vendor = meta?.brandName || meta?.vendorName || '';
     let kicker = 'AUTO · EXIF';
-    let name = '等待照片信息';
-    let note = '读取到 EXIF 后会自动匹配品牌标识。';
+    let name = '等待文件信息';
+    let note = '读取到照片 EXIF 后会自动匹配品牌标识。';
     let action = '';
     if (logoRef) {
       kicker = 'EXIF 自动识别';
@@ -416,11 +431,11 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     } else if (ready) {
       kicker = 'EXIF 自动识别';
       name = '未识别到相机品牌';
-      note = '这张照片没有可用的厂商信息，可手动选择标识。';
+      note = '这个文件没有可用的厂商信息，可手动选择标识。';
       action = logoLink('手动选择标识', 'logo-pick');
     } else if (item?.status === 'error') {
-      name = '照片读取失败';
-      note = '无法从这张照片读取厂商信息。';
+      name = '文件读取失败';
+      note = '无法从这个文件读取厂商信息。';
     }
     body = `
       <div class="logo-current">
@@ -739,7 +754,7 @@ function elementsSection(config, meta, ready, customPatternAssets) {
             <span class="field-check">${icon('check', 9)}</span>
             <span class="extra-info">
               <b>${esc(field.label || field.key)}</b>
-              <em>${value ? esc(value) : '当前照片无此字段 · 有则自动显示'}</em>
+              <em>${value ? esc(value) : '当前素材无此字段 · 有则自动显示'}</em>
             </span>
           </button>
           <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置「${esc(field.label || field.key)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体">Aa</button>
@@ -758,7 +773,7 @@ function elementsSection(config, meta, ready, customPatternAssets) {
     config.elements.date;
   const missingNote =
     ready && meta && !meta.hasExif && (wantsExif || extraFields.length)
-      ? `<div class="inline-note">这张照片没有可用的 EXIF，缺失字段会自动留空。</div>`
+      ? `<div class="inline-note">当前素材没有可用的 EXIF，缺失字段会自动留空。</div>`
       : '';
 
   return `
@@ -800,7 +815,7 @@ function elementsSection(config, meta, ready, customPatternAssets) {
       ${
         extraFields.length
           ? `<div class="extra-list">${extraList}</div>`
-          : '<p class="sub-empty">从这张照片的其他 EXIF 或厂商私有 MakerNote 字段中选择；某张照片没有该字段时会自动跳过。</p>'
+          : '<p class="sub-empty">从当前素材的其他 EXIF 或厂商私有 MakerNote 字段中选择；没有该字段时会自动跳过。</p>'
       }
 
       <p class="help">点击字段右侧的 <b class="inline-aa">Aa</b> 可单独调整样式。</p>
@@ -881,7 +896,7 @@ function groupTokenHtml(config, group, token, catalog) {
     const item = catalog.get(token.id);
     label = item?.label || token.id;
     off = !item || !item.enabled || !item.available;
-    detail = item?.text || (item && item.enabled && !item.available ? '当前照片无此信息' : '');
+    detail = item?.text || (item && item.enabled && !item.available ? '当前素材无此信息' : '');
   }
   const title = detail ? `${label} · ${detail}` : label;
   return `
@@ -1257,9 +1272,9 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
           : '';
       const title =
         palette.type === 'auto'
-          ? `${palette.name} · 从照片自动提取 5 个强调色`
+          ? `${palette.name} · 从画面自动提取 5 个强调色`
           : palette.type === 'blur'
-            ? `${palette.name} · 用虚化的照片色彩作为${isBoard ? '背景板' : '纸面'}`
+            ? `${palette.name} · 用虚化的画面色彩作为${isBoard ? '背景板' : '纸面'}`
             : `${palette.name} · ${palette.paper}`;
       return `
         <button type="button" class="palette-option${active ? ' is-active' : ''}" data-action="palette" data-value="${palette.id}" aria-pressed="${active}" title="${esc(title)}">
@@ -1288,7 +1303,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
                   )
                   .join('')}
               </div>
-              <p class="help">自动取色取自当前照片；批量导出时每张各自取色。</p>
+              <p class="help">自动取色取自当前画面；批量导出时分别取色。</p>
             </div>`
           : activePaper?.type === 'blur'
             ? `<div class="paper-blur-control">
@@ -1330,10 +1345,98 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
 /* 06 · Output                                                         */
 /* ------------------------------------------------------------------ */
 
-function outputSection(config, sourceFormat = '', ready = false) {
+function videoOutputResolution(meta, config) {
+  if (!meta || !Number(meta.width) || !Number(meta.height)) return null;
+  try {
+    const comp = getComposition(meta, config);
+    return {
+      width: comp.canvasW + (comp.canvasW % 2),
+      height: comp.canvasH + (comp.canvasH % 2),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function outputSection(
+  config,
+  sourceFormat = '',
+  ready = false,
+  { isVideo = false, meta = null, hevcAvailable = false, videoPlan = null } = {},
+) {
+  const quality = formatSettingValue('quality', config.output.quality);
+
+  if (isVideo) {
+    const videoCodec = config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
+    const codecLabel = videoCodec === 'hevc' ? 'H.265' : 'H.264';
+    const resolution = videoOutputResolution(meta, config);
+    const resolutionText = resolution
+      ? `${resolution.width} × ${resolution.height}`
+      : '读取中…';
+    const planApplies = Boolean(
+      resolution &&
+        videoPlan &&
+        videoPlan.targetWidth === resolution.width &&
+        videoPlan.targetHeight === resolution.height &&
+        videoPlan.requestedVideoCodec === videoCodec,
+    );
+    let actualResolutionText = '检测中…';
+    if (planApplies) {
+      if (videoPlan.status === 'ready' && videoPlan.supported) {
+        actualResolutionText = `${videoPlan.videoCodec === 'hevc' ? 'H.265' : 'H.264'} · ${videoPlan.width} × ${videoPlan.height}`;
+      } else if (videoPlan.status === 'error' || videoPlan.supported === false) {
+        actualResolutionText = '当前编码器不可用';
+      }
+    }
+    const codecButtons = [
+      segButton('H.264', 'video-codec', 'h264', videoCodec === 'h264'),
+      segButton('H.265', 'video-codec', 'hevc', videoCodec === 'hevc', hevcAvailable ? '' : 'disabled'),
+    ].join('');
+    const codecHelp =
+      hevcAvailable === null || hevcAvailable === undefined
+        ? '正在检测当前设备是否支持 H.265 / HEVC 编码…'
+        : hevcAvailable
+          ? 'H.265 / HEVC 压缩效率更高，但兼容性和编码速度取决于设备硬件。'
+          : videoCodec === 'hevc'
+            ? '当前设备未检测到 HEVC 编码器，导出时会自动改用 H.264。'
+            : '当前设备未检测到 HEVC 编码器，H.265 暂不可用。';
+
+    return `
+      <div class="panel-section" data-section="output">
+        <div class="section-head">
+          <span class="section-num">06</span>
+          <h3>导出设置</h3>
+          <span class="section-hint">${codecLabel} · ${quality}%</span>
+        </div>
+        <div class="field-row">
+          <label>编码器</label>
+          <span class="value">${codecLabel}</span>
+        </div>
+        ${seg('two', codecButtons)}
+        <p class="help">${codecHelp}</p>
+        <div class="field-row">
+          <label>目标分辨率</label>
+          <span class="value" data-video-resolution>${resolutionText}</span>
+        </div>
+        <div class="field-row">
+          <label>实际输出</label>
+          <span class="value" data-video-actual-resolution>${actualResolutionText}</span>
+        </div>
+        <p class="help">实际输出按所选编码器和设备能力计算；超出上限时会自动降低，H.265 不可用时会回退 H.264。</p>
+        <div class="field-row">
+          <label for="qualityRange">画质</label>
+          <span class="value" data-value-for="output.quality">${quality}</span>
+        </div>
+        ${rangeInput('output.quality', config.output.quality, 0.7, 1, 0.01, 'quality', '视频导出画质')}
+        <div class="privacy-note">
+          ${icon('shield', 15)}
+          <span>照片和视频只在本机处理。</span>
+        </div>
+      </div>`;
+  }
+
   const formatLabels = { jpeg: 'JPG', png: 'PNG', webp: 'WebP' };
   const format = config.output.format;
-  const quality = formatSettingValue('quality', config.output.quality);
   const formatButtons = [
     ['jpeg', 'JPG'],
     ['png', 'PNG'],
@@ -1385,7 +1488,7 @@ function outputSection(config, sourceFormat = '', ready = false) {
       ${metadataControls}
       <div class="privacy-note">
         ${icon('shield', 15)}
-        <span>照片只在本机处理。</span>
+        <span>照片和视频只在本机处理。</span>
       </div>
     </div>`;
 }
@@ -1410,6 +1513,8 @@ export function buildInspectorHtml({
   exporting,
   effectiveInk,
   accentColors,
+  hevcAvailable,
+  videoPlan,
 }) {
   const isOverlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
@@ -1428,7 +1533,7 @@ export function buildInspectorHtml({
     <div class="style-options">
       ${styleCard('frame', config.style === 'frame', frameDescription)}
       ${styleCard('overlay', isOverlay, overlayDescription)}
-      ${styleCard('board', isBoard, isBoard ? '图片居中 · 背景板' : '图片居中 · 圆角 / 阴影')}
+      ${styleCard('board', isBoard, isBoard ? '画面居中 · 背景板' : '画面居中 · 圆角 / 阴影')}
     </div>`;
 
   const styleHint = isOverlay
@@ -1511,12 +1616,17 @@ export function buildInspectorHtml({
       ${elementsSection(config, meta, ready, customPatternAssets)}
       ${positionSection(config, meta)}
       ${fontSection(config, userFonts, effectiveInk, accentColors)}
-      ${outputSection(config, sourceFormat, ready)}
+      ${outputSection(config, sourceFormat, ready, {
+        isVideo: item?.kind === 'video',
+        meta,
+        hevcAvailable,
+        videoPlan,
+      })}
     </div>
     <div class="inspector-foot">
       <button type="button" class="btn-export-current" data-action="export-current"${!ready || exporting ? ' disabled' : ''}>
         ${icon('download', 16)}
-        <span>${exporting ? '正在导出…' : '导出当前照片'}</span>
+        <span>${exporting ? '正在导出…' : '导出当前素材'}</span>
       </button>
     </div>`;
 }
@@ -1544,7 +1654,7 @@ export function buildAddFieldModalHtml({ candidates, addedIds }) {
         <span class="add-field-check">${isAdded ? icon('check', 11) : icon('plus', 13)}</span>
         <span class="add-field-text">
           <b>${esc(candidate.label)}</b>
-          <em>${candidate.available ? esc(candidate.value) : '当前照片没有 · 之后有则自动显示'}</em>
+          <em>${candidate.available ? esc(candidate.value) : '当前素材没有 · 之后有则自动显示'}</em>
         </span>
         <span class="add-field-source">${candidate.source === 'makerNotes' ? 'MakerNote' : candidate.source === 'system' ? '图片' : 'EXIF'}</span>
       </button>`;
@@ -1566,11 +1676,11 @@ export function buildAddFieldModalHtml({ candidates, addedIds }) {
   const body = `
     ${group(
       '预设字段',
-      '这些常用字段始终可选。当前照片缺少时也可以先加入模板，之后遇到包含它们的照片会自动显示。',
+      '这些常用字段始终可选。当前素材缺少时也可以先加入模板，之后遇到包含它们的文件会自动显示。',
       presets,
     )}
     ${group(
-      '这张照片读取到的全部 EXIF 字段',
+      '这个文件读取到的全部 EXIF 字段',
       '已与上方预设字段以及五个基础字段去重。标签名就是原始字段名本身，包含厂商私有 MakerNote 字段，方便继续添加更多信息。',
       imageFields,
     )}
@@ -1829,7 +1939,7 @@ export function buildPresetsModalHtml({ presets }) {
           <div>
             <div class="eyebrow">WATERMARK PRESETS</div>
             <h2 id="presetsModalTitle">水印预设</h2>
-            <p>保存当前设置，换一张照片时一键套用。</p>
+            <p>保存当前设置，换一个素材时一键套用。</p>
           </div>
           ${modalCloseButton()}
         </div>

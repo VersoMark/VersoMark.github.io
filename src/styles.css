@@ -196,6 +196,7 @@ textarea,
 
 .brand {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   color: inherit;
@@ -269,6 +270,7 @@ a.brand:focus:not(:focus-visible),
   font-size: 21px;
   font-weight: 700;
   letter-spacing: 0.08em;
+  white-space: nowrap;
 }
 
 .brand-sub {
@@ -278,15 +280,20 @@ a.brand:focus:not(:focus-visible),
   font-size: 8px;
   letter-spacing: 0.2em;
   line-height: 1;
+  white-space: nowrap;
 }
 
 .header-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 14px;
 }
 
 .export-folder-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   appearance: none;
   height: auto;
   padding: 0;
@@ -300,6 +307,10 @@ a.brand:focus:not(:focus-visible),
   white-space: nowrap;
   cursor: pointer;
   transition: color 0.16s ease;
+}
+
+.export-folder-reset .export-folder-reset-icon {
+  display: none;
 }
 
 .export-folder-reset.workspace-only {
@@ -325,19 +336,6 @@ a.brand:focus:not(:focus-visible),
   cursor: default;
 }
 
-.privacy-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-soft);
-  font-size: 11.5px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.privacy-badge .icon-slot {
-  color: var(--accent);
-}
 
 .header-download-app {
   display: inline-flex;
@@ -2195,6 +2193,54 @@ a.brand:focus:not(:focus-visible),
   line-height: 1.4;
 }
 
+.setting-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgba(33, 31, 27, 0.12);
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.setting-switch-knob {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--white);
+  box-shadow: 0 1px 3px rgba(33, 31, 27, 0.24);
+  transform: translateY(-50%);
+  transition:
+    left 0.18s ease,
+    background 0.18s ease;
+}
+
+.setting-switch:hover {
+  border-color: rgba(33, 31, 27, 0.34);
+}
+
+.setting-switch.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.setting-switch.is-on .setting-switch-knob {
+  left: calc(100% - 18px);
+  background: #fffaf1;
+}
+
+.setting-switch.is-on:hover {
+  border-color: var(--accent-deep);
+}
+
 /* Range inputs */
 .inspector input[type="range"] {
   width: 100%;
@@ -3450,10 +3496,6 @@ a.brand:focus:not(:focus-visible),
 
   .export-folder-reset.workspace-only {
     font-size: 9.5px;
-  }
-
-  .privacy-badge > span:last-child {
-    display: none;
   }
 
   .header-landing-only {
@@ -6778,7 +6820,6 @@ html.android-app #app[data-view="landing"] .site-header {
 }
 
 html.android-app .site-header .brand,
-html.android-app .site-header .privacy-badge,
 html.android-app .site-header .header-landing-only {
   display: none !important;
 }
@@ -7125,16 +7166,56 @@ html.desktop-app #heroSample {
   display: none !important;
 }
 
+/* The directory action switches to its icon only when the header actually
+   runs out of room. The script measures the full label and toggles this class,
+   so wider layouts (web desktop, Tauri, Android) always keep the text. */
+.site-header.is-folder-compact .export-folder-reset {
+  position: relative;
+}
+
+.site-header.is-folder-compact .export-folder-reset::after {
+  position: absolute;
+  inset: -7px;
+  content: "";
+}
+
+.site-header.is-folder-compact .export-folder-reset .export-folder-reset-icon {
+  display: inline-flex;
+}
+
+.site-header.is-folder-compact .export-folder-reset .export-folder-reset-label {
+  display: none;
+}
+
+@media (max-width: 460px) {
+  /* The busy label is wider than "导出视频". Let the button grow into the
+     right padding during export instead of pushing the title left. */
+  #exportAllBtn[aria-busy="true"] {
+    margin-right: -12px;
+  }
+}
+
+@media (max-width: 380px) {
+  .brand-sub {
+    display: none;
+  }
+
+  .site-header-inner {
+    gap: 16px;
+    padding: 0 12px;
+  }
+
+  #exportAllBtn[aria-busy="true"] {
+    margin-right: -10px;
+  }
+}
+
 @media (max-width: 340px) {
   .brand {
     gap: 8px;
   }
 
-  .brand-sub {
-    display: none;
-  }
-
-  .brand-name {
-    white-space: nowrap;
+  #app[data-view="workspace"] .header-download-app {
+    display: none !important;
   }
 }

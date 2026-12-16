@@ -405,6 +405,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (webView != null) {
+            webView.setKeepScreenOn(false);
             webView.removeJavascriptInterface("LuokuanAndroid");
             webView.destroy();
             webView = null;
@@ -577,6 +578,13 @@ public class MainActivity extends Activity {
     }
 
     private class AndroidBridge {
+        @JavascriptInterface
+        public void setExportActive(boolean active) {
+            runOnUiThread(() -> {
+                if (webView != null) webView.setKeepScreenOn(active);
+            });
+        }
+
         @JavascriptInterface
         public boolean beginStreamFile(String filename, String mimeType) {
             if (filename == null || filename.trim().isEmpty()) return false;

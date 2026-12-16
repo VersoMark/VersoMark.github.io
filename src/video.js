@@ -6,6 +6,7 @@ import {
   putVideoBlock,
 } from './storage.js';
 import { Muxer, ArrayBufferTarget, StreamTarget, FileSystemWritableFileStreamTarget } from 'mp4-muxer';
+import { cleanupVideoSpools, openVideoSpool, readVideoSpool } from './video-spool.js';
 
 const VIDEO_EXT = /\.(mp4|m4v|mov)$/i;
 const VIDEO_MIME = /^video\/(mp4|quicktime|x-m4v)$/i;
@@ -300,30 +301,373 @@ function waitForDecoderQueue(decoder, maxQueue) {
   });
 }
 
-async function chooseEncoderConfig(width, height, bitrate, frameRate) {
+function asVideoError(error, fallback) {
+  return error instanceof Error ? error : new Error(String(error || fallback));
+}
+
+function waitForEncoderQueue(encoder, maxQueue) {
+  if (!encoder || encoder.encodeQueueSize <= maxQueue) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        encoder.removeEventListener?.('dequeue', check);
+      } catch {
+        /* ignore */
+      }
+      resolve();
+    };
+    const check = () => {
+      if (encoder.encodeQueueSize <= maxQueue) finish();
+    };
+    try {
+      encoder.addEventListener?.('dequeue', check);
+    } catch {
+      /* The timed fallback below still prevents unbounded feeds. */
+    }
+    timer = setTimeout(finish, 50);
+  });
+}
+
+function chooseParallelLimit(width, height, frameCount) {
+  const cores =
+    (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+  let limit = Math.min(4, Math.max(1, cores));
+  const pixels = Math.max(1, width) * Math.max(1, height);
+  const memory =
+    typeof navigator !== 'undefined' ? Number(navigator.deviceMemory) || 0 : 0;
+  // Four 4K decode+encode sessions can exhaust codec memory on phones. Use
+  // fewer high-resolution/low-memory sessions while still overlapping work.
+  if (pixels > 3840 * 2160 * 0.85) limit = Math.min(limit, 2);
+  else if (pixels > 1920 * 1080 * 1.25) limit = Math.min(limit, 3);
+  if (memory > 0 && memory <= 4) limit = Math.min(limit, 2);
+  else if (memory > 0 && memory <= 6) limit = Math.min(limit, 3);
+  const byFrameBudget = Math.floor(Math.max(0, frameCount) / 12);
+  return Math.max(1, Math.min(limit, byFrameBudget || 1));
+}
+
+/**
+ * An independent H.264 segment can only start at a source key frame. Split
+ * near evenly spaced target points while keeping every cut on a real sync
+ * sample, so each segment can be decoded without its predecessor.
+ */
+function buildParallelSegments(samples, maxSegments) {
+  const total = Array.isArray(samples) ? samples.length : 0;
+  if (total < 2 || maxSegments < 2) return null;
+  const syncIndices = [];
+  for (let index = 1; index < total; index += 1) {
+    if (samples[index]?.is_sync) syncIndices.push(index);
+  }
+  if (!syncIndices.length) return null;
+  const segmentCount = Math.min(maxSegments, syncIndices.length + 1);
+  const cuts = [0];
+  for (let part = 1; part < segmentCount; part += 1) {
+    const target = Math.round((total * part) / segmentCount);
+    let best = -1;
+    let bestDistance = Infinity;
+    const previous = cuts[cuts.length - 1];
+    for (const index of syncIndices) {
+      if (index <= previous) continue;
+      // Leave at least a couple of frames for every remaining segment.
+      if (total - index < Math.max(2, segmentCount - part)) continue;
+      const distance = Math.abs(index - target);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = index;
+      }
+    }
+    if (best < 0) break;
+    cuts.push(best);
+  }
+  if (cuts.length < 2) return null;
+  cuts.push(total);
+  const segments = [];
+  for (let index = 0; index < cuts.length - 1; index += 1) {
+    const start = cuts[index];
+    const end = cuts[index + 1];
+    if (end - start < 2 || !samples[start]?.is_sync) return null;
+    segments.push({ start, end });
+  }
+  return segments.length >= 2 ? segments : null;
+}
+
+function descriptionBytes(value) {
+  if (!value) return null;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return null;
+}
+
+/**
+ * Independently configured encoders must produce the same avcC/SPS/PPS for a
+ * single final MP4 track. If they differ, fall back to the sequential encoder
+ * instead of producing a corrupt file.
+ */
+function decoderConfigsMatch(reference, candidate) {
+  if (!reference || !candidate) return false;
+  if (String(reference.codec || '') !== String(candidate.codec || '')) return false;
+  const left = descriptionBytes(reference.description);
+  const right = descriptionBytes(candidate.description);
+  if (!left || !right || left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+async function addAudioToMuxer({
+  muxer,
+  audioTrack,
+  audioTrak,
+  audioCount,
+  readSampleData,
+}) {
+  const audioTimescale = Number(audioTrack.timescale) || 1;
+  for (let index = 0; index < audioCount; index += 1) {
+    const sample = audioTrak.samples[index];
+    const data = await readSampleData(sample);
+    if (!data) throw new Error('读取音频帧失败');
+    const timestamp = Math.round(
+      (Number(sample.cts ?? sample.dts) || 0) / audioTimescale * 1_000_000,
+    );
+    const duration = Math.round((Number(sample.duration) || 1) / audioTimescale * 1_000_000);
+    muxer.addAudioChunkRaw(data, 'key', timestamp, duration);
+  }
+}
+
+const HEVC_LEVELS = [
+  { level: 'L93', maxSamples: 983_040, maxRate: 33_177_600 },
+  { level: 'L120', maxSamples: 2_228_224, maxRate: 66_846_720 },
+  { level: 'L123', maxSamples: 2_228_224, maxRate: 133_693_440 },
+  { level: 'L150', maxSamples: 9_437_184, maxRate: 150_994_944 },
+  { level: 'L153', maxSamples: 9_437_184, maxRate: 251_658_240 },
+  { level: 'L156', maxSamples: 9_437_184, maxRate: 502_116_480 },
+  { level: 'L180', maxSamples: 35_651_584, maxRate: 1_001_736_960 },
+  { level: 'L183', maxSamples: 35_651_584, maxRate: 2_003_473_920 },
+  { level: 'L186', maxSamples: 35_651_584, maxRate: 4_006_947_840 },
+];
+
+function encoderCodecCandidates(width, height, videoCodec = 'h264', frameRate = 30) {
+  if (videoCodec === 'hevc') {
+    const samples = width * height;
+    const rate = samples * Math.max(1, frameRate);
+    let start = HEVC_LEVELS.findIndex(
+      (entry) => samples <= entry.maxSamples && rate <= entry.maxRate,
+    );
+    if (start < 0) start = HEVC_LEVELS.length - 1;
+    return HEVC_LEVELS.slice(start).map((entry) => `hvc1.1.6.${entry.level}.B0`);
+  }
+  const maxDim = Math.max(width, height);
+  const large = maxDim > 1920 || width * height > 1920 * 1080;
+  return large
+    ? [
+        'avc1.640033',
+        'avc1.640034',
+        'avc1.64003c',
+        'avc1.64003e',
+        'avc1.640028',
+        'avc1.4d0028',
+        'avc1.42001f',
+      ]
+    : ['avc1.640028', 'avc1.4d0028', 'avc1.42001f'];
+}
+
+function evenDimension(value) {
+  return Math.max(2, Math.floor(Number(value) / 2) * 2);
+}
+
+function videoCodecLabel(videoCodec) {
+  return videoCodec === 'hevc' ? 'H.265 / HEVC' : 'H.264';
+}
+
+let hevcSupportPromise = null;
+
+/**
+ * HEVC encoding is exposed only on platforms whose browser supports a
+ * hardware (or platform-provided) encoder. Probe common resolutions once so
+ * the UI can disable the option instead of failing during export.
+ */
+export function detectHevcEncoderSupport() {
+  if (typeof VideoEncoder === 'undefined') return Promise.resolve(false);
+  if (hevcSupportPromise) return hevcSupportPromise;
+  hevcSupportPromise = (async () => {
+    for (const [width, height] of [
+      [1920, 1080],
+      [1280, 720],
+    ]) {
+      for (const codec of encoderCodecCandidates(width, height, 'hevc', 30)) {
+        try {
+          const support = await VideoEncoder.isConfigSupported({
+            codec,
+            width,
+            height,
+            bitrate: 4_000_000,
+            framerate: 30,
+            hevc: { format: 'hevc' },
+          });
+          if (support.supported) return true;
+        } catch {
+          /* Try the next profile/level. */
+        }
+      }
+    }
+    return false;
+  })();
+  return hevcSupportPromise;
+}
+
+async function chooseEncoderConfig(width, height, qualityValue, frameRate, videoCodec = 'h264') {
   if (typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频编码，请使用新版 Chrome 或 Edge');
   }
-  const maxDim = Math.max(width, height);
-  const candidates = maxDim > 1920 || width * height > 1920 * 1080
-    ? ['avc1.640033', 'avc1.640028', 'avc1.4d0028', 'avc1.42001f']
-    : ['avc1.640028', 'avc1.4d0028', 'avc1.42001f'];
-  for (const codec of candidates) {
-    const config = {
-      codec,
+  const targetCodec = videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const attempt = async (targetWidth, targetHeight) => {
+    const bitrate = Math.min(
+      30_000_000,
+      Math.max(
+        1_500_000,
+        Math.round(
+          targetWidth * targetHeight * frameRate * 0.12 * (0.6 + qualityValue * 0.8),
+        ),
+      ),
+    );
+    for (const codec of encoderCodecCandidates(
+      targetWidth,
+      targetHeight,
+      targetCodec,
+      frameRate,
+    )) {
+      const config = {
+        codec,
+        width: targetWidth,
+        height: targetHeight,
+        bitrate,
+        framerate: Math.max(1, Math.round(frameRate)),
+        ...(targetCodec === 'hevc' ? { hevc: { format: 'hevc' } } : {}),
+      };
+      try {
+        const support = await VideoEncoder.isConfigSupported(config);
+        if (support.supported) {
+          return { config, width: targetWidth, height: targetHeight, videoCodec: targetCodec };
+        }
+      } catch {
+        /* Try the next level/profile. */
+      }
+    }
+    return null;
+  };
+
+  const exact = await attempt(width, height);
+  if (exact) return exact;
+
+  // Hardware encoders commonly stop at a maximum long edge. If the expanded
+  // board canvas is too large, keep the composition but retry at common
+  // encoder-friendly resolutions instead of failing outright.
+  const aspect = width / Math.max(1, height);
+  const tried = new Set([`${width}x${height}`]);
+  for (const edge of [7680, 5120, 4096, 3840, 2560, 1920, 1280, 854]) {
+    if (edge >= Math.max(width, height)) continue;
+    const fallbackWidth = width >= height ? edge : Math.round(edge * aspect);
+    const fallbackHeight = width >= height ? Math.round(edge / aspect) : edge;
+    const nextWidth = evenDimension(fallbackWidth);
+    const nextHeight = evenDimension(fallbackHeight);
+    const key = `${nextWidth}x${nextHeight}`;
+    if (tried.has(key)) continue;
+    tried.add(key);
+    const fallback = await attempt(nextWidth, nextHeight);
+    if (fallback) return fallback;
+  }
+  throw new Error(
+    `当前环境不支持 ${videoCodecLabel(targetCodec)} 视频编码（${width}×${height} 超出设备编码上限），无法导出视频`,
+  );
+}
+
+function muxerVideoCodec(encoderConfig) {
+  const codec = String(encoderConfig?.codec || '');
+  return codec.startsWith('hvc1') || codec.startsWith('hev1') ? 'hevc' : 'avc';
+}
+
+async function resolveEncoderTarget(width, height, qualityValue, frameRate, videoCodec = 'h264') {
+  const requestedVideoCodec = videoCodec === 'hevc' ? 'hevc' : 'h264';
+  try {
+    const target = await chooseEncoderConfig(
       width,
       height,
-      bitrate,
-      framerate: Math.max(1, Math.round(frameRate)),
-    };
-    try {
-      const support = await VideoEncoder.isConfigSupported(config);
-      if (support.supported) return config;
-    } catch {
-      /* Try the next level/profile. */
-    }
+      qualityValue,
+      frameRate,
+      requestedVideoCodec,
+    );
+    return { ...target, requestedVideoCodec, codecFallback: false };
+  } catch (error) {
+    if (requestedVideoCodec !== 'hevc') throw error;
+    // A saved H.265 preference must still export on devices that only expose
+    // an H.264 encoder; make that switch visible in the result warning.
+    const target = await chooseEncoderConfig(width, height, qualityValue, frameRate, 'h264');
+    return { ...target, requestedVideoCodec, codecFallback: true };
   }
-  throw new Error('当前环境不支持 H.264 视频编码，无法导出视频');
+}
+
+/**
+ * Resolve the exact encoder geometry for the UI. Uses the same codec and
+ * fallback decision as the actual export (including H.265 -> H.264 fallback).
+ */
+export async function inspectVideoOutputPlan({
+  width,
+  height,
+  quality = 0.9,
+  frameRate = 30,
+  videoCodec = 'h264',
+}) {
+  if (typeof VideoEncoder === 'undefined') {
+    return {
+      supported: false,
+      requestedVideoCodec: videoCodec === 'hevc' ? 'hevc' : 'h264',
+      error: '当前环境不支持视频编码',
+    };
+  }
+  const qualityValue = Math.min(1, Math.max(0.6, Number(quality) || 0.9));
+  try {
+    const target = await resolveEncoderTarget(
+      width,
+      height,
+      qualityValue,
+      Math.max(1, Number(frameRate) || 30),
+      videoCodec,
+    );
+    return {
+      supported: true,
+      width: target.width,
+      height: target.height,
+      requestedVideoCodec: target.requestedVideoCodec,
+      videoCodec: target.videoCodec,
+      codecFallback: target.codecFallback,
+    };
+  } catch (error) {
+    return {
+      supported: false,
+      requestedVideoCodec: videoCodec === 'hevc' ? 'hevc' : 'h264',
+      error: error instanceof Error ? error.message : String(error || '无法编码这个视频'),
+    };
+  }
+}
+
+export async function readVideoFrameRate(file) {
+  try {
+    const metadata = await parseMp4Metadata(file);
+    if (!metadata) return null;
+    const track =
+      metadata.info?.videoTracks?.[0] ||
+      (metadata.info?.tracks || []).find((entry) => entry.type === 'video');
+    return track ? sourceFrameRate(track) : null;
+  } catch {
+    return null;
+  }
 }
 
 const VIDEO_BLOCK_SIZE = 1024 * 1024;
@@ -449,8 +793,591 @@ async function createVideoOutputSink(exportId) {
 }
 
 /**
+ * Key-frame-aligned parallel export. Each segment owns a decoder, an encoder
+ * and a temporary encoded-chunk file. The browser runs the independent codec
+ * pipelines concurrently; this function waits for all of them, validates that
+ * they produced the same H.264 parameter sets, then writes the chunks to the
+ * final MP4 strictly in source/sample order. Audio is appended once.
+ */
+async function exportVideoWatermarkParallel({
+  width,
+  height,
+  renderFrame,
+  onProgress,
+  videoTrack,
+  videoTrak,
+  videoCount,
+  rotation,
+  frameRate,
+  keyInterval,
+  encoderConfig,
+  decoderConfig,
+  includeAudio,
+  audioTrack,
+  audioTrak,
+  audioCount,
+  audioConfig,
+  exportId,
+  readSampleData,
+  maxParallelSegments = 0,
+}) {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== 'function' ||
+    typeof document === 'undefined'
+  ) {
+    return null;
+  }
+  const sourceSamples = videoTrak?.samples;
+  if (!Array.isArray(sourceSamples) || sourceSamples.length < 2) return null;
+  const automaticLimit = chooseParallelLimit(
+    width,
+    height,
+    Math.min(videoCount, sourceSamples.length),
+  );
+  const requested = Number.isFinite(Number(maxParallelSegments)) && Number(maxParallelSegments) >= 2
+    ? Math.min(8, Math.floor(Number(maxParallelSegments)))
+    : automaticLimit;
+  if (requested < 2) return null;
+  const segments = buildParallelSegments(sourceSamples, requested);
+  if (!segments) return null;
+  const segmentCount = segments.length;
+  const timescale = Number(videoTrack.timescale) || 1;
+  const progress = new Array(segmentCount).fill(0);
+  const shared = { error: null };
+  const canvas = document.createElement('canvas');
+  const rotatedCanvas = document.createElement('canvas');
+  const noteError = (error, fallback) => {
+    const next = asVideoError(error, fallback);
+    if (!shared.error) shared.error = next;
+    return next;
+  };
+  const reportProgress = () => {
+    let done = 0;
+    for (const value of progress) done += value;
+    onProgress?.(Math.min(done, videoCount), videoCount);
+  };
+
+  const runSegment = (segment, segmentIndex) => {
+    let spool = null;
+    let decoder = null;
+    let encoder = null;
+    let chunkMetadata = null;
+    let framesEncoded = 0;
+    return (async () => {
+      try {
+        if (shared.error) throw shared.error;
+        spool = await openVideoSpool(exportId, segmentIndex);
+        encoder = new VideoEncoder({
+          output: (chunk, metadata) => {
+            if (shared.error) return;
+            try {
+              if (!chunkMetadata && metadata?.decoderConfig) chunkMetadata = metadata;
+              spool.enqueue(chunk);
+            } catch (error) {
+              noteError(error, 'video-encode-spool-error');
+            }
+          },
+          error: (error) => noteError(error, 'video-encode-error'),
+        });
+        encoder.configure(encoderConfig);
+        decoder = new VideoDecoder({
+          output: (frame) => {
+            if (shared.error) {
+              frame.close();
+              return;
+            }
+            try {
+              const timestamp = Number(frame.timestamp) || 0;
+              const duration =
+                Number(frame.duration) ||
+                Math.round(1_000_000 / Math.max(1, frameRate));
+              const source = rotatedFrameSource(frame, rotatedCanvas, rotation);
+              renderFrame(canvas, source, width, height);
+              const outFrame = new VideoFrame(canvas, { timestamp, duration });
+              encoder.encode(outFrame, {
+                keyFrame: framesEncoded % keyInterval === 0,
+              });
+              outFrame.close();
+              framesEncoded += 1;
+              progress[segmentIndex] = framesEncoded;
+              reportProgress();
+            } catch (error) {
+              noteError(error, 'video-render-error');
+            } finally {
+              frame.close();
+            }
+          },
+          error: (error) => noteError(error, 'video-decode-error'),
+        });
+        decoder.configure(decoderConfig);
+
+        for (let index = segment.start; index < segment.end; index += 1) {
+          if (shared.error) throw shared.error;
+          const sample = sourceSamples[index];
+          if (!sample) throw new Error('读取视频帧失败');
+          const data = await readSampleData(sample);
+          if (!data) throw new Error('读取视频帧失败');
+          const timestamp = Math.round(
+            (Number(sample.cts ?? sample.dts) || 0) / timescale * 1_000_000,
+          );
+          const duration = Math.round((Number(sample.duration) || 1) / timescale * 1_000_000);
+          decoder.decode(
+            new EncodedVideoChunk({
+              type: sample.is_sync ? 'key' : 'delta',
+              timestamp,
+              duration,
+              data,
+            }),
+          );
+          // Keep per-segment queues bounded even when one decoder runs far
+          // ahead of another. PostMessage and OPFS writes never accumulate an
+          // unbounded frame/encoded-chunk backlog.
+          if (decoder.decodeQueueSize > 6) await waitForDecoderQueue(decoder, 6);
+          if (encoder.encodeQueueSize > 6) await waitForEncoderQueue(encoder, 6);
+          if (spool.pending > 20) await spool.waitForBacklog(20);
+          if (shared.error) throw shared.error;
+        }
+        await decoder.flush();
+        if (shared.error) throw shared.error;
+        await encoder.flush();
+        if (shared.error) throw shared.error;
+        if (!framesEncoded) throw new Error('分段没有生成视频帧');
+        if (!chunkMetadata) throw new Error('分段编码器没有返回参数集');
+        const file = await spool.finish();
+        progress[segmentIndex] = framesEncoded;
+        reportProgress();
+        return { ok: true, index: segmentIndex, framesEncoded, metadata: chunkMetadata, spool, file };
+      } catch (error) {
+        const failure = asVideoError(error, 'video-segment-error');
+        if (!shared.error) shared.error = failure;
+        try {
+          await spool?.abort();
+        } catch {
+          /* ignore */
+        }
+        progress[segmentIndex] = framesEncoded;
+        reportProgress();
+        return { ok: false, index: segmentIndex, failure, spool: null, file: null };
+      } finally {
+        try {
+          decoder?.close();
+        } catch {
+          /* ignore */
+        }
+        try {
+          encoder?.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    })();
+  };
+
+  let results = [];
+  let sink = null;
+  let keepOutput = false;
+  try {
+    results = await Promise.all(segments.map((segment, index) => runSegment(segment, index)));
+    const failed = results.find((result) => !result.ok);
+    if (failed) throw shared.error || failed.failure;
+    const ordered = results.slice().sort((left, right) => left.index - right.index);
+    const reference = ordered[0]?.metadata?.decoderConfig;
+    if (!reference) throw new Error('视频编码参数缺失');
+    for (const result of ordered) {
+      if (!decoderConfigsMatch(reference, result.metadata?.decoderConfig)) {
+        throw new Error('分段编码参数不一致');
+      }
+    }
+
+    sink = await createVideoOutputSink(exportId);
+    const muxer = new Muxer({
+      target: sink.target,
+      video: { codec: muxerVideoCodec(encoderConfig), width, height },
+      audio: includeAudio ? audioConfig : undefined,
+      fastStart: false,
+      firstTimestampBehavior: 'cross-track-offset',
+    });
+    let firstVideoChunk = true;
+    for (const result of ordered) {
+      for await (const record of readVideoSpool(result.file)) {
+        muxer.addVideoChunkRaw(
+          record.data,
+          record.type,
+          record.timestamp,
+          record.duration,
+          firstVideoChunk ? result.metadata : undefined,
+        );
+        firstVideoChunk = false;
+      }
+    }
+    if (includeAudio) {
+      await addAudioToMuxer({
+        muxer,
+        audioTrack,
+        audioTrak,
+        audioCount,
+        readSampleData,
+      });
+    }
+    muxer.finalize();
+    const blob = await sink.finish();
+    keepOutput = true;
+    const frameCount = ordered.reduce((sum, result) => sum + result.framesEncoded, 0);
+    onProgress?.(frameCount, videoCount);
+    return {
+      blob,
+      audioCopied: includeAudio,
+      audioSkipped: Boolean(audioTrack && !includeAudio),
+      frameCount,
+      cleanup: sink.cleanup,
+      parallelSegments: segmentCount,
+      parallelMode: 'main-thread',
+    };
+  } catch (error) {
+    throw asVideoError(error, 'video-parallel-error');
+  } finally {
+    if (sink && !keepOutput) {
+      try {
+        await sink.cleanup();
+      } catch {
+        /* ignore */
+      }
+    }
+    await cleanupVideoSpools(exportId, segmentCount);
+    canvas.width = 0;
+    canvas.height = 0;
+    rotatedCanvas.width = 0;
+    rotatedCanvas.height = 0;
+  }
+}
+
+function rasterizeWorkerImage(source, aspect) {
+  if (!source) return null;
+  // Rasterize through a canvas before transferring. createImageBitmap() on a
+  // dimension-less SVG HTMLImageElement either rejects or (with resize
+  // options) produces a fully transparent bitmap, which would silently erase
+  // the brand logo in the Worker.
+  const ratio = Number(aspect) > 0
+    ? Number(aspect)
+    : (Number(source.naturalWidth) || Number(source.width) || 1) /
+      Math.max(1, Number(source.naturalHeight) || Number(source.height) || 1);
+  const maxEdge = 1024;
+  const width = Math.max(1, Math.round(ratio >= 1 ? maxEdge : maxEdge * ratio));
+  const height = Math.max(1, Math.round(ratio >= 1 ? maxEdge / ratio : maxEdge));
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('当前环境不支持图片线程传输');
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
+function buildWorkerFileSamples(sourceSamples, segment, timescale) {
+  const samples = [];
+  for (let index = segment.start; index < segment.end; index += 1) {
+    const sample = sourceSamples[index];
+    if (
+      !sample ||
+      !Number.isFinite(Number(sample.offset)) ||
+      !Number.isFinite(Number(sample.size))
+    ) {
+      throw new Error('读取视频帧失败');
+    }
+    samples.push({
+      offset: Number(sample.offset),
+      size: Number(sample.size),
+      timestamp: Math.round(
+        (Number(sample.cts ?? sample.dts) || 0) / timescale * 1_000_000,
+      ),
+      duration: Math.round((Number(sample.duration) || 1) / timescale * 1_000_000),
+      sync: Boolean(sample.is_sync),
+    });
+  }
+  return samples;
+}
+
+/**
+ * Each source key-frame segment runs in its own module Worker: decode, paint
+ * the watermark into an OffscreenCanvas, encode, and spool compressed chunks
+ * to OPFS. The main thread only reads input slices, aggregates progress, and
+ * remuxes the finished segments in order. If any worker or codec is
+ * unavailable the caller falls back to the main-thread paths.
+ */
+async function exportVideoWatermarkWorkers({
+  file,
+  width,
+  height,
+  onProgress,
+  videoTrack,
+  videoTrak,
+  videoCount,
+  rotation,
+  frameRate,
+  keyInterval,
+  encoderConfig,
+  decoderConfig,
+  includeAudio,
+  audioTrack,
+  audioTrak,
+  audioCount,
+  audioConfig,
+  exportId,
+  readSampleData,
+  workerRender,
+  maxParallelSegments = 0,
+}) {
+  if (
+    typeof Worker !== 'function' ||
+    typeof OffscreenCanvas !== 'function' ||
+    typeof document === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== 'function' ||
+    !workerRender?.config
+  ) {
+    return null;
+  }
+  const sourceSamples = videoTrak?.samples;
+  if (!Array.isArray(sourceSamples) || sourceSamples.length < 2) return null;
+  const automaticLimit = chooseParallelLimit(
+    width,
+    height,
+    Math.min(videoCount, sourceSamples.length),
+  );
+  const requested = Number.isFinite(Number(maxParallelSegments)) && Number(maxParallelSegments) >= 2
+    ? Math.min(8, Math.floor(Number(maxParallelSegments)))
+    : automaticLimit;
+  if (requested < 2) return null;
+  const segments = buildParallelSegments(sourceSamples, requested);
+  if (!segments) return null;
+  const segmentCount = segments.length;
+  const timescale = Number(videoTrack.timescale) || 1;
+
+  const {
+    meta = {},
+    config: rawConfig,
+    logo: rawLogo = null,
+    fonts = { builtin: [], userFonts: [] },
+  } = workerRender;
+  const { _patternImages: patternImages, ...baseConfig } = rawConfig;
+  let logoBase = null;
+  let logoSource = null;
+  if (rawLogo) {
+    const { img, ...rest } = rawLogo;
+    logoBase = rest;
+    logoSource = img || null;
+  }
+  const patternSources = [];
+  if (patternImages instanceof Map) {
+    for (const [id, pattern] of patternImages) {
+      if (pattern?.img) {
+        patternSources.push({
+          id,
+          aspect: Number(pattern.aspect) || 1,
+          img: pattern.img,
+        });
+      }
+    }
+  }
+
+  const workers = [];
+  const progress = new Array(segmentCount).fill(0);
+  const reportProgress = () => {
+    let done = 0;
+    for (const value of progress) done += value;
+    onProgress?.(Math.min(done, videoCount), videoCount);
+  };
+  let sink = null;
+  let keepOutput = false;
+  let results = [];
+  let logoCanvas = null;
+  const patternCanvases = [];
+  try {
+    if (typeof createImageBitmap !== 'function') {
+      throw new Error('当前环境不支持图片线程传输');
+    }
+    logoCanvas = rasterizeWorkerImage(logoSource, logoBase?.aspect);
+    for (const source of patternSources) {
+      const canvas = rasterizeWorkerImage(source.img, source.aspect);
+      if (canvas) {
+        patternCanvases.push({
+          id: source.id,
+          aspect: source.aspect,
+          canvas,
+        });
+      }
+    }
+    const jobs = [];
+    for (let index = 0; index < segmentCount; index += 1) {
+      const segment = segments[index];
+      const samples = buildWorkerFileSamples(sourceSamples, segment, timescale);
+      if (!samples[0]?.sync) throw new Error('分段起点不是关键帧');
+      const logoBitmap = logoCanvas ? await createImageBitmap(logoCanvas) : null;
+      const patterns = [];
+      for (const source of patternCanvases) {
+        patterns.push({
+          id: source.id,
+          aspect: source.aspect,
+          img: await createImageBitmap(source.canvas),
+        });
+      }
+      const worker = new Worker(new URL('./video-segment-worker.js', import.meta.url), {
+        type: 'module',
+      });
+      workers.push(worker);
+      const job = new Promise((resolve, reject) => {
+        worker.onmessage = (event) => {
+          const message = event.data;
+          if (!message || typeof message !== 'object') return;
+          if (message.type === 'progress') {
+            progress[index] = Math.min(
+              Number(message.frames) || 0,
+              segment.end - segment.start,
+            );
+            reportProgress();
+            return;
+          }
+          if (message.type === 'done') {
+            progress[index] = Math.max(
+              Number(message.framesEncoded) || 0,
+              progress[index],
+            );
+            reportProgress();
+            resolve({
+              index,
+              framesEncoded: Number(message.framesEncoded) || 0,
+              metadata: message.metadata,
+              file: message.file,
+            });
+            return;
+          }
+          if (message.type === 'error') {
+            reject(new Error(message.message || '视频分段导出失败'));
+          }
+        };
+        worker.onerror = (event) => {
+          reject(new Error(event?.message || '视频分段 Worker 出错'));
+        };
+        worker.onmessageerror = () => {
+          reject(new Error('视频分段 Worker 消息失败'));
+        };
+      });
+      jobs.push(job);
+      const transfer = [];
+      if (logoBitmap) transfer.push(logoBitmap);
+      for (const pattern of patterns) transfer.push(pattern.img);
+      worker.postMessage(
+        {
+          type: 'run',
+          exportId,
+          segmentIndex: index,
+          file,
+          samples,
+          decoderConfig,
+          encoderConfig,
+          keyInterval,
+          frameRate,
+          rotation,
+          width,
+          height,
+          render: {
+            meta,
+            config: baseConfig,
+            logo: logoBase ? { ...logoBase, img: logoBitmap } : null,
+            patterns,
+            fonts,
+          },
+        },
+        transfer,
+      );
+    }
+
+    results = await Promise.all(jobs);
+    for (const worker of workers) worker.terminate();
+    workers.length = 0;
+
+    const ordered = results.slice().sort((left, right) => left.index - right.index);
+    const reference = ordered[0]?.metadata?.decoderConfig;
+    if (!reference) throw new Error('视频编码参数缺失');
+    for (const result of ordered) {
+      if (!decoderConfigsMatch(reference, result.metadata?.decoderConfig)) {
+        throw new Error('分段编码参数不一致');
+      }
+    }
+
+    sink = await createVideoOutputSink(exportId);
+    const muxer = new Muxer({
+      target: sink.target,
+      video: { codec: muxerVideoCodec(encoderConfig), width, height },
+      audio: includeAudio ? audioConfig : undefined,
+      fastStart: false,
+      firstTimestampBehavior: 'cross-track-offset',
+    });
+    let firstVideoChunk = true;
+    for (const result of ordered) {
+      for await (const record of readVideoSpool(result.file)) {
+        muxer.addVideoChunkRaw(
+          record.data,
+          record.type,
+          record.timestamp,
+          record.duration,
+          firstVideoChunk ? result.metadata : undefined,
+        );
+        firstVideoChunk = false;
+      }
+    }
+    if (includeAudio) {
+      await addAudioToMuxer({
+        muxer,
+        audioTrack,
+        audioTrak,
+        audioCount,
+        readSampleData,
+      });
+    }
+    muxer.finalize();
+    const blob = await sink.finish();
+    keepOutput = true;
+    const frameCount = ordered.reduce((sum, result) => sum + result.framesEncoded, 0);
+    onProgress?.(frameCount, videoCount);
+    return {
+      blob,
+      audioCopied: includeAudio,
+      audioSkipped: Boolean(audioTrack && !includeAudio),
+      frameCount,
+      cleanup: sink.cleanup,
+      parallelSegments: segmentCount,
+      parallelMode: 'worker',
+    };
+  } catch (error) {
+    throw asVideoError(error, 'video-worker-export-error');
+  } finally {
+    for (const worker of workers) worker.terminate();
+    if (sink && !keepOutput) {
+      try {
+        await sink.cleanup();
+      } catch {
+        /* ignore */
+      }
+    }
+    await cleanupVideoSpools(exportId, segmentCount);
+    if (logoCanvas) {
+      logoCanvas.width = 0;
+      logoCanvas.height = 0;
+    }
+    for (const source of patternCanvases) {
+      source.canvas.width = 0;
+      source.canvas.height = 0;
+    }
+  }
+}
+
+/**
  * Demux the MP4/MOV, decode every video sample, draw the configured watermark
- * through `renderFrame`, encode H.264, and copy the original audio track.
+ * through `renderFrame`, encode H.264/H.265, and copy the original audio track.
  */
 export async function exportVideoWatermark({
   file,
@@ -459,6 +1386,10 @@ export async function exportVideoWatermark({
   renderFrame,
   onProgress,
   quality = 0.9,
+  videoCodec = 'h264',
+  parallel = true,
+  maxParallelSegments = 0,
+  workerRender = null,
 }) {
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
@@ -497,20 +1428,122 @@ export async function exportVideoWatermark({
   const rotation = trackRotation(videoTrack);
   const rotatedCanvas = document.createElement('canvas');
   const qualityValue = Math.min(1, Math.max(0.6, Number(quality) || 0.9));
-  const bitrate = Math.min(
-    30_000_000,
-    Math.max(1_500_000, Math.round(width * height * frameRate * 0.12 * (0.6 + qualityValue * 0.8))),
+  const requestedWidth = width;
+  const requestedHeight = height;
+  const encoderTarget = await resolveEncoderTarget(
+    width,
+    height,
+    qualityValue,
+    frameRate,
+    videoCodec,
   );
-  const encoderConfig = await chooseEncoderConfig(width, height, bitrate, frameRate);
+  const encoderConfig = encoderTarget.config;
+  width = encoderTarget.width;
+  height = encoderTarget.height;
+  const outputInfo = {
+    width,
+    height,
+    requestedWidth,
+    requestedHeight,
+    downscaled: width !== requestedWidth || height !== requestedHeight,
+    requestedVideoCodec: encoderTarget.requestedVideoCodec,
+    videoCodec: encoderTarget.videoCodec,
+    codecFallback: encoderTarget.codecFallback,
+  };
+  const withOutputInfo = (result) => ({ ...result, ...outputInfo });
   const audioConfig = audioMuxerConfig(audioTrack);
   const includeAudio = Boolean(audioConfig && audioTrak && audioCount > 0);
   const exportId = `video-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const decoderDescription = trackDescription(mp4, videoTrack);
+  const decoderConfig = {
+    codec: videoTrack.codec,
+    codedWidth: Number(videoTrack.video?.width) || width,
+    codedHeight: Number(videoTrack.video?.height) || height,
+    ...(decoderDescription ? { description: decoderDescription } : {}),
+  };
+  try {
+    const support = await VideoDecoder.isConfigSupported(decoderConfig);
+    if (!support.supported) throw new Error('当前环境不支持这个视频的编码格式');
+  } catch (error) {
+    if (String(error?.message || '').includes('不支持')) throw error;
+    throw new Error('当前环境无法解码这个视频');
+  }
+  const keyInterval = Math.max(1, Math.round(frameRate * 2));
+
+  if (parallel) {
+    if (workerRender) {
+      try {
+        const workerResult = await exportVideoWatermarkWorkers({
+          file,
+          width,
+          height,
+          onProgress,
+          videoTrack,
+          videoTrak,
+          videoCount,
+          rotation,
+          frameRate,
+          keyInterval,
+          encoderConfig,
+          decoderConfig,
+          includeAudio,
+          audioTrack,
+          audioTrak,
+          audioCount,
+          audioConfig,
+          exportId,
+          readSampleData,
+          workerRender,
+          maxParallelSegments,
+        });
+        if (workerResult) return withOutputInfo(workerResult);
+      } catch (error) {
+        // A Worker may be blocked by WebView policies or fail to allocate its
+        // codecs. Try the lower-overhead main-thread segments before falling
+        // all the way back to the sequential pipeline.
+        console.warn('视频 Worker 并行导出不可用，尝试主线程分段导出', error);
+        onProgress?.(0, videoCount);
+      }
+    }
+    try {
+      const parallelResult = await exportVideoWatermarkParallel({
+        width,
+        height,
+        renderFrame,
+        onProgress,
+        videoTrack,
+        videoTrak,
+        videoCount,
+        rotation,
+        frameRate,
+        keyInterval,
+        encoderConfig,
+        decoderConfig,
+        includeAudio,
+        audioTrack,
+        audioTrak,
+        audioCount,
+        audioConfig,
+        exportId,
+        readSampleData,
+        maxParallelSegments,
+      });
+      if (parallelResult) return withOutputInfo(parallelResult);
+    } catch (error) {
+      // Concurrent codec sessions can be unavailable on some devices. The
+      // complete sequential pipeline below is the compatibility path.
+      console.warn('并行视频导出不可用，已回退到单线程', error);
+      onProgress?.(0, videoCount);
+    }
+  }
+
   const sink = await createVideoOutputSink(exportId);
   let keepOutput = false;
   const muxer = new Muxer({
     target: sink.target,
     video: {
-      codec: 'avc',
+      codec: muxerVideoCodec(encoderConfig),
       width,
       height,
     },
@@ -534,25 +1567,9 @@ export async function exportVideoWatermark({
   });
   encoder.configure(encoderConfig);
 
-  const decoderDescription = trackDescription(mp4, videoTrack);
-  const decoderConfig = {
-    codec: videoTrack.codec,
-    codedWidth: Number(videoTrack.video?.width) || width,
-    codedHeight: Number(videoTrack.video?.height) || height,
-    ...(decoderDescription ? { description: decoderDescription } : {}),
-  };
-  try {
-    const support = await VideoDecoder.isConfigSupported(decoderConfig);
-    if (!support.supported) throw new Error('当前环境不支持这个视频的编码格式');
-  } catch (error) {
-    if (String(error?.message || '').includes('不支持')) throw error;
-    throw new Error('当前环境无法解码这个视频');
-  }
-
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
   let framesEncoded = 0;
-  const keyInterval = Math.max(1, Math.round(frameRate * 2));
   const decoder = new VideoDecoder({
     output: (frame) => {
       if (encoderError) {
@@ -565,7 +1582,7 @@ export async function exportVideoWatermark({
           Number(frame.duration) ||
           Math.round(1_000_000 / Math.max(1, frameRate));
         const source = rotatedFrameSource(frame, rotatedCanvas, rotation);
-        renderFrame(canvas, source);
+        renderFrame(canvas, source, width, height);
         const outFrame = new VideoFrame(canvas, { timestamp, duration });
         encoder.encode(outFrame, { keyFrame: framesEncoded % keyInterval === 0 });
         outFrame.close();
@@ -616,28 +1633,24 @@ export async function exportVideoWatermark({
     if (!framesEncoded) throw new Error('没有生成可导出的视频帧');
 
     if (includeAudio) {
-      const audioTimescale = Number(audioTrack.timescale) || 1;
-      for (let index = 0; index < audioCount; index += 1) {
-        const sample = audioTrak.samples[index];
-        const data = await readSampleData(sample);
-        if (!data) throw new Error('读取音频帧失败');
-        const timestamp = Math.round(
-          (Number(sample.cts ?? sample.dts) || 0) / audioTimescale * 1_000_000,
-        );
-        const duration = Math.round((Number(sample.duration) || 1) / audioTimescale * 1_000_000);
-        muxer.addAudioChunkRaw(data, 'key', timestamp, duration);
-      }
+      await addAudioToMuxer({
+        muxer,
+        audioTrack,
+        audioTrak,
+        audioCount,
+        readSampleData,
+      });
     }
     muxer.finalize();
     const blob = await sink.finish();
     keepOutput = true;
-    return {
+    return withOutputInfo({
       blob,
       audioCopied: includeAudio,
       audioSkipped: Boolean(audioTrack && !includeAudio),
       frameCount: framesEncoded,
       cleanup: sink.cleanup,
-    };
+    });
   } finally {
     try {
       decoder.close();

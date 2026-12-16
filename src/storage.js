@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = {
     padding: 6,
     radius: 3.5,
     shadow: 35,
+    keepOriginalSize: false,
   },
   frame: {
     kind: 'full',
@@ -96,6 +97,7 @@ export const DEFAULT_CONFIG = {
     qualityVersion: 2,
     keepExif: false,
     keepGps: false,
+    videoCodec: 'h264',
   },
 };
 
@@ -278,6 +280,7 @@ export function mergeConfig(raw) {
     base.board.padding = clampNumber(raw.board.padding, 2, 14, base.board.padding);
     base.board.radius = clampNumber(raw.board.radius, 0, 12, base.board.radius);
     base.board.shadow = clampNumber(raw.board.shadow, 0, 100, base.board.shadow);
+    base.board.keepOriginalSize = raw.board.keepOriginalSize === true;
   }
 
   if (raw.typography && typeof raw.typography === 'object') {
@@ -394,6 +397,7 @@ export function mergeConfig(raw) {
     base.output.qualityVersion = 2;
     base.output.keepExif = raw.output.keepExif === true;
     base.output.keepGps = raw.output.keepGps === true;
+    base.output.videoCodec = pick(raw.output.videoCodec, ['h264', 'hevc'], base.output.videoCodec);
   }
 
   // Groups replace the old align/free plus logo-text separation controls. Derive
@@ -755,7 +759,7 @@ function sanitizePhotoRecord(record) {
   if (!(record.blob instanceof Blob) || !record.blob.size) return null;
   return {
     id,
-    name: String(record.name || '照片').slice(0, 180),
+    name: String(record.name || '文件').slice(0, 180),
     type: String(record.type || record.blob.type || '').slice(0, 80),
     size: Number(record.size) || record.blob.size,
     addedAt: Number(record.addedAt) || Date.now(),

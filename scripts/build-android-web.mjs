@@ -55,8 +55,8 @@ async function buildAndroidWeb() {
   );
   html = html.replace(/<title>.*?<\/title>/, '<title>落•款</title>');
   html = html.replace(
-    /content="落•款 — 纯前端照片水印工坊。/g,
-    'content="落•款 — 纯前端照片水印工坊。',
+    /content="落•款 — 纯前端照片与视频水印工坊。/g,
+    'content="落•款 — 纯前端照片与视频水印工坊。',
   );
 
   if (!html.includes('__LUOKUAN_ANDROID__')) fail('Android runtime flag was not injected.');

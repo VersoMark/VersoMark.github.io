@@ -9,9 +9,9 @@
     <link rel="apple-touch-icon" href="./icon.png" />
     <meta
       name="description"
-      content="落•款 — 纯前端照片水印工坊。读取 EXIF，自动匹配相机品牌，支持边框式、附加式与背景板三种版式、元素组独立定位、自定义图案与逐字段字体，本地批量导出。"
+      content="落•款 — 纯前端照片与视频水印工坊。读取照片 EXIF，自动匹配相机品牌；支持边框式、附加式与背景板三种版式，照片与视频均可本地加水印，视频保留原声与旋转，批量导出。"
     />
-    <title>落•款 · 照片水印工坊</title>
+    <title>落•款 · 照片与视频水印工坊</title>
   </head>
   <body>
     <div id="app" data-view="landing">
@@ -21,14 +21,10 @@
             <span class="brand-seal" aria-hidden="true">落</span>
             <span class="brand-type">
               <span class="brand-name">落•款</span>
-              <span class="brand-sub">PHOTO SIGNATURE</span>
+              <span class="brand-sub">PHOTO &amp; VIDEO</span>
             </span>
           </a>
           <div class="header-actions">
-            <span class="privacy-badge">
-              <span data-icon="lock" data-icon-size="13"></span>
-              <span>仅在本地处理</span>
-            </span>
             <a class="header-download-app" id="webDownloadApp" href="https://github.com/lk-wm/lk-wm.github.io/releases/latest" target="_blank" rel="noopener noreferrer" title="下载 Android 与桌面版应用" hidden>下载APP</a>
             <button class="btn btn-quiet header-landing-only" id="headerSample" type="button">
               <span data-icon="spark" data-icon-size="15"></span>
@@ -36,12 +32,15 @@
             </button>
             <button class="btn btn-quiet header-landing-only" id="headerUploadDesktop" type="button" hidden>
               <span data-icon="upload" data-icon-size="15"></span>
-              <span>选择图片</span>
+              <span>选择素材</span>
             </button>
-            <button type="button" class="export-folder-reset workspace-only" id="exportFolderReset" hidden title="重新选择默认导出目录">重新选择目录</button>
+            <button type="button" class="export-folder-reset workspace-only" id="exportFolderReset" hidden title="重新选择默认导出目录" aria-label="重新选择默认导出目录">
+              <span class="export-folder-reset-icon" data-icon="folder" data-icon-size="14" aria-hidden="true"></span>
+              <span class="export-folder-reset-label">重新选择目录</span>
+            </button>
             <button class="btn btn-accent workspace-only" id="exportAllBtn" type="button">
               <span data-icon="archive" data-icon-size="16"></span>
-              <span id="exportAllLabel">导出照片</span>
+              <span id="exportAllLabel">导出素材</span>
             </button>
           </div>
         </div>
@@ -53,10 +52,10 @@
           <div class="android-home" aria-label="落•款">
             <div class="android-home-mark" aria-hidden="true">落</div>
             <h1 class="android-home-title">落•款</h1>
-            <p class="android-home-sub">给照片留下你的署名</p>
+            <p class="android-home-sub">给照片和视频留下你的署名</p>
             <button class="btn btn-primary android-home-pick" id="androidPick" type="button">
               <span data-icon="upload" data-icon-size="18"></span>
-              <span>选择照片</span>
+              <span>选择素材</span>
             </button>
             <button class="btn btn-quiet android-home-folder" id="androidPickFolder" type="button">
               <span data-icon="folder" data-icon-size="16"></span>
@@ -70,17 +69,17 @@
           </div>
           <div class="hero">
             <div class="hero-copy">
-              <div class="kicker"><span class="kicker-line"></span>LOCAL PHOTO SIGNATURE STUDIO</div>
+              <div class="kicker"><span class="kicker-line"></span>LOCAL PHOTO & VIDEO STUDIO</div>
               <h1 id="heroTitle">
                 为每一帧，<br />留下<span class="ink-mark">署名<svg class="ink-stroke" viewBox="0 0 150 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 8.5C37 3 67 11 96 6.2c21-3.5 36-2.3 52-.8" /></svg></span>。
               </h1>
               <p class="hero-lead">
-                读取照片里的 EXIF，把相机、镜头与那一刻的参数，安静地收进纸边，或直接叠在画面里。字段可以分组独立摆放，也能为每个字段单独设置字体。
+                读取照片里的 EXIF，把相机、镜头与那一刻的参数，安静地收进纸边，或直接叠在画面里。视频也能套用同一套水印，并保留原声与旋转。字段可以分组独立摆放，也能为每个字段单独设置字体。
               </p>
               <div class="hero-actions">
                 <button class="btn btn-primary btn-large" id="heroUpload" type="button">
                   <span data-icon="upload" data-icon-size="19"></span>
-                  <span>选择照片</span>
+                  <span>选择素材</span>
                   <small>可多选</small>
                 </button>
                 <button class="btn btn-quiet btn-large" id="heroFolder" type="button">
@@ -95,13 +94,13 @@
               <div class="hero-facts" aria-label="产品特性">
                 <span><span data-icon="shield" data-icon-size="15"></span>只在本机生成</span>
                 <i></i>
-                <span>自动读取 EXIF</span>
+                <span>照片 EXIF · 视频原声</span>
                 <i></i>
-                <span>JPG · PNG · WebP · AVIF</span>
+                <span>JPG · PNG · WebP · MP4 · MOV</span>
                 <i></i>
                 <span>元素组与字段字体可自定义</span>
               </div>
-              <p class="hero-footnote">也可以把照片直接拖进窗口。水印偏好会被记住，下次打开无需重设。</p>
+              <p class="hero-footnote">也可以把照片或视频直接拖进窗口。水印偏好会被记住，下次打开无需重设。</p>
               <button type="button" class="source-repo-link" id="desktopSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
             </div>
 
@@ -131,7 +130,7 @@
             <div class="modes-head">
               <div>
                 <div class="kicker"><span class="kicker-line"></span>THREE WAYS TO SIGN</div>
-                <h2 id="modesTitle">让署名，自然落在照片里。</h2>
+                <h2 id="modesTitle">让署名，自然落在每一帧里。</h2>
               </div>
               <p>没有夸张的特效，也没有多余的边框。三种版式，一套可复用的水印模板。</p>
             </div>
@@ -163,7 +162,7 @@
                 <div class="mode-body">
                   <div class="mode-text">
                     <h3>附加式</h3>
-                    <p>把标识与参数直接叠在画面上，不新增边框或留白，完整保留照片比例。</p>
+                    <p>把标识与参数直接叠在画面上，不新增边框或留白，完整保留原始比例。</p>
                     <ul class="mode-points">
                       <li>直接叠加，不加边框</li>
                       <li>浅色 / 深色 / 自动对比</li>
@@ -186,7 +185,7 @@
                 <div class="mode-body">
                   <div class="mode-text">
                     <h3>背景板</h3>
-                    <p>用虚化或纯色背景撑起画幅，照片居中，文字落在下方。导出比例、画布留白、圆角与阴影都可以单独调整。</p>
+                    <p>用虚化或纯色背景撑起画幅，画面居中，文字落在下方。导出比例、画布留白、圆角与阴影都可以单独调整。</p>
                     <ul class="mode-points">
                       <li>纯色 / 自动强调 / 虚化渐变背景</li>
                       <li>8 种导出比例（含原始），圆角阴影可调到 0</li>
@@ -208,7 +207,7 @@
                 <div class="mode-body mode-note-body">
                   <div class="mode-text">
                     <h3>让 EXIF 自己说话。</h3>
-                    <p>自动判断厂商并选用对应标识。型号、镜头、快门、光圈、ISO 与日期都可自由取舍；字体、颜色与标识也可以换成自己的。</p>
+                    <p>照片自动判断厂商并选用对应标识；视频沿用同一套版式、字体与配色。型号、镜头、快门、光圈、ISO 与日期都可自由取舍，字体、颜色与标识也可以换成自己的。</p>
                   </div>
                   <div class="exif-ticket" aria-hidden="true">
                     <div><span>MAKE</span><b>FUJIFILM</b></div>
@@ -222,19 +221,19 @@
           </section>
 
           <footer class="landing-footer">
-            <span>落•款 — 本地照片水印工坊</span>
-            <span>无需登录 · 不上传 · 照片留在本机</span>
+            <span>落•款 — 本地照片与视频水印工坊</span>
+            <span>无需登录 · 不上传 · 素材留在本机</span>
           </footer>
         </section>
 
         <!-- ============================= WORKSPACE ============================= -->
         <section class="workspace" id="workspace" aria-label="水印工作台" hidden>
-          <aside class="rail" aria-label="照片列表">
+          <aside class="rail" aria-label="素材列表">
             <div class="rail-head">
               <div>
-                <div class="eyebrow">PHOTOS</div>
+                <div class="eyebrow">MEDIA</div>
                 <div class="rail-title">
-                  <h2>照片</h2>
+                  <h2>素材</h2>
                   <span class="count-badge" id="imageCount">0</span>
                 </div>
               </div>
@@ -252,7 +251,7 @@
             <div class="image-list" id="imageList" role="list"></div>
             <div class="rail-foot">
               <span data-icon="lock" data-icon-size="15"></span>
-              <p>照片只在这台设备上处理。<br />添加后会保存在本机，可在列表中移除。</p>
+              <p>照片和视频只在这台设备上处理。<br />添加后会保存在本机，可在列表中移除。</p>
             </div>
           </aside>
 
@@ -264,11 +263,11 @@
                 <span class="stage-dims" id="stageDims"></span>
               </div>
               <div class="stage-tools">
-                <button class="stage-tool" id="exifBtn" type="button" title="查看这张照片的拍摄信息">
+                <button class="stage-tool" id="exifBtn" type="button" title="查看拍摄信息">
                   <span data-icon="info" data-icon-size="14"></span>
                   <span>拍摄信息</span>
                 </button>
-                <button class="stage-tool" id="compareBtn" type="button" aria-pressed="false" title="对比处理前的原图">
+                <button class="stage-tool" id="compareBtn" type="button" aria-pressed="false" title="对比处理前的原始画面">
                   <span data-icon="eye" data-icon-size="14"></span>
                   <span>原图对比</span>
                 </button>
@@ -281,17 +280,17 @@
 
             <div class="stage-viewport" id="stageViewport">
               <div class="preview-frame" id="previewFrame">
-                <canvas id="previewCanvas" aria-label="当前照片的水印预览"></canvas>
+                <canvas id="previewCanvas" aria-label="当前素材的水印预览"></canvas>
               </div>
               <div class="stage-state" id="stageLoading" hidden>
                 <span class="spinner" aria-hidden="true"></span>
-                <b>正在读取照片</b>
+                <b>正在读取文件</b>
                 <span>解析 EXIF 与画面尺寸…</span>
               </div>
               <div class="stage-state" id="stageError" hidden>
                 <span class="stage-error-icon" data-icon="image" data-icon-size="26"></span>
-                <b id="stageErrorTitle">无法读取这张照片</b>
-                <span id="stageErrorText">请尝试 JPG、PNG、WebP 或 AVIF 格式。</span>
+                <b id="stageErrorTitle">无法读取这个文件</b>
+                <span id="stageErrorText">请尝试 JPG、PNG、WebP、AVIF、MP4 或 MOV 格式。</span>
               </div>
             </div>
 
@@ -359,8 +358,8 @@
     <div class="drop-overlay" id="dropOverlay" hidden aria-hidden="true">
       <div class="drop-card">
         <span class="drop-icon" data-icon="upload" data-icon-size="26"></span>
-        <b>松手，把照片交给落•款</b>
-        <span>支持批量拖入 · 照片不会离开这台设备</span>
+        <b>松手，把照片或视频交给落•款</b>
+        <span>支持批量拖入 · 素材不会离开这台设备</span>
       </div>
     </div>
 

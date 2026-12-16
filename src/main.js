@@ -24,9 +24,11 @@ import {
 } from './element-groups.js';
 import {
   PALETTES,
+  TEXT_LOGO_FONTS,
   canvasToBandLocal,
   clamp,
   buildFieldFontMap,
+  getComposition,
   isLightColor,
   logoFontLoadFamily,
   normalizeHex,
@@ -66,7 +68,14 @@ import {
   fieldFontName,
 } from './inspector-view.js';
 import { makeZipFromBlobs } from './zip.js';
-import { decodeVideoPreview, exportVideoWatermark, isVideoFile } from './video.js';
+import {
+  decodeVideoPreview,
+  detectHevcEncoderSupport,
+  exportVideoWatermark,
+  inspectVideoOutputPlan,
+  isVideoFile,
+  readVideoFrameRate,
+} from './video.js';
 import { clampNumber, dataUrlToBlob, escapeHtml as esc, formatSettingValue } from './util.js';
 
 /* ------------------------------------------------------------------ */
@@ -80,6 +89,12 @@ const FORMATS = {
 };
 const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
 const SOURCE_REPO_URL = 'https://github.com/lk-wm/lk-wm.github.io';
+const CALLIGRAPHY_FONT_URLS = {
+  mashan: new URL('./assets/logo-fonts/MaShanZheng-Regular.ttf', import.meta.url).href,
+  longcang: new URL('./assets/logo-fonts/LongCang-Regular.ttf', import.meta.url).href,
+  greatvibes: new URL('./assets/logo-fonts/GreatVibes-Regular.ttf', import.meta.url).href,
+  allura: new URL('./assets/logo-fonts/Allura-Regular.ttf', import.meta.url).href,
+};
 const MAX_LOGO_BYTES = 4 * 1024 * 1024;
 const MAX_FONT_BYTES = 50 * 1024 * 1024;
 const MAX_USER_FONTS = 8;
@@ -227,9 +242,22 @@ const state = {
   logoCache: new Map(),
   sampleCache: new Map(),
   sequence: 0,
+  hevcAvailable: null,
+  videoPlan: null,
+  videoPlanToken: 0,
 };
 
 let saveTimer = 0;
+let hevcProbe = null;
+let videoPlanTimer = 0;
+let headerFolderRaf = 0;
+
+const exportKeepAlive = {
+  active: false,
+  native: false,
+  wakeLock: null,
+  pending: null,
+};
 let dragDepth = 0;
 let stageScaleRaf = 0;
 
@@ -282,7 +310,7 @@ function imageDecodeErrorMessage(file) {
   const name = String(file?.name || '').toLowerCase();
   const type = String(file?.type || '').toLowerCase();
   if (isVideoFile(file)) {
-    return '无法读取这个视频，请使用 MP4 / MOV 格式';
+    return '无法读取这个视频，请使用 MP4 / MOV / M4V 格式';
   }
   if (/(heic|heif)/.test(name) || /heic|heif/.test(type)) {
     return '无法解码 HEIC 照片，请先转换为 JPG';
@@ -712,6 +740,52 @@ async function ensureFieldFontsLoaded(config) {
   await Promise.all([...fonts].map((fontId) => ensureLogoFontLoaded(fontId, 'Aa')));
 }
 
+/**
+ * Collect only the web fonts needed by this frame. System/bundled sans-serif
+ * stacks need no transfer; custom uploads and the four calligraphy files do.
+ */
+function buildWorkerFontAssets(renderConfig, logo) {
+  const builtinIds = new Set();
+  const userIds = new Set();
+  const addFontId = (fontId) => {
+    if (typeof fontId !== 'string') return;
+    if (fontId.startsWith('logo:')) builtinIds.add(fontId.slice(5));
+    else if (fontId.startsWith('user:')) userIds.add(fontId.slice(5));
+  };
+  const globalFontId = renderConfig._fonts?.id || renderConfig.typography?.fontId;
+  if (typeof globalFontId === 'string' && globalFontId.startsWith('user:')) {
+    userIds.add(globalFontId.slice(5));
+  }
+  for (const style of Object.values(renderConfig.fieldStyles || {})) {
+    if (!style || style.fontFollow !== false) continue;
+    addFontId(style.font);
+  }
+  if (logo?.type === 'text') {
+    const fontId = logo.fontId || renderConfig.logo?.font || 'mashan';
+    if (String(fontId).startsWith('user:')) userIds.add(String(fontId).slice(5));
+    else addFontId(`logo:${fontId}`);
+  }
+  const builtin = [];
+  for (const id of builtinIds) {
+    const definition = TEXT_LOGO_FONTS.find((font) => font.id === id);
+    const url = CALLIGRAPHY_FONT_URLS[id];
+    if (definition?.loadFamily && url) {
+      builtin.push({
+        family: definition.loadFamily,
+        url: new URL(url, document.baseURI).href,
+      });
+    }
+  }
+  const userFonts = [];
+  for (const id of userIds) {
+    const record = state.userFonts.find((font) => font.id === id);
+    if (record?.family && record.blob) {
+      userFonts.push({ family: record.family, blob: record.blob });
+    }
+  }
+  return { builtin, userFonts };
+}
+
 /** Ink used by the inspector font/logo previews; mirrors the canvas when possible. */
 function displayOverlayInk() {
   const config = state.config;
@@ -814,7 +888,7 @@ function addFolderFiles(files) {
   }
   const incoming = Array.from(files || []);
   if (!incoming.length) {
-    showToast('文件夹里没有可用的图片', 'info');
+    showToast('文件夹里没有可用的照片或视频', 'info');
     return;
   }
   const images = incoming
@@ -828,17 +902,17 @@ function addFolderFiles(files) {
     );
   const ignored = incoming.length - images.length;
   if (!images.length) {
-    showToast('文件夹里没有可用的图片', 'info');
+    showToast('文件夹里没有可用的照片或视频', 'info');
     return;
   }
   addFiles(images);
   const folder = String(images[0].webkitRelativePath || '').split('/')[0];
   showToast(
     ignored > 0
-      ? `已从${folder ? `「${folder}」` : '文件夹'}添加 ${images.length} 张照片，忽略 ${ignored} 个文件`
+      ? `已从${folder ? `「${folder}」` : '文件夹'}添加 ${images.length} 个素材，忽略 ${ignored} 个文件`
       : folder
-        ? `已从「${folder}」添加 ${images.length} 张照片`
-        : `已添加 ${images.length} 张照片`,
+        ? `已从「${folder}」添加 ${images.length} 个素材`
+        : `已添加 ${images.length} 个素材`,
     'success',
     3200,
   );
@@ -849,6 +923,40 @@ function addFolderFiles(files) {
 /* ------------------------------------------------------------------ */
 
 let headerMoveTimer = 0;
+
+function updateHeaderFolderLayout() {
+  const header = document.querySelector('.site-header');
+  const inner = header?.querySelector('.site-header-inner');
+  const actions = header?.querySelector('.header-actions');
+  const brand = header?.querySelector('.brand');
+  const reset = dom.exportFolderReset;
+  if (!header || !inner || !actions || !reset) return;
+
+  // Measure with the full label. The state is applied before the next paint,
+  // so this does not flash the full label on a compact screen.
+  header.classList.remove('is-folder-compact');
+  if (!reset.getClientRects().length) return;
+
+  const style = getComputedStyle(inner);
+  const paddingRight = parseFloat(style.paddingRight) || 0;
+  const contentRight = inner.getBoundingClientRect().right - paddingRight;
+  const actionsRect = actions.getBoundingClientRect();
+  const brandRect = brand?.getBoundingClientRect();
+  const overlapWithBrand =
+    brandRect &&
+    brandRect.width > 0 &&
+    actionsRect.left < brandRect.right - 0.5;
+  const overflow = actionsRect.right > contentRight + 0.5 || overlapWithBrand;
+  if (overflow) header.classList.add('is-folder-compact');
+}
+
+function scheduleHeaderFolderLayout() {
+  if (headerFolderRaf) return;
+  headerFolderRaf = requestAnimationFrame(() => {
+    headerFolderRaf = 0;
+    updateHeaderFolderLayout();
+  });
+}
 
 function prepareHeaderMotion() {
   const header = document.querySelector('.site-header');
@@ -885,6 +993,7 @@ function updateView() {
   } else if (changed) {
     dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
   }
+  scheduleHeaderFolderLayout();
 }
 
 function renderExportControls() {
@@ -912,6 +1021,7 @@ function renderExportControls() {
             : '导出照片'
           : '添加照片或视频后可导出';
   dom.exportAllBtn.setAttribute('aria-busy', String(state.exporting));
+  scheduleHeaderFolderLayout();
 
   const current = getSelected();
   const currentBtn = dom.inspectorContent.querySelector('[data-action="export-current"]');
@@ -973,13 +1083,13 @@ function renderRail() {
               <span class="image-sub${item.status === 'error' ? ' is-error' : ''}">${subline}</span>
             </span>
           </button>
-          <button type="button" class="image-remove" data-action="remove-image" data-id="${esc(item.id)}" aria-label="移除 ${esc(item.name)}" title="移除照片">
+          <button type="button" class="image-remove" data-action="remove-image" data-id="${esc(item.id)}" aria-label="移除 ${esc(item.name)}" title="移除素材">
             ${icon('x', 14)}
           </button>
         </div>`;
     })
     .join('');
-  dom.imageCount.setAttribute('aria-label', `共 ${state.images.length} 张照片`);
+  dom.imageCount.setAttribute('aria-label', `共 ${state.images.length} 个素材`);
 }
 
 function syncStageVisibility() {
@@ -995,7 +1105,7 @@ function syncStageVisibility() {
     dom.previewFrame.hidden = true;
     dom.stageLoading.hidden = true;
     dom.stageError.hidden = false;
-    dom.stageErrorTitle.textContent = item.kind === 'video' ? '无法生成这个视频的首帧预览' : '无法生成这张照片的预览';
+    dom.stageErrorTitle.textContent = item.kind === 'video' ? '无法生成这个视频的首帧预览' : '无法生成这个文件的预览';
     dom.stageErrorText.textContent = '处理文件时遇到问题，请尝试其他格式或尺寸。';
     return;
   }
@@ -1011,10 +1121,10 @@ function syncStageVisibility() {
     dom.previewFrame.hidden = true;
     dom.stageLoading.hidden = true;
     dom.stageError.hidden = false;
-    dom.stageErrorTitle.textContent = item.error || (item.kind === 'video' ? '无法读取这个视频' : '无法读取这张照片');
+    dom.stageErrorTitle.textContent = item.error || (item.kind === 'video' ? '无法读取这个视频' : '无法读取这个文件');
     dom.stageErrorText.textContent =
       item.kind === 'video'
-        ? '请使用 MP4 / MOV 视频后重新添加。'
+        ? '请使用 MP4 / MOV / M4V 视频后重新添加。'
         : '请将照片转换为 JPG、PNG 或 WebP 后重新添加。';
     return;
   }
@@ -1112,8 +1222,175 @@ function applyStageScale() {
   dom.zoomIn.disabled = state.zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1];
 }
 
+function currentVideoOutputResolution() {
+  const item = getSelected();
+  if (!item || item.kind !== 'video' || !item.meta) return null;
+  try {
+    const comp = getComposition(item.meta, state.config);
+    return {
+      width: comp.canvasW + (comp.canvasW % 2),
+      height: comp.canvasH + (comp.canvasH % 2),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function updateVideoOutputResolution() {
+  const node = dom.inspectorContent?.querySelector('[data-video-resolution]');
+  if (!node) return;
+  const resolution = currentVideoOutputResolution();
+  if (resolution) node.textContent = `${resolution.width} × ${resolution.height}`;
+}
+
+function videoPlanKey(item, resolution, videoCodec) {
+  return [
+    item.id,
+    item.file?.size ?? 0,
+    item.file?.lastModified ?? 0,
+    resolution.width,
+    resolution.height,
+    Number(state.config.output.quality).toFixed(3),
+    videoCodec,
+  ].join('|');
+}
+
+async function ensureVideoFrameRate(item) {
+  const cached = Number(item.videoFrameRate);
+  if (cached > 1 && cached < 240) return cached;
+  if (!item.videoFrameRatePromise) {
+    item.videoFrameRatePromise = readVideoFrameRate(item.file)
+      .then((rate) => {
+        const value = Number(rate);
+        item.videoFrameRate = value > 1 && value < 240 ? value : 30;
+        return item.videoFrameRate;
+      })
+      .catch(() => {
+        item.videoFrameRate = 30;
+        return 30;
+      })
+      .finally(() => {
+        item.videoFrameRatePromise = null;
+      });
+  }
+  return item.videoFrameRatePromise;
+}
+
+function updateVideoPlanUi() {
+  const node = dom.inspectorContent?.querySelector('[data-video-actual-resolution]');
+  if (!node) return;
+  const item = getSelected();
+  const target = currentVideoOutputResolution();
+  const requested = state.config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  if (!item || item.kind !== 'video' || !target || !state.videoPlan) {
+    node.textContent = '检测中…';
+    return;
+  }
+  if (state.videoPlan.key !== videoPlanKey(item, target, requested)) {
+    node.textContent = '检测中…';
+    return;
+  }
+  if (state.videoPlan.status === 'ready' && state.videoPlan.supported) {
+    const codec = state.videoPlan.videoCodec === 'hevc' ? 'H.265' : 'H.264';
+    node.textContent = `${codec} · ${state.videoPlan.width} × ${state.videoPlan.height}`;
+  } else if (state.videoPlan.status === 'error' || state.videoPlan.supported === false) {
+    node.textContent = '当前编码器不可用';
+  } else {
+    node.textContent = '检测中…';
+  }
+}
+
+function scheduleVideoOutputPlan() {
+  const item = getSelected();
+  const target = currentVideoOutputResolution();
+  if (!item || item.kind !== 'video' || !item.meta || !target) {
+    window.clearTimeout(videoPlanTimer);
+    state.videoPlan = null;
+    state.videoPlanToken += 1;
+    updateVideoPlanUi();
+    return;
+  }
+  const requested = state.config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const key = videoPlanKey(item, target, requested);
+  if (state.videoPlan?.key === key) return;
+  const token = ++state.videoPlanToken;
+  state.videoPlan = {
+    key,
+    status: 'pending',
+    supported: true,
+    targetWidth: target.width,
+    targetHeight: target.height,
+    requestedVideoCodec: requested,
+  };
+  updateVideoPlanUi();
+  window.clearTimeout(videoPlanTimer);
+  videoPlanTimer = window.setTimeout(async () => {
+    try {
+      if (token !== state.videoPlanToken || getSelected() !== item) return;
+      const frameRate = await ensureVideoFrameRate(item);
+      if (token !== state.videoPlanToken || getSelected() !== item) return;
+      const plan = await inspectVideoOutputPlan({
+        width: target.width,
+        height: target.height,
+        quality: state.config.output.quality,
+        frameRate,
+        videoCodec: requested,
+      });
+      if (token !== state.videoPlanToken || getSelected() !== item || !state.images.includes(item)) {
+        return;
+      }
+      state.videoPlan = {
+        ...plan,
+        key,
+        status: plan.supported ? 'ready' : 'error',
+        targetWidth: target.width,
+        targetHeight: target.height,
+        requestedVideoCodec: requested,
+      };
+      updateVideoPlanUi();
+    } catch (error) {
+      if (token !== state.videoPlanToken) return;
+      console.warn('无法检测视频输出分辨率', error);
+      state.videoPlan = {
+        key,
+        status: 'error',
+        supported: false,
+        targetWidth: target.width,
+        targetHeight: target.height,
+        requestedVideoCodec: requested,
+      };
+      updateVideoPlanUi();
+    }
+  }, 160);
+}
+
+function ensureHevcSupportDetected() {
+  if (state.hevcAvailable !== null || hevcProbe) return;
+  hevcProbe = detectHevcEncoderSupport()
+    .then((available) => {
+      state.hevcAvailable = available === true;
+      if (getSelected()?.kind === 'video') renderInspector();
+    })
+    .catch((error) => {
+      console.warn('无法检测 HEVC 编码能力', error);
+      state.hevcAvailable = false;
+      if (getSelected()?.kind === 'video') renderInspector();
+    })
+    .finally(() => {
+      hevcProbe = null;
+    });
+}
+
 function renderInspector() {
   const item = getSelected();
+  if (item?.kind === 'video') {
+    ensureHevcSupportDetected();
+    scheduleVideoOutputPlan();
+  } else {
+    window.clearTimeout(videoPlanTimer);
+    state.videoPlan = null;
+    state.videoPlanToken += 1;
+  }
   normalizeElementGroups(state.config);
   if (!item) {
     dom.inspectorContent.innerHTML = '';
@@ -1135,6 +1412,8 @@ function renderInspector() {
     exporting: state.exporting,
     effectiveInk,
     accentColors: state.accentColors,
+    hevcAvailable: state.hevcAvailable,
+    videoPlan: state.videoPlan,
   });
   const nextScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   if (nextScroller) nextScroller.scrollTop = scrollTop;
@@ -1164,6 +1443,7 @@ function applyMobileTab() {
 
 function openInspectorDrawer() {
   state.inspectorOpen = true;
+  if (getSelected()?.kind === 'video') ensureHevcSupportDetected();
   dom.inspector.classList.add('is-open');
   dom.workspace.classList.add('sheet-open');
   dom.drawerScrim.hidden = false;
@@ -1213,7 +1493,7 @@ async function renderPreviewNow() {
     decoded = await ensureDecoded(item);
   } catch (error) {
     if (!isCurrent()) return;
-    console.error('无法解码照片', error);
+    console.error('无法解码素材', error);
     state.previewErrorId = itemId;
     state.preview = null;
     syncStageVisibility();
@@ -1320,7 +1600,7 @@ function addFiles(files, options = {}) {
     else rejected += 1;
   }
   if (rejected) {
-    showToast(`已忽略 ${rejected} 个不支持的文件（支持 JPG / PNG / WebP / AVIF / MP4 / MOV）`, 'error', 4200);
+    showToast(`已忽略 ${rejected} 个不支持的文件（支持 JPG / PNG / WebP / AVIF / HEIC / MP4 / MOV / M4V）`, 'error', 4200);
   }
   if (!accepted.length) return;
 
@@ -1375,7 +1655,7 @@ async function persistUserPhoto(item) {
   if (!state.photoPersistWarned) {
     state.photoPersistWarned = true;
     showToast(
-      '照片已载入，但本机存储空间不足或不可用；重新打开后这张照片可能需要重新选择。',
+      '素材已载入，但本机存储空间不足或不可用；重新打开后这个文件可能需要重新选择。',
       'info',
       5200,
     );
@@ -1385,7 +1665,7 @@ async function persistUserPhoto(item) {
 function createStoredImageItem(record) {
   let file;
   try {
-    file = new File([record.blob], record.name || '照片', {
+    file = new File([record.blob], record.name || '文件', {
       type: record.type || record.blob.type || '',
       lastModified: record.addedAt || Date.now(),
     });
@@ -1395,7 +1675,7 @@ function createStoredImageItem(record) {
   return {
     id: record.id,
     file,
-    name: record.name || file.name || '照片',
+    name: record.name || file.name || '文件',
     kind: isVideoFile(file) ? 'video' : 'image',
     url: URL.createObjectURL(record.blob),
     previewUrl: '',
@@ -1482,7 +1762,7 @@ async function prepareItem(item) {
     if (!item.isSample && !item.persisted) void persistUserPhoto(item);
   } catch (error) {
     if (!state.images.includes(item)) return;
-    console.error('无法读取照片', error);
+    console.error('无法读取素材', error);
     item.status = 'error';
     item.error = imageDecodeErrorMessage(item.file);
     showToast(`${item.error}：${item.name}`, 'error', 4600);
@@ -1794,7 +2074,7 @@ function openAddFieldsModal() {
   if (state.exporting) return;
   const item = getSelected();
   if (!item || item.status !== 'ready') {
-    showToast('照片读取完成后才能查看更多 EXIF 字段', 'info');
+    showToast('文件读取完成后才能查看更多 EXIF 字段', 'info');
     return;
   }
   const candidates = listExtraFieldCandidates(item.meta);
@@ -2346,6 +2626,11 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'board-keep-size':
+      mutateConfig((config) => {
+        config.board.keepOriginalSize = !config.board.keepOriginalSize;
+      }, { rerender: true });
+      break;
     case 'board-height-mode':
       if (['equal', 'info'].includes(value)) {
         mutateConfig((config) => {
@@ -2513,6 +2798,13 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'video-codec':
+      if (value === 'h264' || (value === 'hevc' && state.hevcAvailable)) {
+        mutateConfig((config) => {
+          config.output.videoCodec = value;
+        }, { rerender: true });
+      }
+      break;
     case 'mobile-tab':
       if (['layout', 'logo', 'elements', 'position', 'type', 'output'].includes(value)) {
         state.mobileTab = value;
@@ -2620,15 +2912,26 @@ function handleInspectorInput(event) {
     const section = input.closest('.panel-section');
     const valueNode = section?.querySelector(`[data-value-for="${path}"]`);
     if (valueNode) valueNode.textContent = formatSettingValue(format, value);
-    if (path === 'output.quality' && state.config.output.format !== 'png') {
-      const hint = section?.querySelector('.section-hint');
-      if (hint) {
-        hint.textContent = `${FORMATS[state.config.output.format].label} · ${formatSettingValue('quality', value)}%`;
+    if (path === 'output.quality') {
+      const current = getSelected();
+      const isVideo = current?.kind === 'video';
+      if (isVideo || state.config.output.format !== 'png') {
+        const hint = section?.querySelector('.section-hint');
+        if (hint) {
+          const label = isVideo
+            ? state.config.output.videoCodec === 'hevc'
+              ? 'H.265'
+              : 'H.264'
+            : FORMATS[state.config.output.format].label;
+          hint.textContent = `${label} · ${formatSettingValue('quality', value)}%`;
+        }
       }
     }
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
+    updateVideoOutputResolution();
+    scheduleVideoOutputPlan();
     return;
   }
 
@@ -3528,26 +3831,27 @@ function openExifModal() {
   const meta = item.meta;
 
   if (!meta?.hasExif) {
+    const isVideo = item.kind === 'video';
     openModal(`
       <div class="modal-backdrop" data-modal-backdrop>
         <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="exifModalTitle">
           <div class="modal-head">
             <div>
-              <div class="eyebrow">EXIF READER</div>
-              <h2 id="exifModalTitle">拍摄信息</h2>
-              <p>${esc(item.name)} 没有携带可读取的 EXIF 信息。</p>
+              <div class="eyebrow">${isVideo ? 'VIDEO INFO' : 'EXIF READER'}</div>
+              <h2 id="exifModalTitle">${isVideo ? '视频信息' : '拍摄信息'}</h2>
+              <p>${esc(item.name)} ${isVideo ? '是视频文件，工作台仅解析首帧、时长与画面尺寸。' : '没有携带可读取的 EXIF 信息。'}</p>
             </div>
             ${modalCloseButton()}
           </div>
           <div class="modal-body">
             <div class="empty-state">
               <span class="empty-icon">${icon('aperture', 26)}</span>
-              <b>没有可读取的 EXIF</b>
-              <p>照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名完成落•款。</p>
+              <b>${isVideo ? '视频文件不含 EXIF' : '没有可读取的 EXIF'}</b>
+              <p>${isVideo ? '你仍然可以手动选择品牌标识，或用自定义署名完成落•款。' : '照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名完成落•款。'}</p>
             </div>
           </div>
           <div class="modal-footer">
-            <span class="modal-footer-note">EXIF 仅在本机读取，不会上传</span>
+            <span class="modal-footer-note">${isVideo ? '文件信息仅在本机读取，不会上传' : 'EXIF 仅在本机读取，不会上传'}</span>
             <div class="modal-footer-actions">
               <button type="button" class="btn btn-quiet" data-action="close-modal">关闭</button>
               <button type="button" class="btn btn-primary" data-action="pick-logo">${icon('image', 15)}<span>手动选择标识</span></button>
@@ -3648,12 +3952,12 @@ function openResetModal() {
           <div>
             <div class="eyebrow">RESET</div>
             <h2 id="resetModalTitle">恢复默认样式？</h2>
-            <p>版式、元素、标识模式与纸张配色会回到初始状态。已添加的照片与自定义上传的标识不会被删除。</p>
+            <p>版式、元素、标识模式与纸张配色会回到初始状态。已添加的素材与自定义上传的标识不会被删除。</p>
           </div>
           ${modalCloseButton()}
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">当前模板会立即更新，并继续应用到之后添加的照片。</span>
+          <span class="modal-footer-note">当前模板会立即更新，并继续应用到之后添加的素材。</span>
           <div class="modal-footer-actions">
             <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
             <button type="button" class="btn btn-primary" data-action="reset-confirm">恢复默认</button>
@@ -4369,18 +4673,30 @@ async function exportVideoItem(item, { onProgress } = {}) {
       width: encodeWidth,
       height: encodeHeight,
       quality,
+      videoCodec: renderConfig.output?.videoCodec === 'hevc' ? 'hevc' : 'h264',
       onProgress,
-      renderFrame: (targetCanvas, frame) => {
+      renderFrame: (
+        targetCanvas,
+        frame,
+        outputWidth = encodeWidth,
+        outputHeight = encodeHeight,
+      ) => {
         paintToCanvas(sceneCanvas, frame, item.meta, renderConfig, logo);
-        if (targetCanvas.width !== encodeWidth || targetCanvas.height !== encodeHeight) {
-          targetCanvas.width = encodeWidth;
-          targetCanvas.height = encodeHeight;
+        if (targetCanvas.width !== outputWidth || targetCanvas.height !== outputHeight) {
+          targetCanvas.width = outputWidth;
+          targetCanvas.height = outputHeight;
         }
         const context = targetCanvas.getContext('2d', { alpha: false });
         context.setTransform(1, 0, 0, 1, 0, 0);
         context.fillStyle = '#000000';
-        context.fillRect(0, 0, encodeWidth, encodeHeight);
-        context.drawImage(sceneCanvas, 0, 0);
+        context.fillRect(0, 0, outputWidth, outputHeight);
+        context.drawImage(sceneCanvas, 0, 0, outputWidth, outputHeight);
+      },
+      workerRender: {
+        meta: item.meta,
+        config: renderConfig,
+        logo,
+        fonts: buildWorkerFontAssets(renderConfig, logo),
       },
     });
     return {
@@ -4388,9 +4704,17 @@ async function exportVideoItem(item, { onProgress } = {}) {
       filename: `${safeStem(item.name)}-watermark-${exportDateTag()}.mp4`,
       metadata: null,
       cleanup: result.cleanup,
-      warning: result.audioSkipped
-        ? '原视频的音频编码不受支持，已仅导出画面'
-        : '',
+      warning: [
+        result.audioSkipped ? '原视频的音频编码不受支持，已仅导出画面' : '',
+        result.downscaled
+          ? `当前设备的 ${result.videoCodec === 'hevc' ? 'H.265' : 'H.264'} 编码器不支持 ${result.requestedWidth}×${result.requestedHeight}，已按 ${result.width}×${result.height} 导出`
+          : '',
+        result.codecFallback
+          ? '当前设备不支持 H.265 / HEVC 编码，已改用 H.264 导出'
+          : '',
+      ]
+        .filter(Boolean)
+        .join('；'),
     };
   } finally {
     sceneCanvas.width = 0;
@@ -4523,6 +4847,7 @@ function setupSourceRepoLinks() {
   if (desktopLink) desktopLink.hidden = ANDROID_APP;
   const downloadLink = document.getElementById('webDownloadApp');
   if (downloadLink) downloadLink.hidden = ANDROID_APP || isTauriDesktopApp();
+  scheduleHeaderFolderLayout();
 }
 
 function openSourceRepository() {
@@ -4610,6 +4935,7 @@ function renderExportFolderControl() {
   control.title = name
     ? `当前导出目录：${name}（点击重新选择）`
     : '重新选择默认导出目录';
+  scheduleHeaderFolderLayout();
 }
 
 async function ensureDirectoryWritePermission(directory) {
@@ -4811,6 +5137,87 @@ async function writeBlobToFolder(directory, blob, filename) {
   await writable.close();
 }
 
+function setAndroidKeepScreenOn(active) {
+  const bridge = window.LuokuanAndroid;
+  if (!bridge || typeof bridge.setExportActive !== 'function') return false;
+  try {
+    bridge.setExportActive(Boolean(active));
+    return true;
+  } catch (error) {
+    console.warn('无法切换 Android 屏幕常亮', error);
+    return false;
+  }
+}
+
+function releaseWakeLockSentinel(sentinel) {
+  try {
+    const result = sentinel?.release?.();
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
+function requestExportWakeLock() {
+  if (!exportKeepAlive.active || exportKeepAlive.native) return;
+  if (document.visibilityState !== 'visible') return;
+  if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+  if (exportKeepAlive.wakeLock || exportKeepAlive.pending) return;
+  let request;
+  try {
+    request = navigator.wakeLock.request('screen');
+  } catch (error) {
+    console.warn('无法保持屏幕常亮', error);
+    return;
+  }
+  if (!request || typeof request.then !== 'function') return;
+  exportKeepAlive.pending = request;
+  request
+    .then((sentinel) => {
+      if (exportKeepAlive.pending === request) exportKeepAlive.pending = null;
+      if (!exportKeepAlive.active || exportKeepAlive.native) {
+        releaseWakeLockSentinel(sentinel);
+        return;
+      }
+      exportKeepAlive.wakeLock = sentinel;
+      sentinel?.addEventListener?.(
+        'release',
+        () => {
+          if (exportKeepAlive.wakeLock === sentinel) exportKeepAlive.wakeLock = null;
+          if (
+            exportKeepAlive.active &&
+            !exportKeepAlive.native &&
+            document.visibilityState === 'visible'
+          ) {
+            requestExportWakeLock();
+          }
+        },
+        { once: true },
+      );
+    })
+    .catch((error) => {
+      if (exportKeepAlive.pending === request) exportKeepAlive.pending = null;
+      console.warn('无法保持屏幕常亮', error);
+    });
+}
+
+function beginExportKeepAlive() {
+  if (exportKeepAlive.active) return;
+  exportKeepAlive.active = true;
+  exportKeepAlive.native = setAndroidKeepScreenOn(true);
+  if (!exportKeepAlive.native) requestExportWakeLock();
+}
+
+function endExportKeepAlive() {
+  if (!exportKeepAlive.active) return;
+  exportKeepAlive.active = false;
+  if (exportKeepAlive.native) setAndroidKeepScreenOn(false);
+  exportKeepAlive.native = false;
+  const lock = exportKeepAlive.wakeLock;
+  exportKeepAlive.wakeLock = null;
+  releaseWakeLockSentinel(lock);
+}
+
 async function triggerDownload(blob, filename, destination = null) {
   let target = destination;
   if (!target) {
@@ -4935,6 +5342,7 @@ async function exportCurrent() {
     return;
   }
   state.exporting = true;
+  beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
   try {
@@ -4960,8 +5368,9 @@ async function exportCurrent() {
     if (warning) showToast(warning, 'info', 5200);
   } catch (error) {
     console.error('导出失败', error);
-    showToast(`导出失败：${error.message || '请尝试其他格式或更小的照片'}`, 'error', 4800);
+    showToast(`导出失败：${error.message || '请尝试其他格式或更小的文件'}`, 'error', 4800);
   } finally {
+    endExportKeepAlive();
     hideExportProgress();
     state.exporting = false;
     renderStageChrome();
@@ -4977,6 +5386,7 @@ async function exportAll() {
     return;
   }
   state.exporting = true;
+  beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
   let entries = [];
@@ -5005,18 +5415,20 @@ async function exportAll() {
       if (result.warning) showToast(result.warning, 'info', 5200);
     } else {
       const used = new Set();
+      const warnings = new Set();
       for (let index = 0; index < readyItems.length; index += 1) {
         const item = readyItems[index];
         showExportProgress(`正在导出 ${index + 1} / ${readyItems.length}`, index, readyItems.length);
         try {
-          const { blob, filename, cleanup } = await exportMediaItem(item, {
+          const { blob, filename, cleanup, warning } = await exportMediaItem(item, {
             onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
           });
+          if (warning) warnings.add(warning);
           const name = uniqueEntryName(filename, used);
           entries.push({ name, blob });
           scheduleExportCleanup(cleanup, 300000);
         } catch (error) {
-          console.error('单张导出失败', item.name, error);
+          console.error('单个素材导出失败', item.name, error);
           failures.push(item.name);
         }
         showExportProgress(
@@ -5025,7 +5437,7 @@ async function exportAll() {
           readyItems.length,
         );
       }
-      if (!entries.length) throw new Error('没有照片成功导出');
+      if (!entries.length) throw new Error('没有素材成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
       const zip = await makeZipFromBlobs(entries);
       const savedZip = await triggerDownload(
@@ -5035,24 +5447,26 @@ async function exportAll() {
       );
       if (failures.length) {
         showToast(
-          `已导出 ${entries.length} 张，${failures.length} 张失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
+          `已导出 ${entries.length} 个，${failures.length} 个失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
           'info',
           5200,
         );
       } else {
         showToast(
           savedZip.status === 'folder'
-            ? `已将 ${entries.length} 张照片打包并保存到「${savedZip.folderName}」`
-            : `已将 ${entries.length} 张照片打包为 ZIP`,
+            ? `已将 ${entries.length} 个素材打包并保存到「${savedZip.folderName}」`
+            : `已将 ${entries.length} 个素材打包为 ZIP`,
           'success',
           4200,
         );
       }
+      if (warnings.size) showToast([...warnings].join('；'), 'info', 5200);
     }
   } catch (error) {
     console.error('批量导出失败', error);
     showToast(`批量导出失败：${error.message || '请重试'}`, 'error', 5000);
   } finally {
+    endExportKeepAlive();
     hideExportProgress();
     state.exporting = false;
     renderStageChrome();
@@ -5122,7 +5536,7 @@ async function loadSamplesIntoApp() {
     addFiles(files, { sample: true });
   } catch (error) {
     console.error('示例照片加载失败', error);
-    showToast('示例照片加载失败，请稍后重试或直接选择自己的照片', 'error', 4200);
+    showToast('示例照片加载失败，请稍后重试或直接选择自己的照片或视频', 'error', 4200);
   } finally {
     state.sampleLoading = false;
     syncSampleButtons();
@@ -5360,9 +5774,19 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveConfigNow();
+    if (document.visibilityState === 'hidden') {
+      saveConfigNow();
+      return;
+    }
+    requestExportWakeLock();
   });
-  window.addEventListener('pagehide', saveConfigNow);
+  window.addEventListener('pagehide', () => {
+    saveConfigNow();
+    endExportKeepAlive();
+  });
+  window.addEventListener('pageshow', () => {
+    if (state.exporting) beginExportKeepAlive();
+  });
 }
 
 function scheduleStageScale() {
@@ -5380,7 +5804,10 @@ function setupResizeObserver() {
     const observer = new ResizeObserver(scheduleStageScale);
     observer.observe(dom.stage);
   }
-  window.addEventListener('resize', scheduleStageScale);
+  window.addEventListener('resize', () => {
+    scheduleStageScale();
+    scheduleHeaderFolderLayout();
+  });
 }
 
 function setupAndroidFolderImport() {
@@ -5395,7 +5822,7 @@ function setupAndroidFolderImport() {
       return;
     }
     if (!Array.isArray(entries) || !entries.length) {
-      showToast('文件夹里没有可用的图片', 'info');
+      showToast('文件夹里没有可用的照片或视频', 'info');
       return;
     }
 
@@ -5441,8 +5868,8 @@ function setupAndroidFolderImport() {
     addFiles(files);
     showToast(
       skipped > 0
-        ? `已添加 ${files.length} 张照片，跳过 ${skipped} 个文件`
-        : `已添加 ${files.length} 张照片`,
+        ? `已添加 ${files.length} 个素材，跳过 ${skipped} 个文件`
+        : `已添加 ${files.length} 个素材`,
       'success',
       3200,
     );
@@ -5584,6 +6011,10 @@ function init() {
   initConfigHistory();
   renderLandingSpecimens();
   restoreUserPhotos();
+  scheduleHeaderFolderLayout();
+  if (document.fonts?.ready) {
+    document.fonts.ready.then(scheduleHeaderFolderLayout).catch(() => {});
+  }
 }
 
 init();
