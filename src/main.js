@@ -134,6 +134,7 @@ const dom = {
   workspace: $('#workspace'),
   stage: $('#stage'),
   headerSample: $('#headerSample'),
+  headerUploadDesktop: $('#headerUploadDesktop'),
   exportAllBtn: $('#exportAllBtn'),
   exportAllLabel: $('#exportAllLabel'),
   heroUpload: $('#heroUpload'),
@@ -4752,6 +4753,7 @@ function setupContentProtection() {
 
 function bindEvents() {
   dom.heroUpload.addEventListener('click', () => dom.fileInput.click());
+  dom.headerUploadDesktop?.addEventListener('click', () => dom.fileInput.click());
   dom.androidPick?.addEventListener('click', () => dom.fileInput.click());
   dom.railAdd.addEventListener('click', () => {
     if (!state.exporting) dom.fileInput.click();
@@ -5091,7 +5093,10 @@ function setupAndroidExitConfirmation() {
 
 function init() {
   if (ANDROID_APP) document.documentElement.classList.add('android-app');
-  if (isTauriDesktopApp()) document.documentElement.classList.add('desktop-app');
+  if (isTauriDesktopApp()) {
+    document.documentElement.classList.add('desktop-app');
+    if (dom.headerUploadDesktop) dom.headerUploadDesktop.hidden = false;
+  }
   if (!ANDROID_APP && !supportsFolderSelection()) {
     if (dom.heroFolder) dom.heroFolder.hidden = true;
     if (dom.railFolder) dom.railFolder.hidden = true;

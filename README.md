@@ -4,7 +4,9 @@
 
 一款**纯前端**的照片水印 Web App。
 
-![落•款首页](docs/screenshots/landing.png)
+![落•款网页端首页](docs/screenshots/landing.png)
+
+![落•款工作台（桌面模式）](docs/screenshots/workspace.png)
 
 ## 快速开始
 
@@ -27,6 +29,11 @@ npm run preview    # http://localhost:4173
 ## Android、桌面版
 
 ### Android
+
+| 首页 | 工作台 |
+| --- | --- |
+| <img src="docs/screenshots/landing-android.png" width="260" alt="Android 首页"> | <img src="docs/screenshots/workspace-android.png" width="260" alt="Android 工作台"> |
+
 最低系统要求：Android 10（API 29）
 
 本地重新生成安卓网页资源：
@@ -38,6 +45,11 @@ npm run build:android-web
 构建完成后，可直接用 Android Studio 打开 `android/` 目录进行原生构建。
 
 ### 桌面版
+
+| 首页 | 工作台 |
+| --- | --- |
+| ![桌面端首页](docs/screenshots/landing-desktop.png) | ![桌面端工作台](docs/screenshots/workspace-desktop.png) |
+
 支持 Windows、macOS、Linux 的 x64 / arm64
 
 本地构建需要 Rust 稳定版和对应平台的 Tauri 系统依赖：
