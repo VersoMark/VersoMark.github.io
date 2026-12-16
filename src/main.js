@@ -826,10 +826,26 @@ function addFolderFiles(files) {
 /* Views: header, rail, stage                                          */
 /* ------------------------------------------------------------------ */
 
+let headerMoveTimer = 0;
+
+function prepareHeaderMotion() {
+  const header = document.querySelector('.site-header');
+  if (!header || window.innerWidth <= 1520) return;
+  header.classList.add('is-moving');
+  // Force the starting width to be committed before data-view changes.
+  void header.offsetWidth;
+  window.clearTimeout(headerMoveTimer);
+  headerMoveTimer = window.setTimeout(() => {
+    header.classList.remove('is-moving');
+    headerMoveTimer = 0;
+  }, 480);
+}
+
 function updateView() {
   const hasImages = state.images.length > 0;
   const nextView = hasImages ? 'workspace' : 'landing';
   const changed = dom.app.dataset.view !== nextView;
+  if (changed && window.innerWidth > 1520) prepareHeaderMotion();
   dom.app.dataset.view = nextView;
   dom.landing.hidden = hasImages;
   dom.workspace.hidden = !hasImages;

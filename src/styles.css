@@ -178,10 +178,20 @@ textarea,
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  width: 100%;
+  width: min(1520px, 100%);
   height: 100%;
   margin: 0 auto;
   padding: 0 32px;
+}
+
+#app[data-view="workspace"] .site-header-inner {
+  width: 100%;
+}
+
+/* Enabled only while switching between landing and workspace. Window resizes
+   while already in the workspace stay instant. */
+.site-header.is-moving .site-header-inner {
+  transition: width 0.42s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 .brand {
