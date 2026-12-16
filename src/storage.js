@@ -64,6 +64,8 @@ export const DEFAULT_CONFIG = {
       name: '主元素组',
       x: 0,
       y: 100,
+      frameY: 50,
+      scale: 100,
       orientation: 'horizontal',
       align: 'left',
       collapsed: false,

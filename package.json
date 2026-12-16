@@ -1,7 +1,7 @@
 {
   "name": "luokuan-photo-watermark",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "type": "module",
   "description": "落•款 — 纯前端照片水印工坊",
   "scripts": {

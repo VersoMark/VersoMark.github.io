@@ -183,6 +183,8 @@ export function createMainGroup(activeOrder, position = null, options = {}) {
     name: MAIN_GROUP_NAME,
     x: clampPercent(position?.x, 0),
     y: clampPercent(position?.y, 100),
+    frameY: clampPercent(options.frameY, 50),
+    scale: 100,
     orientation: 'horizontal',
     align: ['left', 'center', 'right'].includes(options.defaultAlign)
       ? options.defaultAlign
@@ -292,6 +294,8 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       name,
       x: clampPercent(entry.x, isMain ? mainFallback.x : 50),
       y: clampPercent(entry.y, isMain ? mainFallback.y : 50),
+      frameY: clampPercent(entry.frameY, 50),
+      scale: Math.min(100, Math.max(20, clampPercent(entry.scale, 100))),
       orientation: entry.orientation === 'vertical' ? 'vertical' : 'horizontal',
       align: ['left', 'center', 'right'].includes(entry.align)
         ? entry.align
@@ -348,6 +352,8 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       name: MAIN_GROUP_NAME,
       x: clampPercent(mainFallback.x, 0),
       y: clampPercent(mainFallback.y, 100),
+      frameY: 50,
+      scale: 100,
       orientation: 'horizontal',
       align: defaultAlign,
       collapsed: false,

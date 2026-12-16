@@ -998,7 +998,7 @@ function drawBandContent(ctx, comp, config, meta, logo) {
         ? naturalParts.reduce((sum, part) => sum + part.height, 0) +
           Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2)
         : naturalParts.reduce((max, part) => Math.max(max, part.height), 0);
-    const fit = Math.max(
+    const baseFit = Math.max(
       0.25,
       Math.min(
         1,
@@ -1006,6 +1006,9 @@ function drawBandContent(ctx, comp, config, meta, logo) {
         availV / Math.max(1, naturalHeight),
       ),
     );
+    // Each group can be proportionally reduced without changing other groups.
+    const groupScale = clamp(Number(group.scale) || 100, 20, 100) / 100;
+    const fit = Math.max(0.05, baseFit * groupScale);
     const partGap = base.secondary * fit * 0.8;
     const separatorWidth = Math.max(1, base.secondary * fit * 0.08);
     const measuredParts = parts.map((part) => measurePart(part, fit));
@@ -1046,8 +1049,16 @@ function drawBandContent(ctx, comp, config, meta, logo) {
     const slackU = Math.max(0, availU - layout.contentW);
     const slackV = Math.max(0, availV - layout.contentH);
     const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
+    const groupScale = clamp(Number(group.scale) || 100, 20, 100);
+    const frameYEnabled = config.style === 'frame' && groupScale < 100;
     const yPct =
-      config.style === 'frame' ? 0.5 : clamp(Number(group.y) || 0, 0, 100) / 100;
+      config.style === 'frame' && !frameYEnabled
+        ? 0.5
+        : clamp(
+            Number(config.style === 'frame' ? group.frameY : group.y) || 0,
+            0,
+            100,
+          ) / 100;
     const box = {
       x: pads.u + xPct * slackU,
       y: pads.v + yPct * slackV,

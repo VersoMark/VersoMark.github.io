@@ -6279,6 +6279,15 @@ a.brand:focus:not(:focus-visible),
   outline: none;
   box-shadow: 0 0 0 2px rgba(33, 31, 27, 0.06);
 }
+.group-card.is-y-locked .quick-pos:not([data-y="50"]) {
+  display: none;
+}
+.group-card.is-y-locked .group-percent-y {
+  display: none;
+}
+.group-scale-input {
+  margin: 0 0 2px;
+}
 .group-tokens {
   display: flex;
   flex-wrap: wrap;

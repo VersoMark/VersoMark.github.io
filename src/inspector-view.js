@@ -830,6 +830,12 @@ function groupPercent(value, fallback = 0) {
   return String(Math.round(safe * 10) / 10);
 }
 
+function groupScalePercent(value, fallback = 100) {
+  const number = Number(value);
+  const safe = Number.isFinite(number) ? Math.min(100, Math.max(20, number)) : fallback;
+  return String(Math.round(safe * 10) / 10);
+}
+
 function groupTokenHtml(config, group, token, catalog) {
   if (token.type === 'break') {
     return `
@@ -934,14 +940,18 @@ function positionSection(config, meta) {
       const isMain = group.id === 'main';
       const tokens = Array.isArray(group.tokens) ? group.tokens : [];
       const chips = tokens.map((token) => groupTokenHtml(config, group, token, catalog)).join('');
-      const quickPositionList = isFrame
-        ? QUICK_POSITIONS.filter(([, , y]) => y === 50)
-        : QUICK_POSITIONS;
+      const groupScale = Number(groupScalePercent(group.scale));
+      const frameYEnabled = isFrame && groupScale < 100;
+      const activeY = isFrame
+        ? frameYEnabled
+          ? Number(group.frameY) || 0
+          : 50
+        : Number(group.y) || 0;
+      const quickPositionList = QUICK_POSITIONS;
       const quickButtons = quickPositionList.map(([label, x, y]) => {
-        const active = isFrame
-          ? Math.abs((Number(group.x) || 0) - x) < 0.05
-          : Math.abs((Number(group.x) || 0) - x) < 0.05 &&
-            Math.abs((Number(group.y) || 0) - y) < 0.05;
+        const active =
+          Math.abs((Number(group.x) || 0) - x) < 0.05 &&
+          Math.abs(activeY - y) < 0.05;
         return `<button type="button" class="quick-pos${active ? ' is-active' : ''}" data-action="group-position" data-group-id="${esc(group.id)}" data-x="${x}" data-y="${y}" title="放到${label}" aria-label="放到${label}" aria-pressed="${active}"><span>${label}</span></button>`;
       }).join('');
       const tokenCount = tokens.filter((token) => token.type === 'element').length;
@@ -973,7 +983,7 @@ function positionSection(config, meta) {
           )
         : '';
       return `
-        <section class="group-card${collapsed ? ' is-collapsed' : ''}" data-group-card="${esc(group.id)}">
+        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}" data-group-card="${esc(group.id)}">
           <div class="group-card-head">
             <div class="group-card-title">
               <span class="group-index">${String(index + 1).padStart(2, '0')}</span>
@@ -997,27 +1007,28 @@ function positionSection(config, meta) {
           <div class="group-card-body">
           <div class="group-quick">
             <div class="group-quick-head">
-              <span>${isFrame ? '水平位置' : '快捷定位'}</span>
-              <span class="group-coordinates">${isFrame ? `X ${groupPercent(group.x)}%` : `X ${groupPercent(group.x)}% · Y ${groupPercent(group.y)}%`}</span>
+              <span>${isFrame && !frameYEnabled ? '水平位置' : '快捷定位'}</span>
+              <span class="group-coordinates">${isFrame && !frameYEnabled ? `X ${groupPercent(group.x)}%` : `X ${groupPercent(group.x)}% · Y ${groupPercent(activeY)}%`}</span>
             </div>
             <div class="group-quick-grid" role="group" aria-label="快捷定位">${quickButtons}</div>
-            <div class="group-percent-row${isFrame ? ' is-single' : ''}">
+            <div class="group-percent-row">
               <label class="group-percent">
                 <span>X</span>
                 <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(group.x)}" data-group-id="${esc(group.id)}" data-group-axis="x" aria-label="元素组 X 位置百分比">
                 <span>%</span>
               </label>
-              ${
-                isFrame
-                  ? ''
-                  : `<label class="group-percent">
+              <label class="group-percent group-percent-y">
                 <span>Y</span>
-                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(group.y)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比">
+                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(activeY)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比"${isFrame && !frameYEnabled ? ' disabled' : ''}>
                 <span>%</span>
-              </label>`
-              }
+              </label>
             </div>
           </div>
+          <div class="field-row group-scale-row">
+            <label>等比缩小</label>
+            <span class="value" data-group-scale-value="${esc(group.id)}">${groupScale}%</span>
+          </div>
+          <input class="group-scale-input" type="range" min="20" max="100" step="1" value="${groupScale}" data-group-id="${esc(group.id)}" data-group-prop="scale" aria-label="元素组等比缩小">
           ${
             showPlacement
               ? `<div class="field-row group-placement-row">
@@ -1090,7 +1101,7 @@ function positionSection(config, meta) {
       <div class="group-toolbar">
         <p class="help">${
           isFrame
-            ? '垂直居中，只调水平位置。'
+            ? '默认垂直居中；等比缩小低于 100% 后可调整 Y 轴位置。'
             : isBoard
               ? canChooseBoardSide
                 ? '上下等高；非主元素组可选择上方或下方。'

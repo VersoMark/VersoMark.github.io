@@ -1836,23 +1836,28 @@ function updateGroupPositionUi(groupId, { updateInputs = true } = {}) {
   if (!card) return;
   const isFrame = state.config.style === 'frame';
   const x = Number(group.x) || 0;
-  const y = Number(group.y) || 0;
+  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
+  const yLocked = isFrame && scale >= 100;
+  const y = isFrame ? (yLocked ? 50 : Number(group.frameY) || 0) : Number(group.y) || 0;
+  card.classList.toggle('is-y-locked', yLocked);
   card.querySelectorAll('.quick-pos').forEach((button) => {
-    const active = isFrame
-      ? Math.abs(x - Number(button.dataset.x)) < 0.05
-      : Math.abs(x - Number(button.dataset.x)) < 0.05 && Math.abs(y - Number(button.dataset.y)) < 0.05;
+    const active =
+      Math.abs(x - Number(button.dataset.x)) < 0.05 &&
+      Math.abs(y - Number(button.dataset.y)) < 0.05;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
   const coords = card.querySelector('.group-coordinates');
   if (coords) {
-    coords.textContent = isFrame
+    coords.textContent = yLocked
       ? `X ${formatGroupPosition(x)}%`
       : `X ${formatGroupPosition(x)}% · Y ${formatGroupPosition(y)}%`;
   }
   if (updateInputs) {
     card.querySelectorAll('.group-percent-input').forEach((input) => {
-      input.value = formatGroupPosition(input.dataset.groupAxis === 'x' ? x : y);
+      const axis = input.dataset.groupAxis === 'x' ? 'x' : 'y';
+      input.value = formatGroupPosition(axis === 'x' ? x : y);
+      input.disabled = axis === 'y' && yLocked;
     });
   }
 }
@@ -1876,6 +1881,8 @@ function addElementGroup() {
         name: `元素组 ${number}`,
         x: 50,
         y: 50,
+        frameY: 50,
+        scale: 100,
         orientation: 'horizontal',
         align: 'left',
         collapsed: false,
@@ -2326,7 +2333,12 @@ function handleInspectorClick(event) {
             const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
             if (!group) return;
             group.x = clamp(x, 0, 100);
-            if (config.style !== 'frame') group.y = clamp(y, 0, 100);
+            if (config.style === 'frame') {
+              const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
+              if (scale < 100) group.frameY = clamp(y, 0, 100);
+            } else {
+              group.y = clamp(y, 0, 100);
+            }
           }, { rerender: true });
         }
       }
@@ -2470,6 +2482,24 @@ function handleInspectorInput(event) {
     return;
   }
 
+  if (input.dataset.groupId && input.dataset.groupProp === 'scale') {
+    const group = (state.config.elementGroups || []).find(
+      (entry) => entry.id === input.dataset.groupId,
+    );
+    if (!group) return;
+    const scale = Math.min(100, Math.max(20, Number(input.value) || 100));
+    group.scale = Math.round(scale * 10) / 10;
+    const valueNode = input
+      .closest('.group-card')
+      ?.querySelector(`[data-group-scale-value="${group.id}"]`);
+    if (valueNode) valueNode.textContent = `${group.scale}%`;
+    updateGroupPositionUi(group.id, { updateInputs: true });
+    state.configVersion += 1;
+    saveConfigSoon();
+    schedulePreviewIfReady();
+    return;
+  }
+
   if (input.dataset.groupId && input.dataset.groupAxis) {
     const group = (state.config.elementGroups || []).find(
       (entry) => entry.id === input.dataset.groupId,
@@ -2478,8 +2508,14 @@ function handleInspectorInput(event) {
     if (input.value === '') return;
     const value = Number(input.value);
     if (!Number.isFinite(value)) return;
-    if (state.config.style === 'frame' && input.dataset.groupAxis === 'y') return;
-    group[input.dataset.groupAxis] = clamp(value, 0, 100);
+    const isFrame = state.config.style === 'frame';
+    const frameYEnabled = isFrame && Math.min(100, Math.max(20, Number(group.scale) || 100)) < 100;
+    if (isFrame && input.dataset.groupAxis === 'y') {
+      if (!frameYEnabled) return;
+      group.frameY = clamp(value, 0, 100);
+    } else {
+      group[input.dataset.groupAxis] = clamp(value, 0, 100);
+    }
     updateGroupPositionUi(group.id, { updateInputs: false });
     state.configVersion += 1;
     saveConfigSoon();
@@ -2930,7 +2966,10 @@ function handleDragStart(event) {
     startU: targetLocal.u,
     startV: targetLocal.v,
     startX: Number(group.x) || 0,
-    startY: Number(group.y) || 0,
+    startY:
+      state.config.style === 'frame'
+        ? Number(group.frameY) || 50
+        : Number(group.y) || 0,
     slackU: Math.max(0, (target.availU ?? layout.availU) - target.w),
     slackV: Math.max(0, (target.availV ?? layout.availV) - target.h),
     comp: target.comp || preview.comp,
@@ -2968,19 +3007,30 @@ function handleDragMove(event) {
     drag.slackU > 0.01
       ? clamp(drag.startX + ((local.u - drag.startU) / drag.slackU) * 100, 0, 100)
       : drag.startX;
-  const nextY =
-    state.config.style === 'frame'
-      ? drag.startY
-      : drag.slackV > 0.01
-        ? clamp(drag.startY + ((local.v - drag.startV) / drag.slackV) * 100, 0, 100)
-        : drag.startY;
+  const isFrame = state.config.style === 'frame';
+  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
+  const frameYEnabled = isFrame && scale < 100;
+  const nextY = isFrame && !frameYEnabled
+    ? drag.startY
+    : drag.slackV > 0.01
+      ? clamp(drag.startY + ((local.v - drag.startV) / drag.slackV) * 100, 0, 100)
+      : drag.startY;
   const roundedX = Math.round(nextX * 10) / 10;
   const roundedY = Math.round(nextY * 10) / 10;
-  if (Math.abs(roundedX - (Number(group.x) || 0)) < 0.05 && Math.abs(roundedY - (Number(group.y) || 0)) < 0.05) {
+  const currentY = isFrame
+    ? frameYEnabled
+      ? Number(group.frameY) || 0
+      : drag.startY
+    : Number(group.y) || 0;
+  if (Math.abs(roundedX - (Number(group.x) || 0)) < 0.05 && Math.abs(roundedY - currentY) < 0.05) {
     return;
   }
   group.x = roundedX;
-  group.y = roundedY;
+  if (isFrame) {
+    if (frameYEnabled) group.frameY = roundedY;
+  } else {
+    group.y = roundedY;
+  }
   state.configVersion += 1;
   saveConfigSoon();
   updateGroupPositionUi(group.id);
