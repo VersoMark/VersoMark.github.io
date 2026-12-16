@@ -29,8 +29,11 @@
   --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.15'/%3E%3C/svg%3E");
 }
 
+/* Do not let Android/iOS draw the transient blue tap flash. The app has its
+   own hover, pressed and keyboard-focus treatments. */
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -122,6 +125,12 @@ textarea,
   outline-offset: 2px;
 }
 
+/* Mouse/touch clicks should not leave a browser-default blue focus ring;
+   keyboard navigation still uses the accent focus ring above. */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .icon-slot {
   display: inline-flex;
   align-items: center;
@@ -211,14 +220,6 @@ textarea,
 
 a.brand[href] {
   cursor: pointer;
-}
-
-/* Navigation elements should only use the app's own hover/focus treatment,
-   not the platform's transient blue tap highlight. */
-a.brand,
-.source-repo-link,
-.header-download-app {
-  -webkit-tap-highlight-color: transparent;
 }
 
 a.brand[href]:hover .brand-name,
@@ -7192,14 +7193,6 @@ html.desktop-app #heroSample {
   display: none;
 }
 
-@media (max-width: 460px) {
-  /* The busy label is wider than "导出视频". Let the button grow into the
-     right padding during export instead of pushing the title left. */
-  #exportAllBtn[aria-busy="true"] {
-    margin-right: -12px;
-  }
-}
-
 @media (max-width: 380px) {
   .brand-sub {
     display: none;
@@ -7210,9 +7203,6 @@ html.desktop-app #heroSample {
     padding: 0 12px;
   }
 
-  #exportAllBtn[aria-busy="true"] {
-    margin-right: -10px;
-  }
 }
 
 @media (max-width: 340px) {

@@ -154,6 +154,7 @@ const dom = {
   headerSample: $('#headerSample'),
   headerUploadDesktop: $('#headerUploadDesktop'),
   exportAllBtn: $('#exportAllBtn'),
+  exportAllIcon: $('#exportAllIcon'),
   exportAllLabel: $('#exportAllLabel'),
   exportFolderReset: $('#exportFolderReset'),
   heroUpload: $('#heroUpload'),
@@ -245,6 +246,7 @@ const state = {
   hevcAvailable: null,
   videoPlan: null,
   videoPlanToken: 0,
+  exportAbort: null,
 };
 
 let saveTimer = 0;
@@ -1003,14 +1005,14 @@ function renderExportControls() {
   const hasVideo = readyItems.some((item) => item.kind === 'video');
   const singleReady = readyCount === 1 ? readyItems[0] : null;
   let label = singleReady?.kind === 'video' ? '导出视频' : '导出照片';
-  if (state.exporting) label = '正在导出…';
+  if (state.exporting) label = '取消导出';
   else if (loading) label = '处理中…';
   else if (readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
 
   dom.exportAllLabel.textContent = label;
-  dom.exportAllBtn.disabled = state.exporting || loading || readyCount === 0;
+  dom.exportAllBtn.disabled = state.exporting ? false : loading || readyCount === 0;
   dom.exportAllBtn.title = state.exporting
-    ? '正在导出'
+    ? '取消导出'
     : loading
       ? '文件仍在读取中'
       : readyCount > 1
@@ -1021,6 +1023,11 @@ function renderExportControls() {
             : '导出照片'
           : '添加照片或视频后可导出';
   dom.exportAllBtn.setAttribute('aria-busy', String(state.exporting));
+  if (dom.exportAllIcon) {
+    const iconName = state.exporting ? 'x' : 'archive';
+    dom.exportAllIcon.dataset.icon = iconName;
+    dom.exportAllIcon.innerHTML = icon(iconName, 16);
+  }
   scheduleHeaderFolderLayout();
 
   const current = getSelected();
@@ -4580,6 +4587,34 @@ function uniqueEntryName(filename, used) {
   return candidate;
 }
 
+function createExportAbortError() {
+  if (typeof DOMException === 'function') {
+    return new DOMException('已取消导出', 'AbortError');
+  }
+  const error = new Error('已取消导出');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfExportAborted(signal) {
+  if (signal?.aborted) throw createExportAbortError();
+}
+
+function isExportAbortedError(error) {
+  return error?.name === 'AbortError' || /已取消/.test(String(error?.message || ''));
+}
+
+function cancelExport() {
+  const controller = state.exportAbort;
+  if (!state.exporting || !controller || controller.signal.aborted) return;
+  controller.abort();
+  if (dom.exportProgress && !dom.exportProgress.hidden) {
+    dom.exportProgressText.textContent = '正在取消导出…';
+    dom.exportProgressBar.style.width = '0%';
+  }
+  showToast('正在取消导出…', 'info', 1800);
+}
+
 function canvasToBlob(canvas, mime, quality) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -4594,11 +4629,13 @@ function canvasToBlob(canvas, mime, quality) {
 }
 
 async function exportMediaItem(item, options = {}) {
+  throwIfExportAborted(options.signal);
   if (item.kind === 'video') return exportVideoItem(item, options);
-  return exportImageItem(item);
+  return exportImageItem(item, options);
 }
 
-async function exportImageItem(item) {
+async function exportImageItem(item, { signal = null } = {}) {
+  throwIfExportAborted(signal);
   normalizeElementGroups(state.config);
   const output = state.config.output;
   const format = FORMATS[output.format] || FORMATS.jpeg;
@@ -4608,13 +4645,17 @@ async function exportImageItem(item) {
   const handle = await decodeImageFile(item.file);
   let canvas = null;
   try {
+    throwIfExportAborted(signal);
     let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
     await ensureFieldFontsLoaded(renderConfig);
+    throwIfExportAborted(signal);
     const logo = await loadLogoAsset(item.meta, renderConfig);
+    throwIfExportAborted(signal);
     renderConfig = {
       ...renderConfig,
       _patternImages: await loadPatternImages(renderConfig),
     };
+    throwIfExportAborted(signal);
     canvas = document.createElement('canvas');
     const { width: outputW, height: outputH } = paintToCanvas(
       canvas,
@@ -4624,12 +4665,14 @@ async function exportImageItem(item) {
       logo,
     );
     let blob = await canvasToBlob(canvas, format.mime, quality);
+    throwIfExportAborted(signal);
     let metadata = null;
     // Metadata is never converted between containers. Only a same-format
     // export may carry over the EXIF / GPS blocks from the original file.
     const sourceFormat = formatKeyFromMime(item.meta?.mime || item.file?.type, item.name);
     const sameFormat = Boolean(sourceFormat && sourceFormat === output.format);
     if (sameFormat && (keepExif || keepGps)) {
+      throwIfExportAborted(signal);
       const metadataOptions = { keepExif, keepGps, width: outputW, height: outputH };
       metadata =
         output.format === 'jpeg'
@@ -4639,6 +4682,7 @@ async function exportImageItem(item) {
             : await addWebpMetadata(blob, item.file, metadataOptions);
       blob = metadata.blob;
     }
+    throwIfExportAborted(signal);
     const filename = `${safeStem(item.name)}-watermark-${exportDateTag()}.${format.ext}`;
     return { blob, filename, metadata };
   } finally {
@@ -4650,21 +4694,26 @@ async function exportImageItem(item) {
   }
 }
 
-async function exportVideoItem(item, { onProgress } = {}) {
+async function exportVideoItem(item, { onProgress, signal = null } = {}) {
+  throwIfExportAborted(signal);
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
   }
   const handle = await decodeVideoPreview(item.file);
   const sceneCanvas = document.createElement('canvas');
   try {
+    throwIfExportAborted(signal);
     let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
     await ensureFieldFontsLoaded(renderConfig);
+    throwIfExportAborted(signal);
     const logo = await loadLogoAsset(item.meta, renderConfig);
     renderConfig = {
       ...renderConfig,
       _patternImages: await loadPatternImages(renderConfig),
     };
+    throwIfExportAborted(signal);
     const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);
+    throwIfExportAborted(signal);
     const encodeWidth = probe.width + (probe.width % 2);
     const encodeHeight = probe.height + (probe.height % 2);
     const quality = clampNumber(state.config.output?.quality, 0.6, 1);
@@ -4675,6 +4724,7 @@ async function exportVideoItem(item, { onProgress } = {}) {
       quality,
       videoCodec: renderConfig.output?.videoCodec === 'hevc' ? 'hevc' : 'h264',
       onProgress,
+      signal,
       renderFrame: (
         targetCanvas,
         frame,
@@ -4732,14 +4782,16 @@ function readBlobAsDataUrl(blob) {
   });
 }
 
-async function streamBlobChunks(blob, writeChunk) {
+async function streamBlobChunks(blob, writeChunk, signal = null) {
   // Keep each bridge call small. A 1 MB slice turns into roughly 1.33 MB of
   // base64 text, avoiding a single huge IPC payload and copying the output
   // through the JavaScript heap one chunk at a time.
   const chunkSize = 1024 * 1024;
   for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    throwIfExportAborted(signal);
     const part = blob.slice(offset, Math.min(blob.size, offset + chunkSize));
     const dataUrl = await readBlobAsDataUrl(part);
+    throwIfExportAborted(signal);
     const comma = dataUrl.indexOf(',');
     const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
     if (!payload) throw new Error('导出文件分块读取失败');
@@ -4747,7 +4799,7 @@ async function streamBlobChunks(blob, writeChunk) {
   }
 }
 
-async function saveBlobToAndroidChunked(blob, filename, mime) {
+async function saveBlobToAndroidChunked(blob, filename, mime, signal = null) {
   const bridge = window.LuokuanAndroid;
   if (
     !bridge ||
@@ -4757,13 +4809,19 @@ async function saveBlobToAndroidChunked(blob, filename, mime) {
   ) {
     return null;
   }
+  throwIfExportAborted(signal);
   if (!bridge.beginStreamFile(filename, mime)) return false;
   try {
-    await streamBlobChunks(blob, (payload) => {
-      if (!bridge.writeStreamChunk(payload)) {
-        throw new Error('Android 分块写入失败');
-      }
-    });
+    await streamBlobChunks(
+      blob,
+      (payload) => {
+        if (!bridge.writeStreamChunk(payload)) {
+          throw new Error('Android 分块写入失败');
+        }
+      },
+      signal,
+    );
+    throwIfExportAborted(signal);
     return Boolean(bridge.finishStreamFile());
   } catch (error) {
     try {
@@ -4771,12 +4829,13 @@ async function saveBlobToAndroidChunked(blob, filename, mime) {
     } catch {
       /* ignore */
     }
+    if (isExportAbortedError(error) || signal?.aborted) throw error;
     console.warn('Android 分块保存失败', error);
     return false;
   }
 }
 
-async function saveBlobToTauriChunked(blob, filename, destination) {
+async function saveBlobToTauriChunked(blob, filename, destination, signal = null) {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== 'function') return false;
   const invoke = (command, args) => internals.invoke(command, args);
@@ -4800,9 +4859,12 @@ async function saveBlobToTauriChunked(blob, filename, destination) {
     return false;
   }
   try {
-    await streamBlobChunks(blob, (data) =>
-      invoke('write_stream_chunk', { data }),
+    await streamBlobChunks(
+      blob,
+      (data) => invoke('write_stream_chunk', { data }),
+      signal,
     );
+    throwIfExportAborted(signal);
     await invoke('finish_stream_file', {});
     return true;
   } catch (error) {
@@ -5130,11 +5192,22 @@ async function reselectExportFolder() {
   }
 }
 
-async function writeBlobToFolder(directory, blob, filename) {
+async function writeBlobToFolder(directory, blob, filename, signal = null) {
+  throwIfExportAborted(signal);
   const fileHandle = await directory.getFileHandle(filename, { create: true });
   const writable = await fileHandle.createWritable();
-  await writable.write(blob);
-  await writable.close();
+  try {
+    await writable.write(blob);
+    throwIfExportAborted(signal);
+    await writable.close();
+  } catch (error) {
+    try {
+      await writable.abort();
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  }
 }
 
 function setAndroidKeepScreenOn(active) {
@@ -5218,7 +5291,8 @@ function endExportKeepAlive() {
   releaseWakeLockSentinel(lock);
 }
 
-async function triggerDownload(blob, filename, destination = null) {
+async function triggerDownload(blob, filename, destination = null, signal = null) {
+  throwIfExportAborted(signal);
   let target = destination;
   if (!target) {
     target = window.LuokuanAndroid && typeof window.LuokuanAndroid.saveFile === 'function'
@@ -5232,13 +5306,17 @@ async function triggerDownload(blob, filename, destination = null) {
       blob,
       filename,
       blob.type || (/\.mp4$/i.test(filename) ? 'video/mp4' : 'application/octet-stream'),
+      signal,
     );
     if (chunked === true) return { status: 'android' };
     if (chunked === false && androidBridge?.beginStreamFile) {
+      throwIfExportAborted(signal);
       throw new Error('保存到下载目录失败');
     }
     if (androidBridge && typeof androidBridge.saveFile === 'function') {
+      throwIfExportAborted(signal);
       const dataUrl = await readBlobAsDataUrl(blob);
+      throwIfExportAborted(signal);
       const comma = dataUrl.indexOf(',');
       const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
       if (!payload) throw new Error('导出文件为空');
@@ -5254,12 +5332,14 @@ async function triggerDownload(blob, filename, destination = null) {
 
   if (target.type === 'folder') {
     try {
-      await writeBlobToFolder(target.directory, blob, filename);
+      throwIfExportAborted(signal);
+      await writeBlobToFolder(target.directory, blob, filename, signal);
       return {
         status: 'folder',
         folderName: target.directory?.name || '所选文件夹',
       };
     } catch (error) {
+      if (isExportAbortedError(error) || signal?.aborted) throw error;
       // The browser exposed the API but writing failed; keep the export usable.
       console.warn('Saving to the selected folder failed, falling back to download.', error);
     }
@@ -5270,7 +5350,8 @@ async function triggerDownload(blob, filename, destination = null) {
   }
 
   if (isTauriDesktopApp()) {
-    const saved = await saveBlobToTauriChunked(blob, filename, target);
+    throwIfExportAborted(signal);
+    const saved = await saveBlobToTauriChunked(blob, filename, target, signal);
     if (saved) {
       return target.type === 'tauri-folder'
         ? { status: 'folder', folderName: target.folderName || '所选文件夹' }
@@ -5278,6 +5359,7 @@ async function triggerDownload(blob, filename, destination = null) {
     }
   }
 
+  throwIfExportAborted(signal);
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -5341,7 +5423,11 @@ async function exportCurrent() {
     showToast('请先选择一个已读取的文件', 'info');
     return;
   }
+  const abortController = new AbortController();
+  const signal = abortController.signal;
+  state.exportAbort = abortController;
   state.exporting = true;
+  let cleanup = null;
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
@@ -5351,25 +5437,39 @@ async function exportCurrent() {
       showToast('已取消保存', 'info', 2400);
       return;
     }
+    throwIfExportAborted(signal);
     if (item.kind === 'video') {
       showExportProgress('正在解析视频…', 0, 0);
     }
-    const { blob, filename, warning, cleanup } = await exportMediaItem(item, {
-      onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+    const exported = await exportMediaItem(item, {
+      signal,
+      onProgress: (done, total) => {
+        if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
+      },
     });
-    const result = await triggerDownload(blob, filename, destination);
+    cleanup = exported.cleanup;
+    throwIfExportAborted(signal);
+    const result = await triggerDownload(exported.blob, exported.filename, destination, signal);
     scheduleExportCleanup(cleanup, result.status === 'android' ? 0 : 300000);
+    cleanup = null;
     showToast(
       result.status === 'folder'
         ? `已保存到「${result.folderName}」`
-        : `已导出 ${filename}`,
+        : `已导出 ${exported.filename}`,
       'success',
     );
-    if (warning) showToast(warning, 'info', 5200);
+    if (exported.warning) showToast(exported.warning, 'info', 5200);
   } catch (error) {
-    console.error('导出失败', error);
-    showToast(`导出失败：${error.message || '请尝试其他格式或更小的文件'}`, 'error', 4800);
+    if (isExportAbortedError(error) || signal.aborted) {
+      console.info('导出已取消');
+      showToast('已取消导出', 'info', 2400);
+    } else {
+      console.error('导出失败', error);
+      showToast(`导出失败：${error.message || '请尝试其他格式或更小的文件'}`, 'error', 4800);
+    }
   } finally {
+    if (cleanup) scheduleExportCleanup(cleanup, 0);
+    if (state.exportAbort === abortController) state.exportAbort = null;
     endExportKeepAlive();
     hideExportProgress();
     state.exporting = false;
@@ -5385,7 +5485,11 @@ async function exportAll() {
     showToast('还没有可导出的文件', 'info');
     return;
   }
+  const abortController = new AbortController();
+  const signal = abortController.signal;
+  state.exportAbort = abortController;
   state.exporting = true;
+  let singleCleanup = null;
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
@@ -5397,53 +5501,78 @@ async function exportAll() {
       showToast('已取消保存', 'info', 2400);
       return;
     }
+    throwIfExportAborted(signal);
     if (readyItems.length === 1) {
       if (readyItems[0].kind === 'video') {
         showExportProgress('正在解析视频…', 0, 0);
       }
-      const result = await exportMediaItem(readyItems[0], {
-        onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+      const exported = await exportMediaItem(readyItems[0], {
+        signal,
+        onProgress: (done, total) => {
+          if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
+        },
       });
-      const saved = await triggerDownload(result.blob, result.filename, destination);
-      scheduleExportCleanup(result.cleanup, saved.status === 'android' ? 0 : 300000);
+      singleCleanup = exported.cleanup;
+      throwIfExportAborted(signal);
+      const saved = await triggerDownload(
+        exported.blob,
+        exported.filename,
+        destination,
+        signal,
+      );
+      scheduleExportCleanup(singleCleanup, saved.status === 'android' ? 0 : 300000);
+      singleCleanup = null;
       showToast(
         saved.status === 'folder'
           ? `已保存到「${saved.folderName}」`
-          : `已导出 ${result.filename}`,
+          : `已导出 ${exported.filename}`,
         'success',
       );
-      if (result.warning) showToast(result.warning, 'info', 5200);
+      if (exported.warning) showToast(exported.warning, 'info', 5200);
     } else {
       const used = new Set();
       const warnings = new Set();
       for (let index = 0; index < readyItems.length; index += 1) {
+        throwIfExportAborted(signal);
         const item = readyItems[index];
         showExportProgress(`正在导出 ${index + 1} / ${readyItems.length}`, index, readyItems.length);
         try {
-          const { blob, filename, cleanup, warning } = await exportMediaItem(item, {
-            onProgress: (done, total) => showExportProgress('正在为视频加水印', done, total),
+          const exported = await exportMediaItem(item, {
+            signal,
+            onProgress: (done, total) => {
+              if (!signal.aborted) showExportProgress('正在为视频加水印', done, total);
+            },
           });
-          if (warning) warnings.add(warning);
-          const name = uniqueEntryName(filename, used);
-          entries.push({ name, blob });
-          scheduleExportCleanup(cleanup, 300000);
+          if (signal.aborted) {
+            scheduleExportCleanup(exported.cleanup, 0);
+            throw createExportAbortError();
+          }
+          if (exported.warning) warnings.add(exported.warning);
+          const name = uniqueEntryName(exported.filename, used);
+          entries.push({ name, blob: exported.blob });
+          scheduleExportCleanup(exported.cleanup, 300000);
         } catch (error) {
+          if (isExportAbortedError(error) || signal.aborted) throw createExportAbortError();
           console.error('单个素材导出失败', item.name, error);
           failures.push(item.name);
         }
+        throwIfExportAborted(signal);
         showExportProgress(
           `正在导出 ${index + 1} / ${readyItems.length}`,
           index + 1,
           readyItems.length,
         );
       }
+      throwIfExportAborted(signal);
       if (!entries.length) throw new Error('没有素材成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
-      const zip = await makeZipFromBlobs(entries);
+      const zip = await makeZipFromBlobs(entries, { signal });
+      throwIfExportAborted(signal);
       const savedZip = await triggerDownload(
         zip,
         `Luokuan-watermark-${stampForFile()}.zip`,
         destination,
+        signal,
       );
       if (failures.length) {
         showToast(
@@ -5463,9 +5592,16 @@ async function exportAll() {
       if (warnings.size) showToast([...warnings].join('；'), 'info', 5200);
     }
   } catch (error) {
-    console.error('批量导出失败', error);
-    showToast(`批量导出失败：${error.message || '请重试'}`, 'error', 5000);
+    if (isExportAbortedError(error) || signal.aborted) {
+      console.info('批量导出已取消');
+      showToast('已取消导出', 'info', 2400);
+    } else {
+      console.error('批量导出失败', error);
+      showToast(`批量导出失败：${error.message || '请重试'}`, 'error', 5000);
+    }
   } finally {
+    if (singleCleanup) scheduleExportCleanup(singleCleanup, 0);
+    if (state.exportAbort === abortController) state.exportAbort = null;
     endExportKeepAlive();
     hideExportProgress();
     state.exporting = false;
@@ -5668,7 +5804,13 @@ function bindEvents() {
   dom.androidPickFolder?.addEventListener('click', openFolderPicker);
   dom.heroSample.addEventListener('click', loadSamplesIntoApp);
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
-  dom.exportAllBtn.addEventListener('click', exportAll);
+  dom.exportAllBtn.addEventListener('click', () => {
+    if (state.exporting) {
+      cancelExport();
+      return;
+    }
+    exportAll();
+  });
   dom.exportFolderReset?.addEventListener('click', () => {
     void reselectExportFolder();
   });

@@ -305,6 +305,19 @@ function asVideoError(error, fallback) {
   return error instanceof Error ? error : new Error(String(error || fallback));
 }
 
+function exportAbortError() {
+  if (typeof DOMException === 'function') {
+    return new DOMException('已取消导出', 'AbortError');
+  }
+  const error = new Error('已取消导出');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw exportAbortError();
+}
+
 function waitForEncoderQueue(encoder, maxQueue) {
   if (!encoder || encoder.encodeQueueSize <= maxQueue) return Promise.resolve();
   return new Promise((resolve) => {
@@ -427,9 +440,11 @@ async function addAudioToMuxer({
   audioTrak,
   audioCount,
   readSampleData,
+  signal = null,
 }) {
   const audioTimescale = Number(audioTrack.timescale) || 1;
   for (let index = 0; index < audioCount; index += 1) {
+    throwIfAborted(signal);
     const sample = audioTrak.samples[index];
     const data = await readSampleData(sample);
     if (!data) throw new Error('读取音频帧失败');
@@ -713,17 +728,33 @@ async function createVideoOutputSink(exportId) {
       const name = `luokuan-video-${exportId}.mp4`;
       const handle = await dir.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
+      let settled = false;
       return {
         target: new FileSystemWritableFileStreamTarget(writable),
         async finish() {
           await writable.close();
+          settled = true;
           return handle.getFile();
         },
         async cleanup() {
-          try {
-            await dir.removeEntry(name);
-          } catch {
-            /* ignore */
+          if (!settled) {
+            try {
+              await writable.abort();
+            } catch {
+              try {
+                await writable.close();
+              } catch {
+                /* ignore */
+              }
+            }
+            settled = true;
+          }
+          for (const entry of [name, `${name}.crswap`]) {
+            try {
+              await dir.removeEntry(entry);
+            } catch {
+              /* ignore */
+            }
           }
         },
       };
@@ -820,7 +851,9 @@ async function exportVideoWatermarkParallel({
   exportId,
   readSampleData,
   maxParallelSegments = 0,
+  signal = null,
 }) {
+  throwIfAborted(signal);
   if (
     typeof navigator === 'undefined' ||
     !navigator.storage ||
@@ -846,6 +879,11 @@ async function exportVideoWatermarkParallel({
   const timescale = Number(videoTrack.timescale) || 1;
   const progress = new Array(segmentCount).fill(0);
   const shared = { error: null };
+  const onAbort = () => {
+    if (!shared.error) shared.error = exportAbortError();
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener?.('abort', onAbort, { once: true });
   const canvas = document.createElement('canvas');
   const rotatedCanvas = document.createElement('canvas');
   const noteError = (error, fallback) => {
@@ -867,6 +905,7 @@ async function exportVideoWatermarkParallel({
     let framesEncoded = 0;
     return (async () => {
       try {
+        throwIfAborted(signal);
         if (shared.error) throw shared.error;
         spool = await openVideoSpool(exportId, segmentIndex);
         encoder = new VideoEncoder({
@@ -884,7 +923,8 @@ async function exportVideoWatermarkParallel({
         encoder.configure(encoderConfig);
         decoder = new VideoDecoder({
           output: (frame) => {
-            if (shared.error) {
+            if (shared.error || signal?.aborted) {
+              if (signal?.aborted && !shared.error) shared.error = exportAbortError();
               frame.close();
               return;
             }
@@ -914,6 +954,7 @@ async function exportVideoWatermarkParallel({
         decoder.configure(decoderConfig);
 
         for (let index = segment.start; index < segment.end; index += 1) {
+          throwIfAborted(signal);
           if (shared.error) throw shared.error;
           const sample = sourceSamples[index];
           if (!sample) throw new Error('读取视频帧失败');
@@ -937,11 +978,15 @@ async function exportVideoWatermarkParallel({
           if (decoder.decodeQueueSize > 6) await waitForDecoderQueue(decoder, 6);
           if (encoder.encodeQueueSize > 6) await waitForEncoderQueue(encoder, 6);
           if (spool.pending > 20) await spool.waitForBacklog(20);
+          throwIfAborted(signal);
           if (shared.error) throw shared.error;
         }
+        throwIfAborted(signal);
         await decoder.flush();
+        throwIfAborted(signal);
         if (shared.error) throw shared.error;
         await encoder.flush();
+        throwIfAborted(signal);
         if (shared.error) throw shared.error;
         if (!framesEncoded) throw new Error('分段没有生成视频帧');
         if (!chunkMetadata) throw new Error('分段编码器没有返回参数集');
@@ -979,7 +1024,9 @@ async function exportVideoWatermarkParallel({
   let sink = null;
   let keepOutput = false;
   try {
+    throwIfAborted(signal);
     results = await Promise.all(segments.map((segment, index) => runSegment(segment, index)));
+    throwIfAborted(signal);
     const failed = results.find((result) => !result.ok);
     if (failed) throw shared.error || failed.failure;
     const ordered = results.slice().sort((left, right) => left.index - right.index);
@@ -1002,6 +1049,7 @@ async function exportVideoWatermarkParallel({
     let firstVideoChunk = true;
     for (const result of ordered) {
       for await (const record of readVideoSpool(result.file)) {
+        throwIfAborted(signal);
         muxer.addVideoChunkRaw(
           record.data,
           record.type,
@@ -1019,8 +1067,10 @@ async function exportVideoWatermarkParallel({
         audioTrak,
         audioCount,
         readSampleData,
+        signal,
       });
     }
+    throwIfAborted(signal);
     muxer.finalize();
     const blob = await sink.finish();
     keepOutput = true;
@@ -1036,8 +1086,10 @@ async function exportVideoWatermarkParallel({
       parallelMode: 'main-thread',
     };
   } catch (error) {
+    if (signal?.aborted) throw exportAbortError();
     throw asVideoError(error, 'video-parallel-error');
   } finally {
+    signal?.removeEventListener?.('abort', onAbort);
     if (sink && !keepOutput) {
       try {
         await sink.cleanup();
@@ -1128,7 +1180,9 @@ async function exportVideoWatermarkWorkers({
   readSampleData,
   workerRender,
   maxParallelSegments = 0,
+  signal = null,
 }) {
+  throwIfAborted(signal);
   if (
     typeof Worker !== 'function' ||
     typeof OffscreenCanvas !== 'function' ||
@@ -1212,6 +1266,7 @@ async function exportVideoWatermarkWorkers({
     }
     const jobs = [];
     for (let index = 0; index < segmentCount; index += 1) {
+      throwIfAborted(signal);
       const segment = segments[index];
       const samples = buildWorkerFileSamples(sourceSamples, segment, timescale);
       if (!samples[0]?.sync) throw new Error('分段起点不是关键帧');
@@ -1295,7 +1350,20 @@ async function exportVideoWatermarkWorkers({
       );
     }
 
-    results = await Promise.all(jobs);
+    if (signal) {
+      const abortPromise = new Promise((_, reject) => {
+        const onAbort = () => {
+          for (const worker of workers) worker.terminate();
+          reject(exportAbortError());
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      });
+      results = await Promise.race([Promise.all(jobs), abortPromise]);
+    } else {
+      results = await Promise.all(jobs);
+    }
+    throwIfAborted(signal);
     for (const worker of workers) worker.terminate();
     workers.length = 0;
 
@@ -1319,6 +1387,7 @@ async function exportVideoWatermarkWorkers({
     let firstVideoChunk = true;
     for (const result of ordered) {
       for await (const record of readVideoSpool(result.file)) {
+        throwIfAborted(signal);
         muxer.addVideoChunkRaw(
           record.data,
           record.type,
@@ -1336,8 +1405,10 @@ async function exportVideoWatermarkWorkers({
         audioTrak,
         audioCount,
         readSampleData,
+        signal,
       });
     }
+    throwIfAborted(signal);
     muxer.finalize();
     const blob = await sink.finish();
     keepOutput = true;
@@ -1353,6 +1424,7 @@ async function exportVideoWatermarkWorkers({
       parallelMode: 'worker',
     };
   } catch (error) {
+    if (signal?.aborted) throw exportAbortError();
     throw asVideoError(error, 'video-worker-export-error');
   } finally {
     for (const worker of workers) worker.terminate();
@@ -1390,7 +1462,9 @@ export async function exportVideoWatermark({
   parallel = true,
   maxParallelSegments = 0,
   workerRender = null,
+  signal = null,
 }) {
+  throwIfAborted(signal);
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
   }
@@ -1430,6 +1504,7 @@ export async function exportVideoWatermark({
   const qualityValue = Math.min(1, Math.max(0.6, Number(quality) || 0.9));
   const requestedWidth = width;
   const requestedHeight = height;
+  throwIfAborted(signal);
   const encoderTarget = await resolveEncoderTarget(
     width,
     height,
@@ -1437,6 +1512,7 @@ export async function exportVideoWatermark({
     frameRate,
     videoCodec,
   );
+  throwIfAborted(signal);
   const encoderConfig = encoderTarget.config;
   width = encoderTarget.width;
   height = encoderTarget.height;
@@ -1496,9 +1572,21 @@ export async function exportVideoWatermark({
           readSampleData,
           workerRender,
           maxParallelSegments,
+          signal,
         });
-        if (workerResult) return withOutputInfo(workerResult);
+        if (workerResult) {
+          if (signal?.aborted) {
+            try {
+              await workerResult.cleanup?.();
+            } catch {
+              /* ignore */
+            }
+            throw exportAbortError();
+          }
+          return withOutputInfo(workerResult);
+        }
       } catch (error) {
+        if (signal?.aborted) throw exportAbortError();
         // A Worker may be blocked by WebView policies or fail to allocate its
         // codecs. Try the lower-overhead main-thread segments before falling
         // all the way back to the sequential pipeline.
@@ -1528,9 +1616,21 @@ export async function exportVideoWatermark({
         exportId,
         readSampleData,
         maxParallelSegments,
+        signal,
       });
-      if (parallelResult) return withOutputInfo(parallelResult);
+      if (parallelResult) {
+        if (signal?.aborted) {
+          try {
+            await parallelResult.cleanup?.();
+          } catch {
+            /* ignore */
+          }
+          throw exportAbortError();
+        }
+        return withOutputInfo(parallelResult);
+      }
     } catch (error) {
+      if (signal?.aborted) throw exportAbortError();
       // Concurrent codec sessions can be unavailable on some devices. The
       // complete sequential pipeline below is the compatibility path.
       console.warn('并行视频导出不可用，已回退到单线程', error);
@@ -1538,6 +1638,7 @@ export async function exportVideoWatermark({
     }
   }
 
+  throwIfAborted(signal);
   const sink = await createVideoOutputSink(exportId);
   let keepOutput = false;
   const muxer = new Muxer({
@@ -1555,6 +1656,10 @@ export async function exportVideoWatermark({
   let encoderError = null;
   const encoder = new VideoEncoder({
     output: (chunk, meta) => {
+      if (signal?.aborted) {
+        encoderError = encoderError || exportAbortError();
+        return;
+      }
       try {
         muxer.addVideoChunk(chunk, meta);
       } catch (error) {
@@ -1572,7 +1677,8 @@ export async function exportVideoWatermark({
   let framesEncoded = 0;
   const decoder = new VideoDecoder({
     output: (frame) => {
-      if (encoderError) {
+      if (encoderError || signal?.aborted) {
+        if (signal?.aborted && !encoderError) encoderError = exportAbortError();
         frame.close();
         return;
       }
@@ -1603,6 +1709,7 @@ export async function exportVideoWatermark({
   try {
     const batchSize = 30;
     for (let index = 0; index < videoCount; index += 1) {
+      throwIfAborted(signal);
       if (encoderError) throw encoderError;
       const sample = videoTrak.samples[index];
       const data = await readSampleData(sample);
@@ -1623,12 +1730,16 @@ export async function exportVideoWatermark({
         // an arbitrary batch boundary usually lands on a normal inter frame.
         // Throttle by queue size instead; flush once after all samples are fed.
         await waitForDecoderQueue(decoder, 8);
+        throwIfAborted(signal);
         if (encoderError) throw encoderError;
       }
     }
+    throwIfAborted(signal);
     await decoder.flush();
+    throwIfAborted(signal);
     if (encoderError) throw encoderError;
     await encoder.flush();
+    throwIfAborted(signal);
     if (encoderError) throw encoderError;
     if (!framesEncoded) throw new Error('没有生成可导出的视频帧');
 
@@ -1639,8 +1750,10 @@ export async function exportVideoWatermark({
         audioTrak,
         audioCount,
         readSampleData,
+        signal,
       });
     }
+    throwIfAborted(signal);
     muxer.finalize();
     const blob = await sink.finish();
     keepOutput = true;

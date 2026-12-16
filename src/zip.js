@@ -105,13 +105,22 @@ export function makeZip(entries) {
 }
 
 
-async function crc32Blob(blob) {
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  const error = new Error('已取消导出');
+  error.name = 'AbortError';
+  throw error;
+}
+
+async function crc32Blob(blob, signal = null) {
   let crc = 0xffffffff;
   const reader = blob.stream().getReader();
   try {
     while (true) {
+      throwIfAborted(signal);
       const { done, value } = await reader.read();
       if (done) break;
+      throwIfAborted(signal);
       const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
       for (let i = 0; i < bytes.length; i += 1) {
         crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
@@ -130,16 +139,19 @@ async function crc32Blob(blob) {
  * @param {{name: string, blob: Blob}[]} entries
  * @returns {Promise<Blob>}
  */
-export async function makeZipFromBlobs(entries) {
+export async function makeZipFromBlobs(entries, { signal = null } = {}) {
+  throwIfAborted(signal);
   const encoder = new TextEncoder();
   const { time, date } = dosDateTime();
   const localParts = [];
   const centralParts = [];
   let offset = 0;
   for (const entry of entries) {
+    throwIfAborted(signal);
     const nameBytes = encoder.encode(entry.name);
     const blob = entry.blob;
-    const crc = await crc32Blob(blob);
+    const crc = await crc32Blob(blob, signal);
+    throwIfAborted(signal);
     const size = blob.size;
     const local = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(local.buffer);
@@ -181,6 +193,7 @@ export async function makeZipFromBlobs(entries) {
     centralParts.push(central);
     offset += local.length + size;
   }
+  throwIfAborted(signal);
 
   const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
   const end = new Uint8Array(22);
