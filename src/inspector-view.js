@@ -149,6 +149,7 @@ function layoutSection(config) {
     const currentRatio = ratioOptions.some(([value]) => value === config.board.ratio)
       ? config.board.ratio
       : 'original';
+    const heightMode = config.board.heightMode === 'equal' ? 'equal' : 'info';
     const ratioSelect = ratioOptions
       .map(
         ([value, label]) =>
@@ -174,6 +175,18 @@ function layoutSection(config) {
         <span class="value">${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
       </div>
       <select id="boardRatioInput" class="select-input" aria-label="背景板导出比例">${ratioSelect}</select>
+      <div class="field-row">
+        <label>高度布局</label>
+        <span class="value">${heightMode === 'equal' ? '上下等高' : '信息侧加高'}</span>
+      </div>
+      ${seg(
+        'two',
+        [
+          segButton('上下等高', 'board-height-mode', 'equal', heightMode === 'equal'),
+          segButton('信息侧加高', 'board-height-mode', 'info', heightMode !== 'equal'),
+        ].join(''),
+      )}
+      <p class="help">上下等高：上下两条信息区等高。信息侧加高：所选信息侧更高，图片与文字随之上移或下移。</p>
       <div class="field-row">
         <label>信息区位置</label>
         <span class="value">${config.board.zone === 'top' ? '上方' : '下方'}</span>
@@ -787,13 +800,43 @@ function positionSection(config, meta) {
   const isBoard = config.style === 'board';
   const canChooseFrameSide =
     isFrame && config.frame?.kind === 'full' && config.frame?.fullMode === 'equal';
-  const frameSideLabels = {
+  const canChooseBoardSide = isBoard && config.board?.heightMode === 'equal';
+  const sideLabels = {
     follow: '跟随版式',
     top: '上方',
     right: '右侧',
     bottom: '下方',
     left: '左侧',
   };
+  const placement = canChooseFrameSide
+    ? {
+        field: 'frameSide',
+        action: 'group-frame-side',
+        label: '边框位置',
+        values: ['follow', 'top', 'right', 'bottom', 'left'],
+        buttons: [
+          ['follow', '跟随'],
+          ['top', '上'],
+          ['right', '右'],
+          ['bottom', '下'],
+          ['left', '左'],
+        ],
+        segClass: 'five group-placement-seg',
+      }
+    : canChooseBoardSide
+      ? {
+          field: 'boardSide',
+          action: 'group-board-side',
+          label: '放置位置',
+          values: ['follow', 'top', 'bottom'],
+          buttons: [
+            ['follow', '跟随'],
+            ['top', '上'],
+            ['bottom', '下'],
+          ],
+          segClass: 'three group-placement-seg',
+        }
+      : null;
   const catalog = new Map(buildTextCatalog(meta, config).map((item) => [item.key, item]));
   const cards = groups
     .map((group, index) => {
@@ -816,28 +859,23 @@ function positionSection(config, meta) {
       const alignLabels = { left: '靠左', center: '居中', right: '靠右' };
       const alignLabel = alignLabels[align];
       const collapsed = group.collapsed === true;
-      const frameSide = !isMain && ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
-        ? group.frameSide
-        : 'follow';
-      const showFrameSide = canChooseFrameSide && !isMain;
-      const frameSideLabel = frameSideLabels[frameSide] || frameSideLabels.follow;
-      const frameSideButtons = showFrameSide
+      const showPlacement = Boolean(placement) && !isMain;
+      const sideValue =
+        placement && !isMain && placement.values.includes(group[placement.field])
+          ? group[placement.field]
+          : 'follow';
+      const sideLabel = sideLabels[sideValue] || sideLabels.follow;
+      const sideButtons = showPlacement
         ? seg(
-            'five group-placement-seg',
-            [
-              ['follow', '跟随'],
-              ['top', '上'],
-              ['right', '右'],
-              ['bottom', '下'],
-              ['left', '左'],
-            ]
+            placement.segClass,
+            placement.buttons
               .map(([value, label]) =>
                 segButton(
                   label,
-                  'group-frame-side',
+                  placement.action,
                   value,
-                  frameSide === value,
-                  `data-group-id="${esc(group.id)}" title="${frameSideLabels[value]}"`,
+                  sideValue === value,
+                  `data-group-id="${esc(group.id)}" title="${sideLabels[value]}"`,
                 ),
               )
               .join(''),
@@ -851,8 +889,8 @@ function positionSection(config, meta) {
               <b>${esc(group.name || (isMain ? '主元素组' : `元素组 ${index + 1}`))}</b>
               <span class="group-element-count">${tokenCount} 个元素</span>
               ${
-                showFrameSide && frameSide !== 'follow'
-                  ? `<span class="group-side-badge">${esc(frameSideLabel)}</span>`
+                showPlacement && sideValue !== 'follow'
+                  ? `<span class="group-side-badge">${esc(sideLabel)}</span>`
                   : ''
               }
             </div>
@@ -890,12 +928,12 @@ function positionSection(config, meta) {
             </div>
           </div>
           ${
-            showFrameSide
+            showPlacement
               ? `<div class="field-row group-placement-row">
-            <label>边框位置</label>
-            <span class="value">${esc(frameSideLabel)}</span>
+            <label>${esc(placement.label)}</label>
+            <span class="value">${esc(sideLabel)}</span>
           </div>
-          ${frameSideButtons}`
+          ${sideButtons}`
               : ''
           }
           <div class="field-row group-orientation-row">
@@ -962,7 +1000,9 @@ function positionSection(config, meta) {
           isFrame
             ? '垂直居中，只调水平位置。'
             : isBoard
-              ? '在信息区内调整 X / Y；默认下方留白更高。'
+              ? canChooseBoardSide
+                ? '上下等高；非主元素组可选择上方或下方。'
+                : '信息侧加高，图片与文字随信息侧移动；非主元素组跟随信息侧。'
               : 'X / Y 为元素组活动范围的百分比。'
         }</p>
         <button type="button" class="mini-add" data-action="add-group">${icon('plus', 13)}<span>添加元素组</span></button>

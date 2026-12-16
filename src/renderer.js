@@ -318,24 +318,32 @@ export function getComposition(meta, config) {
     const shortSide = Math.min(canvasW, canvasH);
     const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
     const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
-    // Keep a minimum reserved strip while laying out the photo. The group
-    // positioning area itself is expanded below to the complete gap between
-    // the photo and the chosen canvas edge (important for fixed ratios).
+    const heightMode = board.heightMode === 'equal' ? 'equal' : 'info';
     const zone = board.zone === 'top' ? 'top' : 'bottom';
+    // "equal" reserves the same information strip above and below the photo;
+    // "info" keeps the current weighted layout where the chosen side is taller
+    // and the photo/content shift toward the opposite edge.
     const area =
-      zone === 'top'
+      heightMode === 'equal'
         ? {
             x: padding,
             y: bandHeight,
             w: Math.max(1, canvasW - padding * 2),
-            h: Math.max(1, canvasH - bandHeight - padding),
+            h: Math.max(1, canvasH - bandHeight * 2),
           }
-        : {
-            x: padding,
-            y: padding,
-            w: Math.max(1, canvasW - padding * 2),
-            h: Math.max(1, canvasH - bandHeight - padding),
-          };
+        : zone === 'top'
+          ? {
+              x: padding,
+              y: bandHeight,
+              w: Math.max(1, canvasW - padding * 2),
+              h: Math.max(1, canvasH - bandHeight - padding),
+            }
+          : {
+              x: padding,
+              y: padding,
+              w: Math.max(1, canvasW - padding * 2),
+              h: Math.max(1, canvasH - bandHeight - padding),
+            };
     const sourceRatio = W / Math.max(1, H);
     const areaRatio = area.w / Math.max(1, area.h);
     let photoW;
@@ -356,15 +364,25 @@ export function getComposition(meta, config) {
     // Fixed ratios often leave more background than the minimum strip. All of
     // that space between the photo and the selected top/bottom edge belongs
     // to the watermark positioning area, not just a fixed-height strip.
-    const band =
-      zone === 'top'
-        ? { x: 0, y: 0, w: canvasW, h: Math.max(1, photo.y) }
-        : {
-            x: 0,
-            y: photo.y + photo.h,
-            w: canvasW,
-            h: Math.max(1, canvasH - (photo.y + photo.h)),
-          };
+    const topBand = {
+      band: { x: 0, y: 0, w: canvasW, h: Math.max(1, photo.y) },
+      localW: canvasW,
+      localH: Math.max(1, photo.y),
+      rotation: 'none',
+    };
+    const bottomBand = {
+      band: {
+        x: 0,
+        y: photo.y + photo.h,
+        w: canvasW,
+        h: Math.max(1, canvasH - (photo.y + photo.h)),
+      },
+      localW: canvasW,
+      localH: Math.max(1, canvasH - (photo.y + photo.h)),
+      rotation: 'none',
+    };
+    const bands = heightMode === 'equal' ? { top: topBand, bottom: bottomBand } : null;
+    const selectedBand = zone === 'top' ? topBand : bottomBand;
     // Rounded corners and shadow are independent user controls: 0 means off,
     // regardless of whether the background is solid or blurred.
     const radius = Math.round(
@@ -378,11 +396,13 @@ export function getComposition(meta, config) {
       zone,
       canvasW,
       canvasH,
+      heightMode,
       photo,
-      band,
-      localW: canvasW,
-      localH: band.h,
+      band: selectedBand.band,
+      localW: selectedBand.localW,
+      localH: selectedBand.localH,
       rotation: 'none',
+      bands,
       S: shortSide,
       sourceW: W,
       sourceH: H,
@@ -1448,7 +1468,8 @@ function paintBoardPhoto(ctx, image, comp) {
 function drawComposedGroups(ctx, comp, config, meta, logo) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   const useSideBands =
-    comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands;
+    (comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) ||
+    (comp.type === 'board' && comp.heightMode === 'equal' && comp.bands);
 
   if (!useSideBands) {
     ctx.save();
@@ -1470,20 +1491,27 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
     };
   }
 
+  const sides = comp.type === 'board' ? ['top', 'bottom'] : ['top', 'right', 'bottom', 'left'];
+  const sideForGroup = (group) => {
+    if (group.id === 'main') return comp.zone;
+    if (comp.type === 'frame-full') {
+      return ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+        ? group.frameSide
+        : comp.zone;
+    }
+    if (comp.type === 'board') {
+      return ['top', 'bottom'].includes(group.boardSide) ? group.boardSide : comp.zone;
+    }
+    return comp.zone;
+  };
   const bySide = new Map();
   for (const group of groups) {
-    const side =
-      group.id === 'main' || !['top', 'right', 'bottom', 'left'].includes(group.frameSide)
-        ? comp.zone
-        : group.frameSide;
+    const side = sideForGroup(group);
     if (!bySide.has(side)) bySide.set(side, []);
     bySide.get(side).push(group);
   }
 
-  const order = [
-    comp.zone,
-    ...['top', 'right', 'bottom', 'left'].filter((side) => side !== comp.zone),
-  ];
+  const order = [comp.zone, ...sides.filter((side) => side !== comp.zone)];
   let primary = null;
   const combined = [];
   for (const side of order) {

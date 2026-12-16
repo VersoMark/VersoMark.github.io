@@ -1877,6 +1877,7 @@ function addElementGroup() {
         align: 'left',
         collapsed: false,
         frameSide: 'follow',
+        boardSide: 'follow',
         tokens: [],
       });
     },
@@ -2151,6 +2152,13 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'board-height-mode':
+      if (['equal', 'info'].includes(value)) {
+        mutateConfig((config) => {
+          config.board.heightMode = value;
+        }, { rerender: true });
+      }
+      break;
     case 'group-align':
       if (['left', 'center', 'right'].includes(value)) {
         const groupId = target.dataset.groupId;
@@ -2197,6 +2205,16 @@ function handleInspectorClick(event) {
         const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
         if (!group || group.id === 'main') return;
         group.frameSide = value;
+      }, { rerender: true });
+      break;
+    }
+    case 'group-board-side': {
+      const groupId = target.dataset.groupId;
+      if (!['follow', 'top', 'bottom'].includes(value)) break;
+      mutateConfig((config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (!group || group.id === 'main') return;
+        group.boardSide = value;
       }, { rerender: true });
       break;
     }

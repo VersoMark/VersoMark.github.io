@@ -7,6 +7,7 @@ export const DEFAULT_CONFIG = {
   board: {
     ratio: 'original',
     zone: 'bottom',
+    heightMode: 'info',
     padding: 6,
     radius: 3.5,
     shadow: 35,
@@ -65,6 +66,7 @@ export const DEFAULT_CONFIG = {
       align: 'left',
       collapsed: false,
       frameSide: 'follow',
+      boardSide: 'follow',
       tokens: [
         { type: 'element', id: 'logo' },
         { type: 'separator', id: 'sep-main-logo', glyph: '|' },
@@ -264,6 +266,11 @@ export function mergeConfig(raw) {
   if (raw.board && typeof raw.board === 'object') {
     base.board.ratio = pick(raw.board.ratio, BOARD_RATIOS, base.board.ratio);
     base.board.zone = pick(raw.board.zone, ['top', 'bottom'], base.board.zone);
+    base.board.heightMode = pick(
+      raw.board.heightMode,
+      ['equal', 'info'],
+      base.board.heightMode,
+    );
     base.board.padding = clampNumber(raw.board.padding, 2, 14, base.board.padding);
     base.board.radius = clampNumber(raw.board.radius, 0, 12, base.board.radius);
     base.board.shadow = clampNumber(raw.board.shadow, 0, 100, base.board.shadow);
