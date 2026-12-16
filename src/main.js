@@ -4684,6 +4684,7 @@ function activateExportBlockingUi() {
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   exportBlocking.appInert = Boolean(dom.app?.inert);
   exportBlocking.modalInert = Boolean(dom.modalRoot?.inert);
+  dom.exportAllBtn?.classList.add('is-export-source-hidden');
   if (dom.app) dom.app.inert = true;
   if (dom.modalRoot) dom.modalRoot.inert = true;
   layer.hidden = false;
@@ -4700,10 +4701,12 @@ function deactivateExportBlockingUi() {
   const layer = dom.exportBlockingLayer;
   if (!exportBlocking.active) {
     if (layer) layer.hidden = true;
+    dom.exportAllBtn?.classList.remove('is-export-source-hidden');
     return;
   }
   const lastFocus = exportBlocking.lastFocus;
   if (layer) layer.hidden = true;
+  dom.exportAllBtn?.classList.remove('is-export-source-hidden');
   if (dom.app) dom.app.inert = exportBlocking.appInert;
   if (dom.modalRoot) dom.modalRoot.inert = exportBlocking.modalInert;
   exportBlocking.active = false;
