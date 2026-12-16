@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#F3EEE4" />
     <meta name="application-name" content="落•款" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icon.png" />
@@ -74,7 +74,7 @@
                 为每一帧，<br />留下<span class="ink-mark">署名<svg class="ink-stroke" viewBox="0 0 150 12" preserveAspectRatio="none" aria-hidden="true"><path d="M2 8.5C37 3 67 11 96 6.2c21-3.5 36-2.3 52-.8" /></svg></span>。
               </h1>
               <p class="hero-lead">
-                读取照片里的 EXIF，把相机、镜头与那一刻的参数，安静地收进纸边，或直接叠在画面里。视频也能套用同一套水印，并保留原声与旋转。字段可以分组独立摆放，也能为每个字段单独设置字体。
+                将相机、镜头与那一刻的参数，安静地收进纸边。
               </p>
               <div class="hero-actions">
                 <button class="btn btn-primary btn-large" id="heroUpload" type="button">
@@ -94,13 +94,9 @@
               <div class="hero-facts" aria-label="产品特性">
                 <span><span data-icon="shield" data-icon-size="15"></span>只在本机生成</span>
                 <i></i>
-                <span>照片 EXIF · 视频原声</span>
-                <i></i>
-                <span>JPG · PNG · WebP · MP4 · MOV</span>
-                <i></i>
-                <span>元素组与字段字体可自定义</span>
+                <span>支持 JPG · PNG · WebP · MP4 · MOV 等格式</span>
               </div>
-              <p class="hero-footnote">也可以把照片或视频直接拖进窗口。水印偏好会被记住，下次打开无需重设。</p>
+              <p class="hero-footnote">也可以把照片或视频直接拖进窗口。</p>
               <button type="button" class="source-repo-link" id="desktopSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
             </div>
 
@@ -188,7 +184,7 @@
                     <p>用虚化或纯色背景撑起画幅，画面居中，文字落在下方。导出比例、画布留白、圆角与阴影都可以单独调整。</p>
                     <ul class="mode-points">
                       <li>纯色 / 自动强调 / 虚化渐变背景</li>
-                      <li>8 种导出比例（含原始），圆角阴影可调到 0</li>
+                      <li>8 种导出比例，自定义圆角与阴影</li>
                     </ul>
                   </div>
                   <div class="mode-diagram" aria-hidden="true">
@@ -207,7 +203,7 @@
                 <div class="mode-body mode-note-body">
                   <div class="mode-text">
                     <h3>让 EXIF 自己说话。</h3>
-                    <p>照片自动判断厂商并选用对应标识；视频沿用同一套版式、字体与配色。型号、镜头、快门、光圈、ISO 与日期都可自由取舍，字体、颜色与标识也可以换成自己的。</p>
+                    <p>自动判断厂商并选用对应标识。型号、镜头、快门、光圈、ISO 与日期都可自由取舍，字体、颜色与标识也可以<span class="nowrap">自定义</span>。</p>
                   </div>
                   <div class="exif-ticket" aria-hidden="true">
                     <div><span>MAKE</span><b>FUJIFILM</b></div>
@@ -222,7 +218,6 @@
 
           <footer class="landing-footer">
             <span>落•款 — 本地照片与视频水印工坊</span>
-            <span>无需登录 · 不上传 · 素材留在本机</span>
           </footer>
         </section>
 
