@@ -4233,6 +4233,8 @@ function setupSourceRepoLinks() {
   const desktopLink = document.getElementById('desktopSourceRepo');
   if (androidLink) androidLink.hidden = !ANDROID_APP;
   if (desktopLink) desktopLink.hidden = !isTauriDesktopApp();
+  const downloadLink = document.getElementById('webDownloadApp');
+  if (downloadLink) downloadLink.hidden = ANDROID_APP || isTauriDesktopApp();
 }
 
 function openSourceRepository() {
