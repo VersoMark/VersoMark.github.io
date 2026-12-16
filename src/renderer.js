@@ -317,9 +317,35 @@ export function getComposition(meta, config) {
     }
     const shortSide = Math.min(canvasW, canvasH);
     const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
+    const minPadding = Math.round(shortSide * 0.02);
     const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
     const heightMode = board.heightMode === 'equal' ? 'equal' : 'info';
     const zone = board.zone === 'top' ? 'top' : 'bottom';
+    const sourceRatio = W / Math.max(1, H);
+    // The equal-height mode is calibrated against the info-side height of the
+    // weighted layout at minimum padding. This keeps the top and bottom strips
+    // equal while matching what users already see in "信息侧加高" mode.
+    const infoAreaAtMinPadding =
+      zone === 'top'
+        ? {
+            w: Math.max(1, canvasW - minPadding * 2),
+            h: Math.max(1, canvasH - bandHeight - minPadding),
+          }
+        : {
+            w: Math.max(1, canvasW - minPadding * 2),
+            h: Math.max(1, canvasH - bandHeight - minPadding),
+          };
+    const infoAreaMinRatio = infoAreaAtMinPadding.w / Math.max(1, infoAreaAtMinPadding.h);
+    const infoPhotoHeightAtMin =
+      sourceRatio > infoAreaMinRatio
+        ? infoAreaAtMinPadding.w / sourceRatio
+        : infoAreaAtMinPadding.h;
+    const infoSideHeightAtMin =
+      bandHeight + (infoAreaAtMinPadding.h - infoPhotoHeightAtMin) / 2;
+    const equalBandTarget = Math.min(
+      (canvasH - 1) / 2,
+      infoSideHeightAtMin + Math.max(0, padding - minPadding),
+    );
     // "equal" reserves the same information strip above and below the photo;
     // "info" keeps the current weighted layout where the chosen side is taller
     // and the photo/content shift toward the opposite edge.
@@ -327,9 +353,9 @@ export function getComposition(meta, config) {
       heightMode === 'equal'
         ? {
             x: padding,
-            y: bandHeight,
+            y: equalBandTarget,
             w: Math.max(1, canvasW - padding * 2),
-            h: Math.max(1, canvasH - bandHeight * 2),
+            h: Math.max(1, canvasH - equalBandTarget * 2),
           }
         : zone === 'top'
           ? {
@@ -344,7 +370,6 @@ export function getComposition(meta, config) {
               w: Math.max(1, canvasW - padding * 2),
               h: Math.max(1, canvasH - bandHeight - padding),
             };
-    const sourceRatio = W / Math.max(1, H);
     const areaRatio = area.w / Math.max(1, area.h);
     let photoW;
     let photoH;

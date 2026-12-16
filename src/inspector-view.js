@@ -186,7 +186,7 @@ function layoutSection(config) {
           segButton('信息侧加高', 'board-height-mode', 'info', heightMode !== 'equal'),
         ].join(''),
       )}
-      <p class="help">上下等高：上下两条信息区等高。信息侧加高：所选信息侧更高，图片与文字随之上移或下移。</p>
+      <p class="help">上下等高：上下信息区等高，最小留白时与信息侧加高模式的信息侧一致，继续增加留白会同步加高。信息侧加高：所选信息侧更高，图片与文字随之上移或下移。</p>
       <div class="field-row">
         <label>信息区位置</label>
         <span class="value">${config.board.zone === 'top' ? '上方' : '下方'}</span>
