@@ -35,6 +35,8 @@ npm run preview    # http://localhost:4173
 npm run build:android-web
 ```
 
+构建完成后，可直接用 Android Studio 打开 `android/` 目录进行原生构建。
+
 ### 桌面版
 支持 Windows、macOS、Linux 的 x64 / arm64
 

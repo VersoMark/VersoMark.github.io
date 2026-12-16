@@ -12,7 +12,6 @@ on:
       - 'vite.config.js'
       - 'scripts/**'
       - 'android/**'
-      - 'luokuan-android/**'
       - 'desktop/**'
       - '.github/workflows/release.yml'
   workflow_dispatch:

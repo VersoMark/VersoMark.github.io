@@ -70,12 +70,10 @@ async function buildAndroidWeb() {
     }
   }
 
-  for (const icon of ['icon.png', 'icon-round.png']) {
-    await fs.access(path.join(target, icon)).catch(() => fail(`Missing ${icon} in luokuan-android/.`));
-  }
-
-  await fs.rm(path.join(target, 'assets'), { recursive: true, force: true });
-  await fs.rm(path.join(target, 'index.html'), { force: true });
+  // The whole folder is generated output. Android-only icons live in
+  // android/app/src/main/assets and are merged by Gradle at APK build time.
+  await fs.rm(target, { recursive: true, force: true });
+  await fs.mkdir(target, { recursive: true });
   await fs.rename(assetsDir, path.join(target, 'assets'));
   await fs.rename(indexfile, path.join(target, 'index.html'));
   await fs.rm(temp, { recursive: true, force: true });

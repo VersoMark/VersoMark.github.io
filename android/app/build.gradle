@@ -73,8 +73,12 @@ android {
 
     sourceSets {
         main {
-            // The built Android web project is the WebView asset root.
-            assets.srcDirs = [file('../../luokuan-android')]
+            // The built Android web project is the generated WebView asset root.
+            // Icons stay in Android's own source assets so they are not build output.
+            assets.srcDirs = [
+                file('../../luokuan-android'),
+                file('src/main/assets'),
+            ]
         }
     }
 }
