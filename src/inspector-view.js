@@ -363,7 +363,16 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         ? brandById(meta.brandId)
         : null;
   const hasColor = Boolean(builtinBrand?.files?.color);
-  const effectiveVariant = variant === 'color' && !hasColor ? 'auto' : variant;
+  const hasMono = Boolean(
+    builtinBrand?.files?.light ||
+      builtinBrand?.files?.dark ||
+      builtinBrand?.files?.monoLight,
+  );
+  const effectiveVariant =
+    (variant === 'color' && !hasColor) ||
+    ((variant === 'mono' || variant === 'custom') && !hasMono)
+      ? 'auto'
+      : variant;
   const variantNote =
     effectiveVariant === 'color'
       ? '手动使用彩色版本。'
@@ -552,8 +561,8 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         [
           segButton('自动', 'logo-variant', 'auto', effectiveVariant === 'auto'),
           segButton('彩色', 'logo-variant', 'color', effectiveVariant === 'color', hasColor ? '' : 'disabled'),
-          segButton('单色', 'logo-variant', 'mono', effectiveVariant === 'mono'),
-          segButton('自定义', 'logo-variant', 'custom', effectiveVariant === 'custom'),
+          segButton('单色', 'logo-variant', 'mono', effectiveVariant === 'mono', hasMono ? '' : 'disabled'),
+          segButton('自定义', 'logo-variant', 'custom', effectiveVariant === 'custom', hasMono ? '' : 'disabled'),
         ].join(''),
       )}
       ${
@@ -567,7 +576,13 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       </div>`
           : ''
       }
-      ${!hasColor && effectiveVariant !== 'custom' ? '<p class="help">这个品牌没有彩色版本，将使用单色标识。</p>' : ''}` 
+      ${
+        !hasColor
+          ? '<p class="help">这个品牌没有彩色版本，将使用单色标识。</p>'
+          : !hasMono
+            ? '<p class="help">这个图标只有彩色版本，单色和自定义不可用。</p>'
+            : ''
+      }` 
       : '';
   const showScale = mode === 'text' || (mode !== 'none' && (mode !== 'auto' || Boolean(logoRef)));
   const scaleControl = showScale

@@ -7028,3 +7028,9 @@ html.desktop-app #landing .modes,
 html.desktop-app #landing .landing-footer {
   display: none !important;
 }
+
+/* Desktop app: no sample import entry on the landing page. */
+html.desktop-app #headerSample,
+html.desktop-app #heroSample {
+  display: none !important;
+}

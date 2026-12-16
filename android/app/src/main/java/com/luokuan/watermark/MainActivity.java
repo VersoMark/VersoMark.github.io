@@ -529,7 +529,7 @@ public class MainActivity extends Activity {
                 } catch (Exception error) {
                     Toast.makeText(
                             MainActivity.this,
-                            "无法打开外部浏览器",
+                            "无法打开外部链接",
                             Toast.LENGTH_SHORT
                     ).show();
                 }

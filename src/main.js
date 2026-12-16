@@ -276,9 +276,9 @@ function imageDecodeErrorMessage(file) {
   const name = String(file?.name || '').toLowerCase();
   const type = String(file?.type || '').toLowerCase();
   if (/(heic|heif)/.test(name) || /heic|heif/.test(type)) {
-    return '浏览器无法解码 HEIC 照片，请先转换为 JPG';
+    return '无法解码 HEIC 照片，请先转换为 JPG';
   }
-  return '浏览器无法解码这张图片';
+  return '无法解码这张图片';
 }
 
 function saveConfigSoon() {
@@ -941,7 +941,7 @@ function syncStageVisibility() {
     dom.stageLoading.hidden = true;
     dom.stageError.hidden = false;
     dom.stageErrorTitle.textContent = '无法生成这张照片的预览';
-    dom.stageErrorText.textContent = '浏览器在绘制图片时遇到问题，请尝试其他格式或尺寸。';
+    dom.stageErrorText.textContent = '处理图片时遇到问题，请尝试其他格式或尺寸。';
     return;
   }
 
@@ -1313,7 +1313,7 @@ async function persistUserPhoto(item) {
   if (!state.photoPersistWarned) {
     state.photoPersistWarned = true;
     showToast(
-      '照片已载入，但浏览器存储空间不足或不可用；刷新后这张照片可能需要重新选择。',
+      '照片已载入，但本机存储空间不足或不可用；重新打开后这张照片可能需要重新选择。',
       'info',
       5200,
     );
@@ -3065,7 +3065,7 @@ async function saveCurrentPreset() {
   const modalStillOpen = state.modal?.type === 'presets';
   const saved = await saveUserPreset(record);
   if (!saved) {
-    showToast('无法保存预设：浏览器本地存储不可用或空间不足', 'error', 4800);
+    showToast('无法保存预设：本机存储不可用或空间不足', 'error', 4800);
     return;
   }
   state.userPresets = [
@@ -3364,6 +3364,12 @@ function chooseBrand(brandId) {
       config.logo.prevMode = 'library';
       config.logo.brand = brandId;
       if (!brand?.files?.color && config.logo.variant === 'color') {
+        config.logo.variant = 'auto';
+      }
+      const hasMono = Boolean(
+        brand?.files?.light || brand?.files?.dark || brand?.files?.monoLight,
+      );
+      if (!hasMono && ['mono', 'custom'].includes(config.logo.variant)) {
         config.logo.variant = 'auto';
       }
     },
@@ -3748,7 +3754,7 @@ async function handleLogoFile(file) {
     showToast(
       persisted.persisted
         ? '自定义标识已添加'
-        : '标识已添加，但浏览器未允许持久保存，本次会话仍可使用',
+        : '标识已添加，但无法持久保存，本次会话仍可使用',
       'success',
       3800,
     );
@@ -3877,7 +3883,7 @@ function cleanFontName(fileName) {
 async function handleFontFile(file) {
   if (!file || state.exporting) return;
   if (typeof FontFace === 'undefined') {
-    showToast('当前浏览器不支持自定义字体，请升级浏览器后再试', 'error');
+    showToast('当前环境不支持自定义字体，请更新后再试', 'error');
     return;
   }
   if (state.userFonts.length >= MAX_USER_FONTS) {
@@ -3943,7 +3949,7 @@ async function handleFontFile(file) {
     showToast(
       persisted
         ? `字体「${record.name}」已添加，并保存在本机`
-        : '字体已载入，但浏览器未允许持久保存，本次会话仍可使用',
+        : '字体已载入，但无法持久保存，本次会话仍可使用',
       'success',
       4000,
     );
@@ -4137,7 +4143,7 @@ function canvasToBlob(canvas, mime, quality) {
     canvas.toBlob(
       (blob) => {
         if (blob) resolve(blob);
-        else reject(new Error('浏览器无法编码这张图片'));
+        else reject(new Error('无法编码这张图片'));
       },
       mime,
       quality,
@@ -4250,7 +4256,7 @@ function openSourceRepository() {
       .invoke('open_source_repo', {})
       .catch((error) => {
         console.warn('无法打开源码仓库', error);
-        showToast('无法打开外部浏览器', 'error', 3200);
+        showToast('无法打开外部链接', 'error', 3200);
       });
     return;
   }
@@ -4577,7 +4583,7 @@ function syncSampleButtons() {
 }
 
 async function loadSamplesIntoApp() {
-  if (ANDROID_APP) return;
+  if (ANDROID_APP || isTauriDesktopApp()) return;
   if (state.sampleLoading || state.exporting) return;
   state.sampleLoading = true;
   syncSampleButtons();
