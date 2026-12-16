@@ -1134,7 +1134,19 @@ function positionSection(config, meta) {
 /* 05 · Fonts & colors                                                 */
 /* ------------------------------------------------------------------ */
 
-function fontSection(config, userFonts, effectiveInk, accentColors) {
+function videoPaperAutoColorFix(config) {
+  return `
+    <label class="meta-check video-auto-color-fix">
+      <input type="checkbox" id="videoFixedAutoColorInput"${config.video?.fixAutoColor ? ' checked' : ''}>
+      <span class="meta-check-box">${icon('check', 11)}</span>
+      <span class="meta-check-text">
+        <b>固定为第一帧颜色</b>
+        <em>视频导出时纸张/背景板颜色只按第一帧自动取色，后续帧不再变化</em>
+      </span>
+    </label>`;
+}
+
+function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = false) {
   const overlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
   const fonts = Array.isArray(userFonts) ? userFonts : [];
@@ -1304,6 +1316,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors) {
                   .join('')}
               </div>
               <p class="help">自动取色取自当前画面；批量导出时分别取色。</p>
+              ${isVideo ? videoPaperAutoColorFix(config) : ''}
             </div>`
           : activePaper?.type === 'blur'
             ? `<div class="paper-blur-control">
@@ -1366,7 +1379,7 @@ function maskOnlyOption(config) {
         <span class="meta-check-box">${icon('check', 11)}</span>
         <span class="meta-check-text">
           <b>仅导出水印遮罩</b>
-          <em>固定 PNG；图片区域透明，保留水印与装饰元素（含背景板圆角、阴影）；视频取第一帧</em>
+          <em>导出为仅包含水印与装饰元素的图片，帧图片位置挖空（视频取第一帧）</em>
         </span>
       </label>
     </div>`;
@@ -1674,7 +1687,7 @@ export function buildInspectorHtml({
       ${logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk)}
       ${elementsSection(config, meta, ready, customPatternAssets)}
       ${positionSection(config, meta)}
-      ${fontSection(config, userFonts, effectiveInk, accentColors)}
+      ${fontSection(config, userFonts, effectiveInk, accentColors, item?.kind === 'video')}
       ${outputSection(config, sourceFormat, ready, {
         isVideo: item?.kind === 'video',
         meta,

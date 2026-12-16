@@ -27,6 +27,9 @@ export const DEFAULT_CONFIG = {
     inset: 4.5,
     tone: 'auto',
   },
+  video: {
+    fixAutoColor: false,
+  },
   typography: {
     fontId: 'mixed',
   },
@@ -268,6 +271,10 @@ export function mergeConfig(raw) {
   if (raw.overlay && typeof raw.overlay === 'object') {
     base.overlay.inset = clampNumber(raw.overlay.inset, 2.5, 9, base.overlay.inset);
     base.overlay.tone = pick(raw.overlay.tone, ['auto', 'light', 'dark', 'custom'], base.overlay.tone);
+  }
+
+  if (raw.video && typeof raw.video === 'object') {
+    base.video.fixAutoColor = raw.video.fixAutoColor === true;
   }
 
   if (raw.board && typeof raw.board === 'object') {

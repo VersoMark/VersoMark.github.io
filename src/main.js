@@ -32,6 +32,7 @@ import {
   isLightColor,
   logoFontLoadFamily,
   normalizeHex,
+  deriveAccentPalette,
   paintMaskToCanvas,
   paintToCanvas,
   readableInk,
@@ -3094,6 +3095,11 @@ function handleInspectorChange(event) {
     renderInspector();
     renderExportControls();
   }
+  if (input.id === 'videoFixedAutoColorInput') {
+    state.config.video.fixAutoColor = input.checked;
+    state.configVersion += 1;
+    saveConfigSoon();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -4876,6 +4882,17 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
       ...renderConfig,
       _patternImages: await loadPatternImages(renderConfig),
     };
+    if (
+      state.config.video?.fixAutoColor === true &&
+      renderConfig.paperPreset === 'auto' &&
+      (renderConfig.style === 'frame' || renderConfig.style === 'board')
+    ) {
+      // Freeze the auto paper palette to the first frame for the whole video.
+      renderConfig = {
+        ...renderConfig,
+        _fixedAccentPalette: deriveAccentPalette(handle.drawable),
+      };
+    }
     throwIfExportAborted(signal);
     const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);
     throwIfExportAborted(signal);

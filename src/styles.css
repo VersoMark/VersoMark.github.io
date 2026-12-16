@@ -5655,6 +5655,10 @@ a.brand:focus:not(:focus-visible),
     0 0 0 3.5px var(--ink);
 }
 
+.video-auto-color-fix {
+  margin-top: 10px;
+}
+
 .accent-menu .help,
 .paper-blur-control .help {
   margin-top: 9px;

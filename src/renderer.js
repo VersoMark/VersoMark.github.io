@@ -1512,7 +1512,11 @@ function paintPaper(ctx, image, comp, config) {
   if ((comp.style === 'frame' || comp.style === 'board') && image) {
     if (preset === 'blur' && paintBlurPaper(ctx, image, comp, config)) return null;
     if (preset === 'auto') {
-      const palette = deriveAccentPalette(image);
+      const fixed = Array.isArray(config._fixedAccentPalette)
+        ? config._fixedAccentPalette
+        : null;
+      const palette =
+        fixed && fixed.length >= 5 ? fixed.slice(0, 5) : deriveAccentPalette(image);
       const index = Math.min(4, Math.max(0, Math.trunc(Number(config.paperAccent) || 0)));
       const accent = palette[index] || palette[0];
       if (accent) {
