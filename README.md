@@ -15,6 +15,26 @@
 - 照片导出：JPG、PNG、WebP
 - 视频导出：MP4: H.264 / H.256 (HEVC)
 
+## 自定义水印
+本项目有较为健全的自定义功能，可配置出无数种水印样式，以下是内置的几种预设：
+
+- ![白场手记](docs/presets/white-editorial.jpg)  
+  白场手记
+- ![墨夜画廊](docs/presets/noir-gallery.jpg)  
+  墨夜画廊
+- ![胶片浮字](docs/presets/film-overlay.jpg)  
+  胶片浮字
+- ![松墨侧签](docs/presets/pine-side.jpg)  
+  松墨侧签
+- ![雾面方册](docs/presets/fog-square.jpg)  
+  雾面方册
+- ![雾林双签](docs/presets/forest-signature.jpg)  
+  雾林双签
+- ![色域画报](docs/presets/accent-editorial.jpg)  
+  色域画报
+- ![双角浮印](docs/presets/corner-overlay.jpg)  
+  双角浮印
+
 ## 快速开始
 
 需要 Node.js 20.19+。

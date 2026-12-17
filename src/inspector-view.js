@@ -4,6 +4,7 @@ import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
 import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
+import { allowedBoardZones, boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   ACCENT_FALLBACK_COLORS,
   BUILTIN_FONTS,
@@ -150,7 +151,20 @@ function layoutSection(config) {
     const currentRatio = ratioOptions.some(([value]) => value === config.board.ratio)
       ? config.board.ratio
       : 'original';
-    const heightMode = config.board.heightMode === 'equal' ? 'equal' : 'info';
+    const equalAllowed = boardEqualAllowed(currentRatio);
+    const requestedSideMode =
+      config.board.sideMode === 'equal'
+        ? 'equal'
+        : config.board.sideMode === 'opposite'
+          ? 'opposite'
+          : 'info';
+    const sideMode =
+      requestedSideMode === 'equal' && !equalAllowed ? 'opposite' : requestedSideMode;
+    const sideRotation = config.board.sideRotation === 'upright' ? 'upright' : 'rotate';
+    const allowedZones = allowedBoardZones(currentRatio);
+    const currentZone = normalizeBoardZone(config.board.zone, currentRatio);
+    const hasLeftRightBand =
+      sideMode === 'equal' || currentZone === 'left' || currentZone === 'right';
     const keepOriginalSize = config.board.keepOriginalSize === true;
     const ratioSelect = ratioOptions
       .map(
@@ -184,35 +198,88 @@ function layoutSection(config) {
           aria-label="保持主图原尺寸"
         ><span class="setting-switch-knob"></span></button>
       </div>
-      <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或“上下等高”时，导出尺寸可能明显变大。视频导出超出设备编码器上限时，会自动降低输出分辨率并提示。</p>
+      <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或四边/对边布局时，导出尺寸可能明显变大。视频导出超出设备编码器上限时，会自动降低输出分辨率并提示。</p>
       <div class="field-row">
         <label for="boardRatioInput">导出比例</label>
         <span class="value">${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
       </div>
       <select id="boardRatioInput" class="select-input" aria-label="背景板导出比例">${ratioSelect}</select>
       <div class="field-row">
-        <label>高度布局</label>
-        <span class="value">${heightMode === 'equal' ? '上下等高' : '信息侧加高'}</span>
+        <label>布局方式</label>
+        <span class="value">${
+          sideMode === 'equal' ? '等宽' : sideMode === 'opposite' ? '对边等宽' : '信息侧加宽'
+        }</span>
       </div>
       ${seg(
-        'two',
+        'three',
         [
-          segButton('上下等高', 'board-height-mode', 'equal', heightMode === 'equal'),
-          segButton('信息侧加高', 'board-height-mode', 'info', heightMode !== 'equal'),
+          segButton(
+            '等宽',
+            'board-side-mode',
+            'equal',
+            sideMode === 'equal',
+            equalAllowed ? '' : 'disabled title="仅原始比例可用"',
+          ),
+          segButton('对边等宽', 'board-side-mode', 'opposite', sideMode === 'opposite'),
+          segButton('信息侧加宽', 'board-side-mode', 'info', sideMode === 'info'),
         ].join(''),
       )}
-      <p class="help">上下等高：上下信息区等高，最小留白时与信息侧加高模式的信息侧一致，继续增加留白会同步加高。信息侧加高：所选信息侧更高，图片与文字随之上移或下移。</p>
+      <p class="help">等宽：照片四边实际留白相等，仅原始比例可用，输出画布会随留白扩展。对边等宽：所选信息侧与其对边等宽。信息侧加宽：所选信息侧更宽。竖版比例只提供上下信息区，横版比例只提供左右信息区；正方形和原始比例可选任意边。</p>
       <div class="field-row">
         <label>信息区位置</label>
-        <span class="value">${config.board.zone === 'top' ? '上方' : '下方'}</span>
+        <span class="value">${
+          { top: '上方', right: '右侧', bottom: '下方', left: '左侧' }[currentZone] || '下方'
+        }</span>
       </div>
       ${seg(
-        'two',
+        'four',
         [
-          segButton('上方', 'board-zone', 'top', config.board.zone === 'top'),
-          segButton('下方', 'board-zone', 'bottom', config.board.zone !== 'top'),
+          segButton(
+            '上方',
+            'board-zone',
+            'top',
+            currentZone === 'top',
+            allowedZones.includes('top') ? '' : 'disabled title="竖版比例只允许上下信息区"',
+          ),
+          segButton(
+            '右侧',
+            'board-zone',
+            'right',
+            currentZone === 'right',
+            allowedZones.includes('right') ? '' : 'disabled title="横版比例只允许左右信息区"',
+          ),
+          segButton(
+            '下方',
+            'board-zone',
+            'bottom',
+            currentZone === 'bottom',
+            allowedZones.includes('bottom') ? '' : 'disabled title="横版比例只允许左右信息区"',
+          ),
+          segButton(
+            '左侧',
+            'board-zone',
+            'left',
+            currentZone === 'left',
+            allowedZones.includes('left') ? '' : 'disabled title="竖版比例只允许上下信息区"',
+          ),
         ].join(''),
       )}
+      ${
+        hasLeftRightBand
+          ? `<div class="field-row">
+              <label>左右位置元素</label>
+              <span class="value">${sideRotation === 'upright' ? '回正' : '旋转'}</span>
+            </div>
+            ${seg(
+              'two',
+              [
+                segButton('旋转', 'board-side-rotation', 'rotate', sideRotation === 'rotate'),
+                segButton('回正', 'board-side-rotation', 'upright', sideRotation === 'upright'),
+              ].join(''),
+            )}
+            <p class="help">旋转沿用背景板方向；回正后与上下位置一致。</p>`
+          : ''
+      }
       <div class="field-row">
         <label>画布留白</label>
         <span class="value" data-value-for="board.padding">${formatSettingValue('percent1', config.board.padding)}</span>
@@ -942,7 +1009,24 @@ function positionSection(config, meta, groupLayouts) {
   const isBoard = config.style === 'board';
   const canChooseFrameSide =
     isFrame && config.frame?.kind === 'full' && config.frame?.fullMode === 'equal';
-  const canChooseBoardSide = isBoard && config.board?.heightMode === 'equal';
+  const boardRatio = config.board?.ratio || 'original';
+  const boardZone = normalizeBoardZone(config.board?.zone, boardRatio);
+  const boardSideMode =
+    config.board?.sideMode === 'equal' && boardEqualAllowed(boardRatio)
+      ? 'equal'
+      : config.board?.sideMode === 'opposite' ||
+          (config.board?.sideMode === 'equal' && !boardEqualAllowed(boardRatio))
+        ? 'opposite'
+        : 'info';
+  const boardSideValues =
+    boardSideMode === 'equal'
+      ? ['top', 'right', 'bottom', 'left']
+      : boardSideMode === 'opposite'
+        ? boardZone === 'left' || boardZone === 'right'
+          ? ['left', 'right']
+          : ['top', 'bottom']
+        : [];
+  const canChooseBoardSide = isBoard && boardSideValues.length > 0;
   const sideLabels = {
     follow: '跟随版式',
     top: '上方',
@@ -970,13 +1054,12 @@ function positionSection(config, meta, groupLayouts) {
           field: 'boardSide',
           action: 'group-board-side',
           label: '放置位置',
-          values: ['follow', 'top', 'bottom'],
+          values: ['follow', ...boardSideValues],
           buttons: [
             ['follow', '跟随'],
-            ['top', '上'],
-            ['bottom', '下'],
+            ...boardSideValues.map((side) => [side, sideLabels[side]]),
           ],
-          segClass: 'three group-placement-seg',
+          segClass: `${boardSideValues.length === 4 ? 'five' : 'three'} group-placement-seg`,
         }
       : null;
   const catalog = new Map(buildTextCatalog(meta, config).map((item) => [item.key, item]));
@@ -991,14 +1074,19 @@ function positionSection(config, meta, groupLayouts) {
       const isDetached = !isOverlay && !isMain && group.detached === true;
       const canDetach = !isOverlay && !isMain;
       const isFrameFull = isFrame && config.frame?.kind === 'full';
+      const boardHasSideBands = isBoard && canChooseBoardSide;
       const groupBandSide = isFrameFull
         ? canChooseFrameSide &&
           ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
           ? group.frameSide
           : config.frame.zone
-        : null;
+        : isBoard
+          ? boardHasSideBands && boardSideValues.includes(group.boardSide)
+            ? group.boardSide
+            : boardZone || 'bottom'
+          : null;
       const showRotationMode = Boolean(
-        isFrameFull &&
+        (isFrameFull || isBoard) &&
           !isMain &&
           !isDetached &&
           ['left', 'right'].includes(groupBandSide),
@@ -1051,11 +1139,12 @@ function positionSection(config, meta, groupLayouts) {
         ? group.direction
         : 'top';
       const directionText = {
-        top: '上 · 保持横向',
+        top: '横向',
+        bottom: '横向',
         right: '右 · 顺时针旋转 90°',
-        bottom: '下 · 保持横向',
         left: '左 · 逆时针旋转 90°',
       }[direction];
+      const horizontalDirection = direction === 'top' || direction === 'bottom';
       const sideValue =
         placement && !isMain && placement.values.includes(group[placement.field])
           ? group[placement.field]
@@ -1183,25 +1272,24 @@ function positionSection(config, meta, groupLayouts) {
                   <span class="value">${directionText}</span>
                 </div>
                 ${seg(
-                  'four group-direction-seg',
+                  'three group-direction-seg',
                   [
-                    ['top', '上'],
-                    ['right', '右'],
-                    ['bottom', '下'],
-                    ['left', '左'],
+                    ['top', '横', horizontalDirection],
+                    ['right', '右', direction === 'right'],
+                    ['left', '左', direction === 'left'],
                   ]
-                    .map(([value, label]) =>
+                    .map(([value, label, active]) =>
                       segButton(
                         label,
                         'group-direction',
                         value,
-                        direction === value,
+                        active,
                         `data-group-id="${esc(group.id)}"`,
                       ),
                     )
                     .join(''),
                 )}
-                <p class="help">左 / 右会让元素组旋转 90°，上 / 下保持横向。</p>`
+                <p class="help">横向保持不旋转；左 / 右会让元素组旋转 90°。</p>`
               : ''
           }
           <div class="field-row group-orientation-row">
@@ -1270,8 +1358,10 @@ function positionSection(config, meta, groupLayouts) {
             ? '默认垂直居中；等比缩小低于 100% 后可调整 Y 轴位置。'
             : isBoard
               ? canChooseBoardSide
-                ? '上下等高；非主元素组可选择上方或下方。'
-                : '信息侧加高，图片与文字随信息侧移动；非主元素组跟随信息侧。'
+                ? boardSideMode === 'equal'
+                  ? '四边等宽；非主元素组可选择任意一边。'
+                  : '对边等宽；非主元素组可选择信息侧或其对边。'
+                : '信息侧加宽，图片与文字随信息侧移动；非主元素组跟随信息侧。'
               : 'X / Y 为元素组活动范围的百分比。'
         }</p>
         <button type="button" class="mini-add" data-action="add-group">${icon('plus', 13)}<span>添加元素组</span></button>
@@ -2092,9 +2182,17 @@ function presetSummary(config) {
   if (isOverlay) {
     styleText = '直接叠加';
   } else if (isBoard) {
-    styleText = `背景板 · ${config.board?.ratio === 'original' ? '原始比例' : config.board?.ratio || '原始比例'}`;
+    const modeText =
+      config.board?.sideMode === 'equal'
+        ? '等宽'
+        : config.board?.sideMode === 'opposite'
+          ? '对边等宽'
+          : '信息侧加宽';
+    styleText = `背景板 · ${
+      config.board?.ratio === 'original' ? '原始比例' : config.board?.ratio || '原始比例'
+    } · ${modeText}`;
   } else if (config.frame?.kind === 'single') {
-    styleText = `单边框 · ${ZONE_LABELS[config.frame.zone] || '下边'}`;
+    styleText = `单边框 · ${ZONE_LABELS[config.frame.side] || '下边'}`;
   } else if (config.frame?.fullMode === 'weighted') {
     styleText = '全边框 · 信息侧加宽';
   } else {

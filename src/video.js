@@ -18,7 +18,11 @@ export function isVideoFile(file) {
   );
 }
 
-function waitForVideoEvent(video, eventName, includeError = true) {
+function waitForVideoEvent(
+  video,
+  eventName,
+  { includeError = true, signal = null } = {},
+) {
   return new Promise((resolve, reject) => {
     const done = () => {
       cleanup();
@@ -28,12 +32,22 @@ function waitForVideoEvent(video, eventName, includeError = true) {
       cleanup();
       reject(new Error('video-error'));
     };
+    const aborted = () => {
+      cleanup();
+      reject(exportAbortError());
+    };
     const cleanup = () => {
       video.removeEventListener(eventName, done);
       if (includeError) video.removeEventListener('error', fail);
+      signal?.removeEventListener('abort', aborted);
     };
+    if (signal?.aborted) {
+      aborted();
+      return;
+    }
     video.addEventListener(eventName, done, { once: true });
     if (includeError) video.addEventListener('error', fail, { once: true });
+    signal?.addEventListener('abort', aborted, { once: true });
   });
 }
 
@@ -51,8 +65,12 @@ function canvasToBlob(canvas, mime, quality) {
  * Decode only the first frame of a video. The workspace never previews the
  * whole clip, so this is the only video frame loaded by the editor.
  */
-export async function decodeVideoPreview(file, { withPreview = false, maxEdge = 2048 } = {}) {
+export async function decodeVideoPreview(
+  file,
+  { withPreview = false, maxEdge = 2048, signal = null } = {},
+) {
   if (typeof document === 'undefined') throw new Error('video-preview-unavailable');
+  if (signal?.aborted) throw exportAbortError();
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.preload = 'auto';
@@ -60,15 +78,16 @@ export async function decodeVideoPreview(file, { withPreview = false, maxEdge = 
   video.playsInline = true;
   video.src = url;
   try {
-    await waitForVideoEvent(video, 'loadedmetadata');
+    await waitForVideoEvent(video, 'loadedmetadata', { signal });
     if (!video.videoWidth || !video.videoHeight) throw new Error('video-error');
-    if (video.readyState < 2) await waitForVideoEvent(video, 'loadeddata');
+    if (video.readyState < 2) await waitForVideoEvent(video, 'loadeddata', { signal });
     // Some browsers only paint a frame after an explicit seek.
     if (video.currentTime === 0) {
       try {
         video.currentTime = 0.001;
-        await waitForVideoEvent(video, 'seeked');
-      } catch {
+        await waitForVideoEvent(video, 'seeked', { signal });
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
         /* The current first frame is still usable if seeking is unavailable. */
       }
     }
@@ -80,6 +99,7 @@ export async function decodeVideoPreview(file, { withPreview = false, maxEdge = 
     const canvas = document.createElement('canvas');
     canvas.width = drawW;
     canvas.height = drawH;
+    if (signal?.aborted) throw exportAbortError();
     const ctx = canvas.getContext('2d', { alpha: false });
     ctx.drawImage(video, 0, 0, drawW, drawH);
 
@@ -89,6 +109,7 @@ export async function decodeVideoPreview(file, { withPreview = false, maxEdge = 
     } else {
       drawable = canvas;
     }
+    if (signal?.aborted) throw exportAbortError();
 
     let previewBlob = null;
     if (withPreview) {

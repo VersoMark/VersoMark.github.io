@@ -1,5 +1,6 @@
 import './styles.css';
 import { icon, hydrateIcons } from './icons.js';
+import { allowedBoardZones, boardEqualAllowed, normalizeBoardZone } from './board.js';
 import { SAMPLES } from './samples.js';
 import { BRANDS, LOGO_GROUPS, brandById, brandLogo, resolveLogo } from './logos.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
@@ -55,6 +56,7 @@ import {
   loadUserPhotos,
   loadCustomPatternAssets,
   loadUserPresets,
+  ensureBuiltInPresetsSeeded,
   mergeConfig,
   saveConfig,
   saveExportDirectoryHandle,
@@ -871,7 +873,83 @@ function displayOverlayInk() {
 /* Image decoding & EXIF                                               */
 /* ------------------------------------------------------------------ */
 
-async function decodeImageFile(file) {
+function decodeImageInWorker(file, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createExportAbortError());
+      return;
+    }
+    let worker;
+    try {
+      worker = new Worker(new URL('./image-decode-worker.js', import.meta.url), {
+        type: 'module',
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+      worker.terminate();
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createExportAbortError());
+    };
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    worker.onmessage = (event) => {
+      const data = event.data || {};
+      if (data.bitmap) {
+        if (settled) {
+          data.bitmap.close?.();
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(data.bitmap);
+        return;
+      }
+      fail(new Error(data.error || 'decode-error'));
+    };
+    worker.onerror = (event) => {
+      fail(new Error(event?.message || 'decode-error'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    try {
+      worker.postMessage({ file });
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+async function decodeImageFile(file, { signal = null } = {}) {
+  if (signal && typeof Worker === 'function') {
+    try {
+      const bitmap = await decodeImageInWorker(file, signal);
+      return {
+        drawable: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => bitmap.close(),
+      };
+    } catch (error) {
+      if (isExportAbortedError(error) || signal.aborted) throw createExportAbortError();
+      console.warn('图片解码 Worker 失败，回退主线程解码', error);
+    }
+  }
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -902,7 +980,7 @@ async function decodeImageFile(file) {
 }
 
 async function decodeMediaPreviewFile(file, options = {}) {
-  return isVideoFile(file) ? decodeVideoPreview(file, options) : decodeImageFile(file);
+  return isVideoFile(file) ? decodeVideoPreview(file, options) : decodeImageFile(file, options);
 }
 
 async function ensureDecoded(item) {
@@ -2345,11 +2423,65 @@ function findElementGroup(id) {
 }
 
 const GROUP_DIRECTIONS = ['top', 'right', 'bottom', 'left'];
+const BOARD_OPPOSITE_SIDE = {
+  top: 'bottom',
+  bottom: 'top',
+  left: 'right',
+  right: 'left',
+};
+
+function boardSideAxis(side) {
+  return side === 'top' || side === 'bottom' ? 'vertical' : 'horizontal';
+}
+
+function mapBoardGroupToOppositePair(side, zone) {
+  if (side === 'follow' || side === zone || side === BOARD_OPPOSITE_SIDE[zone]) return side;
+  if (zone === 'left' || zone === 'right') {
+    if (side === 'top') return BOARD_OPPOSITE_SIDE[zone];
+    if (side === 'bottom') return zone;
+  } else {
+    if (side === 'left') return BOARD_OPPOSITE_SIDE[zone];
+    if (side === 'right') return zone;
+  }
+  return 'follow';
+}
+
+function remapBoardGroupsAfterZoneChange(config, previousZone, nextZone) {
+  if (config.board?.sideMode !== 'opposite') return;
+  if (boardSideAxis(previousZone) === boardSideAxis(nextZone)) return;
+  const previousOpposite = BOARD_OPPOSITE_SIDE[previousZone];
+  const nextOpposite = BOARD_OPPOSITE_SIDE[nextZone];
+  for (const group of config.elementGroups || []) {
+    if (!group || group.id === 'main') continue;
+    const side = group.boardSide;
+    if (side === previousZone) group.boardSide = nextZone;
+    else if (side === previousOpposite) group.boardSide = nextOpposite;
+    else if (![nextZone, nextOpposite, 'follow'].includes(side)) {
+      group.boardSide = mapBoardGroupToOppositePair(side, nextZone);
+    }
+  }
+}
+
+function remapBoardGroupsForOppositeMode(config) {
+  if (config.board?.sideMode !== 'opposite') return;
+  const zone = config.board.zone;
+  for (const group of config.elementGroups || []) {
+    if (!group || group.id === 'main') continue;
+    group.boardSide = mapBoardGroupToOppositePair(group.boardSide, zone);
+  }
+}
 
 function groupWouldBeUpright(comp, config, group) {
-  if (!comp || comp.type !== 'frame-full') return false;
+  if (!comp || (comp.type !== 'frame-full' && comp.type !== 'board')) return false;
   if (comp.rotation !== 'left' && comp.rotation !== 'right') return false;
-  const globalMode = config.frame?.sideRotation === 'upright' ? 'upright' : 'rotate';
+  const globalMode =
+    comp.type === 'board'
+      ? config.board?.sideRotation === 'upright'
+        ? 'upright'
+        : 'rotate'
+      : config.frame?.sideRotation === 'upright'
+        ? 'upright'
+        : 'rotate';
   const mode =
     group.id === 'main'
       ? globalMode
@@ -2369,8 +2501,8 @@ function groupSideCandidates(comp, style) {
   if (style === 'frame' && comp?.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) {
     return ['top', 'right', 'bottom', 'left'];
   }
-  if (style === 'board' && comp?.type === 'board' && comp.heightMode === 'equal' && comp.bands) {
-    return ['top', 'bottom'];
+  if (style === 'board' && comp?.type === 'board' && comp.bands) {
+    return ['top', 'right', 'bottom', 'left'].filter((side) => comp.bands[side]);
   }
   return [];
 }
@@ -2394,8 +2526,8 @@ function groupBandSide(group, comp, style) {
       ? group.frameSide
       : comp.zone;
   }
-  if (style === 'board' && comp?.type === 'board' && comp.heightMode === 'equal' && comp.bands) {
-    return ['top', 'bottom'].includes(group.boardSide) ? group.boardSide : comp.zone;
+  if (style === 'board' && comp?.type === 'board' && comp.bands) {
+    return comp.bands[group.boardSide] ? group.boardSide : comp.zone;
   }
   return null;
 }
@@ -2488,7 +2620,7 @@ function setGroupDetached(groupId, detached) {
         if (side && style === 'frame' && comp.bands && comp.fullMode === 'equal') {
           group.frameSide = side;
         }
-        if (side && style === 'board' && comp.bands && comp.heightMode === 'equal') {
+        if (side && style === 'board' && comp.bands) {
           group.boardSide = side;
         }
       },
@@ -2511,7 +2643,8 @@ function setGroupDetached(groupId, detached) {
   const contentW = Math.max(1, Number(box.contentW) || Number(box.canvas?.w) || 1);
   const contentH = Math.max(1, Number(box.contentH) || Number(box.canvas?.h) || 1);
   const willUpright =
-    style === 'frame' && groupWouldBeUpright(targetComp, state.config, current);
+    (style === 'frame' || style === 'board') &&
+    groupWouldBeUpright(targetComp, state.config, current);
   const slackU = Math.max(0, metrics.availU - (willUpright ? contentH : contentW));
   const slackV = Math.max(0, metrics.availV - (willUpright ? contentW : contentH));
   const frameYEnabled =
@@ -3025,9 +3158,14 @@ function handleInspectorClick(event) {
       restoreLogo();
       break;
     case 'board-zone':
-      if (['top', 'bottom'].includes(value)) {
+      if (
+        ['top', 'right', 'bottom', 'left'].includes(value) &&
+        allowedBoardZones(state.config.board.ratio).includes(value)
+      ) {
         mutateConfig((config) => {
+          const previousZone = normalizeBoardZone(config.board.zone, config.board.ratio);
           config.board.zone = value;
+          remapBoardGroupsAfterZoneChange(config, previousZone, value);
         }, { rerender: true });
       }
       break;
@@ -3036,10 +3174,21 @@ function handleInspectorClick(event) {
         config.board.keepOriginalSize = !config.board.keepOriginalSize;
       }, { rerender: true });
       break;
-    case 'board-height-mode':
-      if (['equal', 'info'].includes(value)) {
+    case 'board-side-mode':
+      if (
+        ['equal', 'opposite', 'info'].includes(value) &&
+        !(value === 'equal' && !boardEqualAllowed(state.config.board.ratio))
+      ) {
         mutateConfig((config) => {
-          config.board.heightMode = value;
+          config.board.sideMode = value;
+          remapBoardGroupsForOppositeMode(config);
+        }, { rerender: true });
+      }
+      break;
+    case 'board-side-rotation':
+      if (['rotate', 'upright'].includes(value)) {
+        mutateConfig((config) => {
+          config.board.sideRotation = value;
         }, { rerender: true });
       }
       break;
@@ -3129,7 +3278,7 @@ function handleInspectorClick(event) {
     }
     case 'group-board-side': {
       const groupId = target.dataset.groupId;
-      if (!['follow', 'top', 'bottom'].includes(value)) break;
+      if (!['follow', 'top', 'right', 'bottom', 'left'].includes(value)) break;
       mutateConfig((config) => {
         const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
         if (!group || group.id === 'main') return;
@@ -3472,7 +3621,19 @@ function handleInspectorChange(event) {
     return;
   }
   if (input.id === 'boardRatioInput') {
-    state.config.board.ratio = input.value;
+    const board = state.config.board;
+    const nextRatio = input.value;
+    const previousZone = normalizeBoardZone(board.zone, board.ratio);
+    board.ratio = nextRatio;
+    if (board.sideMode === 'equal' && !boardEqualAllowed(nextRatio)) {
+      board.sideMode = 'opposite';
+      remapBoardGroupsForOppositeMode(state.config);
+    }
+    const nextZone = normalizeBoardZone(previousZone, nextRatio);
+    if (nextZone !== previousZone) {
+      board.zone = nextZone;
+      remapBoardGroupsAfterZoneChange(state.config, previousZone, nextZone);
+    }
     state.configVersion += 1;
     saveConfigNow();
     renderInspector();
@@ -3979,6 +4140,7 @@ function renderPresetModal() {
 async function openPresetsModal() {
   if (state.exporting) return;
   try {
+    await ensureBuiltInPresetsSeeded();
     state.userPresets = await loadUserPresets();
   } catch {
     /* keep whatever is already in memory */
@@ -5030,6 +5192,7 @@ async function initUserPatterns() {
 
 async function initUserPresets() {
   try {
+    await ensureBuiltInPresetsSeeded();
     state.userPresets = await loadUserPresets();
   } catch {
     state.userPresets = [];
@@ -5226,10 +5389,25 @@ function syncExportBlockingUi() {
   }
 }
 
-function canvasToBlob(canvas, mime, quality) {
+function canvasToBlob(canvas, mime, quality, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createExportAbortError());
+      return;
+    }
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      reject(createExportAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     canvas.toBlob(
       (blob) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
         if (blob) resolve(blob);
         else reject(new Error('无法编码这张图片'));
       },
@@ -5256,7 +5434,7 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
   const keepGps = output.keepGps === true;
   const cachedHandle =
     item.kind === 'image' && state.decoded?.id === item.id ? state.decoded.handle : null;
-  const handle = cachedHandle || (await decodeImageFile(item.file));
+  const handle = cachedHandle || (await decodeImageFile(item.file, { signal }));
   const borrowedHandle = Boolean(cachedHandle);
   const decodeEnd = performance.now();
   const timings = {
@@ -5289,7 +5467,7 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
     );
     const renderEnd = performance.now();
     timings.renderMs = renderEnd - prepareEnd;
-    let blob = await canvasToBlob(canvas, format.mime, quality);
+    let blob = await canvasToBlob(canvas, format.mime, quality, signal);
     const encodeEnd = performance.now();
     timings.encodeMs = encodeEnd - renderEnd;
     throwIfExportAborted(signal);
@@ -5334,6 +5512,7 @@ async function exportVideoMaskItem(item, { signal = null } = {}) {
   throwIfExportAborted(signal);
   const handle = await decodeVideoPreview(item.file, {
     maxEdge: Number.POSITIVE_INFINITY,
+    signal,
   });
   const sceneCanvas = document.createElement('canvas');
   try {
@@ -5354,7 +5533,7 @@ async function exportVideoMaskItem(item, { signal = null } = {}) {
       renderConfig,
       logo,
     );
-    const blob = await canvasToBlob(sceneCanvas, FORMATS.png.mime);
+    const blob = await canvasToBlob(sceneCanvas, FORMATS.png.mime, undefined, signal);
     throwIfExportAborted(signal);
     return {
       blob,
@@ -5375,7 +5554,7 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
   }
-  const handle = await decodeVideoPreview(item.file);
+  const handle = await decodeVideoPreview(item.file, { signal });
   const decodeEnd = performance.now();
   const timings = { decodeMs: decodeEnd - exportStartedAt };
   const sceneCanvas = document.createElement('canvas');

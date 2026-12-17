@@ -1,5 +1,6 @@
 import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
 import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
+import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 
 /* ------------------------------------------------------------------ */
 /* 落•款 · canvas watermark renderer                                    */
@@ -302,6 +303,31 @@ export function getComposition(meta, config) {
       '16:9': [16, 9],
       '9:16': [9, 16],
     };
+    const requestedSideMode =
+      board.sideMode === 'equal'
+        ? 'equal'
+        : board.sideMode === 'opposite'
+          ? 'opposite'
+          : board.sideMode === 'info'
+            ? 'info'
+            : board.heightMode === 'equal'
+              ? 'opposite'
+              : 'info';
+    // Equal-width needs four real, equal photo margins. Fixed board ratios
+    // cannot provide that without cropping, so they fall back to the
+    // opposite-pair layout.
+    const sideMode =
+      requestedSideMode === 'equal' && !boardEqualAllowed(ratio)
+        ? 'opposite'
+        : requestedSideMode;
+    const requestedZone = ['top', 'right', 'bottom', 'left'].includes(board.zone)
+      ? board.zone
+      : 'bottom';
+    const zone = normalizeBoardZone(requestedZone, ratio);
+    const sideRotation = board.sideRotation === 'upright' ? 'upright' : 'rotate';
+    const horizontalZone = zone === 'top' || zone === 'bottom';
+    const verticalZone = !horizontalZone;
+
     let baseCanvasW = W;
     let baseCanvasH = H;
     if (ratio !== 'original') {
@@ -321,57 +347,97 @@ export function getComposition(meta, config) {
       const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
       const minPadding = Math.round(shortSide * 0.02);
       const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
-      const heightMode = board.heightMode === 'equal' ? 'equal' : 'info';
-      const zone = board.zone === 'top' ? 'top' : 'bottom';
+      const bandWidth = Math.max(64, Math.round(canvasW * 0.16));
       const sourceRatio = W / Math.max(1, H);
-      // The equal-height mode is calibrated against the info-side height of the
-      // weighted layout at minimum padding. This keeps the top and bottom strips
-      // equal while matching what users already see in "信息侧加高" mode.
-      const infoAreaAtMinPadding =
-        zone === 'top'
-          ? {
-              w: Math.max(1, canvasW - minPadding * 2),
-              h: Math.max(1, canvasH - bandHeight - minPadding),
-            }
-          : {
-              w: Math.max(1, canvasW - minPadding * 2),
-              h: Math.max(1, canvasH - bandHeight - minPadding),
-            };
-      const infoAreaMinRatio = infoAreaAtMinPadding.w / Math.max(1, infoAreaAtMinPadding.h);
-      const infoPhotoHeightAtMin =
-        sourceRatio > infoAreaMinRatio
-          ? infoAreaAtMinPadding.w / sourceRatio
-          : infoAreaAtMinPadding.h;
-      const infoSideHeightAtMin =
-        bandHeight + (infoAreaAtMinPadding.h - infoPhotoHeightAtMin) / 2;
-      const equalBandTarget = Math.min(
+      const fitWithin = (areaW, areaH) => {
+        const areaRatio = areaW / Math.max(1, areaH);
+        if (sourceRatio > areaRatio) {
+          return { w: areaW, h: Math.max(1, Math.round(areaW / sourceRatio)) };
+        }
+        return { w: Math.max(1, Math.round(areaH * sourceRatio)), h: areaH };
+      };
+
+      // Calibrate the opposite edge of a strip against the same content fit
+      // used by "信息侧加宽". This keeps the existing top/bottom layout stable
+      // when the user switches between "对边等宽" and "信息侧加宽".
+      const horizontalAreaAtMin = {
+        w: Math.max(1, canvasW - minPadding * 2),
+        h: Math.max(1, canvasH - bandHeight - minPadding),
+      };
+      const horizontalPhotoAtMin = fitWithin(horizontalAreaAtMin.w, horizontalAreaAtMin.h);
+      const horizontalTarget = Math.min(
         (canvasH - 1) / 2,
-        infoSideHeightAtMin + Math.max(0, padding - minPadding),
+        bandHeight +
+          Math.max(0, horizontalAreaAtMin.h - horizontalPhotoAtMin.h) / 2 +
+          Math.max(0, padding - minPadding),
       );
-      // "equal" reserves the same information strip above and below the photo;
-      // "info" keeps the current weighted layout where the chosen side is taller
-      // and the photo/content shift toward the opposite edge.
-      const area =
-        heightMode === 'equal'
-          ? {
-              x: padding,
-              y: equalBandTarget,
-              w: Math.max(1, canvasW - padding * 2),
-              h: Math.max(1, canvasH - equalBandTarget * 2),
-            }
-          : zone === 'top'
-            ? {
-                x: padding,
-                y: bandHeight,
-                w: Math.max(1, canvasW - padding * 2),
-                h: Math.max(1, canvasH - bandHeight - padding),
-              }
-            : {
-                x: padding,
-                y: padding,
-                w: Math.max(1, canvasW - padding * 2),
-                h: Math.max(1, canvasH - bandHeight - padding),
-              };
+      const verticalAreaAtMin = {
+        w: Math.max(1, canvasW - bandWidth - minPadding),
+        h: Math.max(1, canvasH - minPadding * 2),
+      };
+      const verticalPhotoAtMin = fitWithin(verticalAreaAtMin.w, verticalAreaAtMin.h);
+      const verticalTarget = Math.min(
+        (canvasW - 1) / 2,
+        bandWidth +
+          Math.max(0, verticalAreaAtMin.w - verticalPhotoAtMin.w) / 2 +
+          Math.max(0, padding - minPadding),
+      );
+      // All-four-equal must fit both axes, so use the smaller axis target.
+      const equalAllBand = Math.max(1, Math.min(horizontalTarget, verticalTarget));
+
+      let area;
+      if (sideMode === 'equal') {
+        area = {
+          x: equalAllBand,
+          y: equalAllBand,
+          w: Math.max(1, canvasW - equalAllBand * 2),
+          h: Math.max(1, canvasH - equalAllBand * 2),
+        };
+      } else if (sideMode === 'opposite') {
+        if (horizontalZone) {
+          area = {
+            x: padding,
+            y: horizontalTarget,
+            w: Math.max(1, canvasW - padding * 2),
+            h: Math.max(1, canvasH - horizontalTarget * 2),
+          };
+        } else {
+          area = {
+            x: verticalTarget,
+            y: padding,
+            w: Math.max(1, canvasW - verticalTarget * 2),
+            h: Math.max(1, canvasH - padding * 2),
+          };
+        }
+      } else if (zone === 'top') {
+        area = {
+          x: padding,
+          y: bandHeight,
+          w: Math.max(1, canvasW - padding * 2),
+          h: Math.max(1, canvasH - bandHeight - padding),
+        };
+      } else if (zone === 'bottom') {
+        area = {
+          x: padding,
+          y: padding,
+          w: Math.max(1, canvasW - padding * 2),
+          h: Math.max(1, canvasH - bandHeight - padding),
+        };
+      } else if (zone === 'left') {
+        area = {
+          x: bandWidth,
+          y: padding,
+          w: Math.max(1, canvasW - bandWidth - padding),
+          h: Math.max(1, canvasH - padding * 2),
+        };
+      } else {
+        area = {
+          x: padding,
+          y: padding,
+          w: Math.max(1, canvasW - bandWidth - padding),
+          h: Math.max(1, canvasH - padding * 2),
+        };
+      }
       return {
         canvasW,
         canvasH,
@@ -379,17 +445,34 @@ export function getComposition(meta, config) {
         padding,
         minPadding,
         bandHeight,
-        heightMode,
+        bandWidth,
+        sideMode,
         zone,
         sourceRatio,
         area,
+        equalBand: equalAllBand,
       };
     };
 
     const keepOriginalSize = board.keepOriginalSize === true;
     let scale = 1;
     let metrics = metricsFor(baseCanvasW, baseCanvasH);
-    if (keepOriginalSize) {
+    let equalOriginal = false;
+    if (sideMode === 'equal' && ratio === 'original') {
+      equalOriginal = true;
+      const band = metrics.equalBand;
+      // Add the same band on all four sides instead of squeezing the photo
+      // into an aspect-mismatched inner rectangle. This is what makes the
+      // four visible margins truly equal.
+      metrics = {
+        ...metrics,
+        canvasW: W + band * 2,
+        canvasH: H + band * 2,
+        shortSide: Math.min(W + band * 2, H + band * 2),
+        area: { x: band, y: band, w: W, h: H },
+      };
+    }
+    if (keepOriginalSize && !equalOriginal) {
       // Keep the source pixels untouched. If the selected ratio or padding
       // would otherwise require shrinking, grow the board proportionally until
       // the original-size photo fits inside the content area.
@@ -406,7 +489,7 @@ export function getComposition(meta, config) {
         );
       }
     }
-    const { canvasW, canvasH, shortSide, heightMode, zone, sourceRatio, area } = metrics;
+    const { canvasW, canvasH, shortSide, sourceRatio, area, equalBand } = metrics;
 
     let photoW;
     let photoH;
@@ -429,28 +512,53 @@ export function getComposition(meta, config) {
       w: photoW,
       h: photoH,
     };
-    // Fixed ratios often leave more background than the minimum strip. All of
-    // that space between the photo and the selected top/bottom edge belongs to
-    // the watermark positioning area, not just a fixed-height strip.
-    const topBand = {
-      band: { x: 0, y: 0, w: canvasW, h: Math.max(1, photo.y) },
-      localW: canvasW,
-      localH: Math.max(1, photo.y),
-      rotation: 'none',
-    };
-    const bottomBand = {
-      band: {
-        x: 0,
-        y: photo.y + photo.h,
-        w: canvasW,
-        h: Math.max(1, canvasH - (photo.y + photo.h)),
+    const topBandH = sideMode === 'equal' ? equalBand : Math.max(1, photo.y);
+    const rightBandW =
+      sideMode === 'equal' ? equalBand : Math.max(1, canvasW - (photo.x + photo.w));
+    const bottomBandH =
+      sideMode === 'equal' ? equalBand : Math.max(1, canvasH - (photo.y + photo.h));
+    const leftBandW = sideMode === 'equal' ? equalBand : Math.max(1, photo.x);
+    const allBands = {
+      top: {
+        band: { x: 0, y: 0, w: canvasW, h: topBandH },
+        localW: canvasW,
+        localH: topBandH,
+        layoutLocalH: topBandH,
+        rotation: 'none',
       },
-      localW: canvasW,
-      localH: Math.max(1, canvasH - (photo.y + photo.h)),
-      rotation: 'none',
+      right: {
+        band: { x: canvasW - rightBandW, y: 0, w: rightBandW, h: canvasH },
+        localW: canvasH,
+        localH: rightBandW,
+        layoutLocalH: rightBandW,
+        rotation: 'right',
+      },
+      bottom: {
+        band: { x: 0, y: canvasH - bottomBandH, w: canvasW, h: bottomBandH },
+        localW: canvasW,
+        localH: bottomBandH,
+        layoutLocalH: bottomBandH,
+        rotation: 'none',
+      },
+      left: {
+        band: { x: 0, y: 0, w: leftBandW, h: canvasH },
+        localW: canvasH,
+        localH: leftBandW,
+        layoutLocalH: leftBandW,
+        rotation: 'left',
+      },
     };
-    const bands = heightMode === 'equal' ? { top: topBand, bottom: bottomBand } : null;
-    const selectedBand = zone === 'top' ? topBand : bottomBand;
+    const activeSides =
+      sideMode === 'equal'
+        ? ['top', 'right', 'bottom', 'left']
+        : sideMode === 'opposite'
+          ? horizontalZone
+            ? ['top', 'bottom']
+            : ['left', 'right']
+          : [zone];
+    const bands = {};
+    for (const side of activeSides) bands[side] = allBands[side];
+    const selectedBand = bands[zone] || allBands[zone] || allBands.bottom;
     // Rounded corners and shadow are independent user controls: 0 means off,
     // regardless of whether the background is solid or blurred.
     const radius = Math.round(
@@ -462,14 +570,16 @@ export function getComposition(meta, config) {
       style: 'board',
       ratio,
       zone,
+      sideMode,
+      sideRotation,
       canvasW,
       canvasH,
-      heightMode,
       photo,
       band: selectedBand.band,
       localW: selectedBand.localW,
       localH: selectedBand.localH,
-      rotation: 'none',
+      layoutLocalH: selectedBand.layoutLocalH,
+      rotation: selectedBand.rotation,
       bands,
       S: shortSide,
       sourceW: W,
@@ -793,9 +903,16 @@ function resolveFieldFontFamily(config, style, roleFamily) {
 }
 
 function groupUprightForBand(comp, config, group) {
-  if (comp.type !== 'frame-full') return false;
+  if (comp.type !== 'frame-full' && comp.type !== 'board') return false;
   if (comp.rotation !== 'left' && comp.rotation !== 'right') return false;
-  const globalMode = config.frame?.sideRotation === 'upright' ? 'upright' : 'rotate';
+  const globalMode =
+    comp.type === 'board'
+      ? config.board?.sideRotation === 'upright'
+        ? 'upright'
+        : 'rotate'
+      : config.frame?.sideRotation === 'upright'
+        ? 'upright'
+        : 'rotate';
   const mode =
     group.id === 'main'
       ? globalMode
@@ -1109,9 +1226,21 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     // thin border thickness as the height limit would collapse multi-line
     // and vertical groups. Keep both axes in the long-direction space; the
     // border thickness itself is resolved separately from the group width.
-    const ignoreThickness = uprightMode || options.measureThickness === true;
-    const fitU = ignoreThickness ? Math.max(availU, availV) : availU;
-    const fitV = ignoreThickness ? Math.max(availU, availV) : availV;
+    // Frame-full border thickness is resolved from the groups, so upright
+    // elements may use the long axis. Background boards have a fixed band
+    // thickness, so upright elements must still fit inside both band axes.
+    const ignoreThickness =
+      (uprightMode && comp.type !== 'board') || options.measureThickness === true;
+    const fitU = ignoreThickness
+      ? Math.max(availU, availV)
+      : uprightMode
+        ? availV
+        : availU;
+    const fitV = ignoreThickness
+      ? Math.max(availU, availV)
+      : uprightMode
+        ? availU
+        : availV;
     const baseFit = Math.max(
       0.25,
       Math.min(
@@ -1784,7 +1913,7 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
   const overlayMode = comp.type === 'overlay';
   const useSideBands =
     (comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) ||
-    (comp.type === 'board' && comp.heightMode === 'equal' && comp.bands);
+    (comp.type === 'board' && comp.bands && Object.keys(comp.bands).length > 1);
 
   if (!useSideBands) {
     if (overlayMode) {
@@ -1874,7 +2003,10 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
     };
   }
 
-  const sides = comp.type === 'board' ? ['top', 'bottom'] : ['top', 'right', 'bottom', 'left'];
+  const sides =
+    comp.type === 'board'
+      ? ['top', 'right', 'bottom', 'left'].filter((side) => comp.bands?.[side])
+      : ['top', 'right', 'bottom', 'left'];
   const sideForGroup = (group) => {
     if (group.id === 'main') return comp.zone;
     if (comp.type === 'frame-full') {
@@ -1883,7 +2015,7 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
         : comp.zone;
     }
     if (comp.type === 'board') {
-      return ['top', 'bottom'].includes(group.boardSide) ? group.boardSide : comp.zone;
+      return comp.bands?.[group.boardSide] ? group.boardSide : comp.zone;
     }
     return comp.zone;
   };

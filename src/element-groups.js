@@ -318,7 +318,7 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
           ? entry.frameSide
           : 'follow',
       boardSide:
-        !isMain && ['top', 'bottom'].includes(entry.boardSide)
+        !isMain && ['top', 'right', 'bottom', 'left'].includes(entry.boardSide)
           ? entry.boardSide
           : 'follow',
       tokens: [],

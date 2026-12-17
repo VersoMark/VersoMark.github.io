@@ -1,4 +1,10 @@
 import { insertDefaultLineBreak, normalizeElementGroups } from './element-groups.js';
+import { boardEqualAllowed, normalizeBoardZone } from './board.js';
+import {
+  BUILT_IN_PRESETS,
+  latestBuiltInPresetBatch,
+  selectBuiltInPresets,
+} from './presets.js';
 
 export const CONFIG_KEY = 'luokuan.config.v1';
 
@@ -7,7 +13,8 @@ export const DEFAULT_CONFIG = {
   board: {
     ratio: 'original',
     zone: 'bottom',
-    heightMode: 'info',
+    sideMode: 'info',
+    sideRotation: 'rotate',
     padding: 6,
     radius: 3.5,
     shadow: 35,
@@ -289,12 +296,18 @@ export function mergeConfig(raw) {
 
   if (raw.board && typeof raw.board === 'object') {
     base.board.ratio = pick(raw.board.ratio, BOARD_RATIOS, base.board.ratio);
-    base.board.zone = pick(raw.board.zone, ['top', 'bottom'], base.board.zone);
-    base.board.heightMode = pick(
-      raw.board.heightMode,
-      ['equal', 'info'],
-      base.board.heightMode,
+    base.board.zone = pick(raw.board.zone, ['top', 'right', 'bottom', 'left'], base.board.zone);
+    const legacySideMode = raw.board.heightMode === 'equal' ? 'opposite' : 'info';
+    base.board.sideMode = pick(raw.board.sideMode, ['equal', 'opposite', 'info'], legacySideMode);
+    base.board.sideRotation = pick(
+      raw.board.sideRotation,
+      ['rotate', 'upright'],
+      base.board.sideRotation,
     );
+    if (base.board.sideMode === 'equal' && !boardEqualAllowed(base.board.ratio)) {
+      base.board.sideMode = 'opposite';
+    }
+    base.board.zone = normalizeBoardZone(base.board.zone, base.board.ratio);
     base.board.padding = clampNumber(raw.board.padding, 2, 14, base.board.padding);
     base.board.radius = clampNumber(raw.board.radius, 0, 12, base.board.radius);
     base.board.shadow = clampNumber(raw.board.shadow, 0, 100, base.board.shadow);
@@ -482,10 +495,12 @@ const STORE_NAME = 'assets';
 const FONTS_STORE_NAME = 'fonts';
 const PHOTOS_STORE_NAME = 'photos';
 const PRESETS_STORE_NAME = 'presets';
+const META_STORE_NAME = 'meta';
+const PRESET_SEED_KEY = 'builtin-presets-v1';
 const VIDEO_BLOCKS_STORE_NAME = 'video-blocks';
 const EXPORT_DIRECTORY_STORE_NAME = 'export-directory';
 const EXPORT_DIRECTORY_KEY = 'current';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const LOGO_KEY = 'user-logo';
 const LOGO_LS_KEY = 'luokuan.userLogo.v1';
 let dbPromise = null;
@@ -517,6 +532,9 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(PRESETS_STORE_NAME)) {
         db.createObjectStore(PRESETS_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+        db.createObjectStore(META_STORE_NAME);
       }
       if (!db.objectStoreNames.contains(VIDEO_BLOCKS_STORE_NAME)) {
         db.createObjectStore(VIDEO_BLOCKS_STORE_NAME);
@@ -976,6 +994,62 @@ export async function loadUserPresets() {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   } catch {
     return [];
+  }
+}
+
+/**
+ * Installs built-in presets by batch number. The marker lives in IndexedDB and
+ * records the newest delivered batch, so deleting seeded presets does not
+ * restore them, while a later app update can deliver only newer batches.
+ */
+export async function ensureBuiltInPresetsSeeded() {
+  try {
+    const db = await openDB();
+    return await withTimeout(
+      new Promise((resolve, reject) => {
+        let tx;
+        try {
+          tx = db.transaction([PRESETS_STORE_NAME, META_STORE_NAME], 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        const presets = tx.objectStore(PRESETS_STORE_NAME);
+        const meta = tx.objectStore(META_STORE_NAME);
+        let seeded = false;
+        const marker = meta.get(PRESET_SEED_KEY);
+        marker.onsuccess = () => {
+          const stored = marker.result;
+          // Pre-release markers did not contain a batch number. They are
+          // ignored so the first numbered batch installs cleanly.
+          const storedBatch =
+            stored && typeof stored === 'object' ? Number(stored.batch) || 0 : 0;
+          const pending = selectBuiltInPresets(BUILT_IN_PRESETS, storedBatch);
+          if (!pending.length) return;
+          const now = Date.now();
+          pending.forEach((seed, index) => {
+            const added = Date.parse(seed.addedAt) || now;
+            const record = sanitizePresetRecord({
+              ...seed,
+              createdAt: added - index * 1000,
+              updatedAt: added - index * 1000,
+            });
+            if (record) presets.put(record);
+          });
+          meta.put(
+            { batch: latestBuiltInPresetBatch(BUILT_IN_PRESETS), seededAt: now },
+            PRESET_SEED_KEY,
+          );
+          seeded = true;
+        };
+        tx.oncomplete = () => resolve(seeded);
+        tx.onerror = () => reject(tx.error || new Error('Preset seeding failed'));
+        tx.onabort = () => reject(tx.error || new Error('Preset seeding aborted'));
+      }),
+      5000,
+    );
+  } catch {
+    return false;
   }
 }
 
