@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
 const version = String(process.argv[2] || packageJson.version || '').trim();
-if (!/^\d+\.\d+\.\d+$/.test(version)) {
-  throw new Error(`Invalid version "${version}", expected MAJOR.MINOR.PATCH`);
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+  throw new Error(`Invalid version "${version}", expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-prerelease`);
 }
 
 async function setJsonVersion(relativePath) {

@@ -512,6 +512,38 @@ function showExportLoadingToast(message = '处理中') {
   exportLoadingToast = node;
 }
 
+function formatTimingSeconds(value) {
+  const ms = Math.max(0, Number(value) || 0);
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function maybeShowSlowExportTiming(totalMs, details = {}) {
+  if (!Number.isFinite(totalMs)) return;
+  const labels = [
+    ['选目录', 'destinationMs'],
+    ['解码', 'decodeMs'],
+    ['读取素材', 'prepareMs'],
+    ['渲染', 'renderMs'],
+    ['首帧', 'probeMs'],
+    ['编码', 'encodeMs'],
+    ['元数据', 'metadataMs'],
+    ['保存', 'saveMs'],
+  ];
+  const parts = labels
+    .map(([label, key]) => [label, Number(details[key]) || 0])
+    .filter(([, value]) => value >= 100)
+    .map(([label, value]) => `${label} ${formatTimingSeconds(value)}`);
+  const record = { totalMs: Math.round(totalMs), ...details };
+  window.__lastExportTiming = record;
+  console.info('[落款导出耗时]', record);
+  if (totalMs < 8000) return;
+  showToast(
+    `导出耗时 ${formatTimingSeconds(totalMs)}${parts.length ? `：${parts.join(' · ')}` : ''}`,
+    'info',
+    8500,
+  );
+}
+
 function showToast(message, type = 'info', duration = 3400) {
   const node = document.createElement('div');
   node.className = `toast${type === 'error' ? ' is-error' : ''}`;
@@ -5209,6 +5241,7 @@ async function exportMediaItem(item, options = {}) {
 }
 
 async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
+  const exportStartedAt = performance.now();
   throwIfExportAborted(signal);
   normalizeElementGroups(state.config);
   const output = state.config.output;
@@ -5216,7 +5249,15 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
   const quality = clampNumber(output.quality, 0.6, 1);
   const keepExif = output.keepExif === true;
   const keepGps = output.keepGps === true;
-  const handle = await decodeImageFile(item.file);
+  const cachedHandle =
+    item.kind === 'image' && state.decoded?.id === item.id ? state.decoded.handle : null;
+  const handle = cachedHandle || (await decodeImageFile(item.file));
+  const borrowedHandle = Boolean(cachedHandle);
+  const decodeEnd = performance.now();
+  const timings = {
+    decodeMs: decodeEnd - exportStartedAt,
+    decodeReused: borrowedHandle,
+  };
   let canvas = null;
   try {
     throwIfExportAborted(signal);
@@ -5230,6 +5271,8 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
       _patternImages: await loadPatternImages(renderConfig),
     };
     throwIfExportAborted(signal);
+    const prepareEnd = performance.now();
+    timings.prepareMs = prepareEnd - decodeEnd;
     canvas = document.createElement('canvas');
     const painter = maskOnly ? paintMaskToCanvas : paintToCanvas;
     const { width: outputW, height: outputH } = painter(
@@ -5239,13 +5282,18 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
       renderConfig,
       logo,
     );
+    const renderEnd = performance.now();
+    timings.renderMs = renderEnd - prepareEnd;
     let blob = await canvasToBlob(canvas, format.mime, quality);
+    const encodeEnd = performance.now();
+    timings.encodeMs = encodeEnd - renderEnd;
     throwIfExportAborted(signal);
     if (maskOnly) {
       return {
         blob,
         filename: `${safeStem(item.name)}-watermark-mask-${exportDateTag()}.png`,
         metadata: null,
+        timings,
       };
     }
     let metadata = null;
@@ -5264,15 +5312,16 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
             : await addWebpMetadata(blob, item.file, metadataOptions);
       blob = metadata.blob;
     }
+    timings.metadataMs = performance.now() - encodeEnd;
     throwIfExportAborted(signal);
     const filename = `${safeStem(item.name)}-watermark-${exportDateTag()}.${format.ext}`;
-    return { blob, filename, metadata };
+    return { blob, filename, metadata, timings };
   } finally {
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
     }
-    safeClose(handle);
+    if (!borrowedHandle) safeClose(handle);
   }
 }
 
@@ -5315,12 +5364,15 @@ async function exportVideoMaskItem(item, { signal = null } = {}) {
 }
 
 async function exportVideoItem(item, { onProgress, signal = null, maskOnly = false } = {}) {
+  const exportStartedAt = performance.now();
   throwIfExportAborted(signal);
   if (maskOnly) return exportVideoMaskItem(item, { signal });
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频处理，请使用新版 Chrome 或 Edge');
   }
   const handle = await decodeVideoPreview(item.file);
+  const decodeEnd = performance.now();
+  const timings = { decodeMs: decodeEnd - exportStartedAt };
   const sceneCanvas = document.createElement('canvas');
   try {
     throwIfExportAborted(signal);
@@ -5354,8 +5406,12 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
       ...resolveFrameAutoWidths(item.meta, renderConfig, logo),
       _frameAutoWidthsResolved: true,
     };
+    const prepareEnd = performance.now();
+    timings.prepareMs = prepareEnd - decodeEnd;
     throwIfExportAborted(signal);
     const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);
+    const probeEnd = performance.now();
+    timings.probeMs = probeEnd - prepareEnd;
     throwIfExportAborted(signal);
     const encodeWidth = probe.width + (probe.width % 2);
     const encodeHeight = probe.height + (probe.height % 2);
@@ -5392,11 +5448,13 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
         fonts: buildWorkerFontAssets(renderConfig, logo),
       },
     });
+    timings.encodeMs = performance.now() - probeEnd;
     return {
       blob: result.blob,
       filename: `${safeStem(item.name)}-watermark-${exportDateTag()}.mp4`,
       metadata: null,
       cleanup: result.cleanup,
+      timings,
       warning: [
         result.audioSkipped ? '原视频的音频编码不受支持，已仅导出画面' : '',
         result.downscaled
@@ -6121,8 +6179,10 @@ async function exportCurrent() {
   renderStageChrome();
   renderExportControls();
   showExportLoadingToast('处理中');
+  const exportStartedAt = performance.now();
   try {
     const destination = await prepareExportDestination();
+    const destinationMs = performance.now() - exportStartedAt;
     if (destination.type === 'cancelled') {
       showToast('已取消保存', 'info', 2400);
       return;
@@ -6139,8 +6199,10 @@ async function exportCurrent() {
       },
     });
     cleanup = exported.cleanup;
+    const mediaEnd = performance.now();
     throwIfExportAborted(signal);
     const result = await triggerDownload(exported.blob, exported.filename, destination, signal);
+    const saveMs = performance.now() - mediaEnd;
     scheduleExportCleanup(cleanup, result.status === 'android' ? 0 : 300000);
     cleanup = null;
     showToast(
@@ -6150,6 +6212,11 @@ async function exportCurrent() {
       'success',
     );
     if (exported.warning) showToast(exported.warning, 'info', 5200);
+    maybeShowSlowExportTiming(performance.now() - exportStartedAt, {
+      ...(exported.timings || {}),
+      destinationMs,
+      saveMs,
+    });
   } catch (error) {
     if (isExportAbortedError(error) || signal.aborted) {
       console.info('导出已取消');
@@ -6187,10 +6254,12 @@ async function exportAll() {
   renderStageChrome();
   renderExportControls();
   showExportLoadingToast('处理中');
+  const exportStartedAt = performance.now();
   let entries = [];
   let failures = [];
   try {
     const destination = await prepareExportDestination();
+    const destinationMs = performance.now() - exportStartedAt;
     if (destination.type === 'cancelled') {
       showToast('已取消保存', 'info', 2400);
       return;
@@ -6208,6 +6277,7 @@ async function exportAll() {
         },
       });
       singleCleanup = exported.cleanup;
+      const mediaEnd = performance.now();
       throwIfExportAborted(signal);
       const saved = await triggerDownload(
         exported.blob,
@@ -6215,6 +6285,7 @@ async function exportAll() {
         destination,
         signal,
       );
+      const saveMs = performance.now() - mediaEnd;
       scheduleExportCleanup(singleCleanup, saved.status === 'android' ? 0 : 300000);
       singleCleanup = null;
       showToast(
@@ -6224,6 +6295,11 @@ async function exportAll() {
         'success',
       );
       if (exported.warning) showToast(exported.warning, 'info', 5200);
+      maybeShowSlowExportTiming(performance.now() - exportStartedAt, {
+        ...(exported.timings || {}),
+        destinationMs,
+        saveMs,
+      });
     } else {
       const used = new Set();
       const warnings = new Set();

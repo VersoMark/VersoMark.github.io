@@ -1,19 +1,6 @@
 name: Build and Release
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'camera-svgs/**'
-      - 'index.html'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'vite.config.js'
-      - 'scripts/**'
-      - 'android/**'
-      - 'desktop/**'
-      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 permissions:
@@ -91,7 +78,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk
+          name: android-apk-${{ needs.version.outputs.version }}
           path: release/*.apk
           if-no-files-found: error
 
@@ -188,7 +175,7 @@ jobs:
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}-${{ needs.version.outputs.version }}
           path: desktop/release/*
           if-no-files-found: error
 
