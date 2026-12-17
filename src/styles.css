@@ -3250,6 +3250,13 @@ a.brand:focus:not(:focus-visible),
   animation: toastOut 0.2s ease forwards;
 }
 
+.toast .spinner {
+  width: 14px;
+  height: 14px;
+  border-color: rgba(250, 245, 235, 0.24);
+  border-top-color: #e6a98f;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 0;

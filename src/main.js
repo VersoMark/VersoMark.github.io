@@ -491,6 +491,27 @@ function mutateConfig(mutator, options = {}) {
   return true;
 }
 
+let exportLoadingToast = null;
+
+function hideExportLoadingToast() {
+  if (exportLoadingToast) {
+    exportLoadingToast.remove();
+    exportLoadingToast = null;
+  }
+}
+
+function showExportLoadingToast(message = '加载中') {
+  hideExportLoadingToast();
+  const node = document.createElement('div');
+  node.className = 'toast toast-loading';
+  node.setAttribute('role', 'status');
+  node.setAttribute('data-export-loading', 'true');
+  node.innerHTML = '<span class="spinner" aria-hidden="true"></span><span></span>';
+  node.querySelector('span:last-child').textContent = message;
+  dom.toastRoot.appendChild(node);
+  exportLoadingToast = node;
+}
+
 function showToast(message, type = 'info', duration = 3400) {
   const node = document.createElement('div');
   node.className = `toast${type === 'error' ? ' is-error' : ''}`;
@@ -5081,6 +5102,7 @@ function cancelExport() {
   const controller = state.exportAbort;
   if (!state.exporting || !controller || controller.signal.aborted) return;
   controller.abort();
+  hideExportLoadingToast();
   if (dom.exportProgress && !dom.exportProgress.hidden) {
     dom.exportProgressText.textContent = '正在取消导出…';
     dom.exportProgressBar.style.width = '0%';
@@ -6012,6 +6034,7 @@ function scheduleExportCleanup(cleanup, delay = 300000) {
 }
 
 function showExportProgress(text, done, total) {
+  hideExportLoadingToast();
   dom.exportProgress.hidden = false;
   dom.exportProgressText.textContent = text;
   dom.exportProgressCount.textContent = total > 0 ? `${done} / ${total}` : '';
@@ -6053,6 +6076,7 @@ async function exportCurrent() {
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
+  showExportLoadingToast('加载中');
   try {
     const destination = await prepareExportDestination();
     if (destination.type === 'cancelled') {
@@ -6095,6 +6119,7 @@ async function exportCurrent() {
     if (state.exportAbort === abortController) state.exportAbort = null;
     endExportKeepAlive();
     hideExportProgress();
+    hideExportLoadingToast();
     state.exporting = false;
     renderStageChrome();
     renderExportControls();
@@ -6117,6 +6142,7 @@ async function exportAll() {
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
+  showExportLoadingToast('加载中');
   let entries = [];
   let failures = [];
   try {
@@ -6230,6 +6256,7 @@ async function exportAll() {
     if (state.exportAbort === abortController) state.exportAbort = null;
     endExportKeepAlive();
     hideExportProgress();
+    hideExportLoadingToast();
     state.exporting = false;
     renderStageChrome();
     renderExportControls();
