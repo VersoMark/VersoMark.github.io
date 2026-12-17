@@ -3,6 +3,7 @@ package com.luokuan.watermark;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -422,18 +423,54 @@ public class MainActivity extends Activity {
         );
     }
 
+    private DocumentFile findOrCreateExportFile(DocumentFile tree, String name, String mime) {
+        if (tree == null) return null;
+        try {
+            DocumentFile existing = tree.findFile(name);
+            if (existing != null) return existing.isDirectory() ? null : existing;
+            // Some document providers reject application/json (or other
+            // narrow MIME types) when creating a document, which previously
+            // forced the export back into Downloads. Fall back to a generic
+            // document type so the folder chosen by the user is still used.
+            String[] candidates = {
+                    mime,
+                    "application/octet-stream",
+                    "text/plain"
+            };
+            for (String candidate : candidates) {
+                if (candidate == null || candidate.trim().isEmpty()) continue;
+                DocumentFile created = tree.createFile(candidate, name);
+                if (created != null && !created.isDirectory()) return created;
+            }
+        } catch (Exception error) {
+            return null;
+        }
+        return null;
+    }
+
+    private OutputStream openExportFileStream(Uri uri) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        String[] modes = {"wt", "w"};
+        for (String mode : modes) {
+            try {
+                OutputStream stream = resolver.openOutputStream(uri, mode);
+                if (stream != null) return stream;
+            } catch (Exception ignored) {
+                // Some document providers support only one truncate mode.
+            }
+        }
+        return null;
+    }
+
     private boolean writeToExportTree(byte[] bytes, String name, String mime) {
         Uri treeUri = exportTreeUri;
         if (treeUri == null) return false;
         try {
             DocumentFile tree = DocumentFile.fromTreeUri(this, treeUri);
             if (tree == null || !tree.canWrite()) return false;
-            DocumentFile file = tree.findFile(name);
-            if (file == null) {
-                file = tree.createFile(mime, name);
-            }
+            DocumentFile file = findOrCreateExportFile(tree, name, mime);
             if (file == null || file.isDirectory()) return false;
-            try (OutputStream stream = getContentResolver().openOutputStream(file.getUri(), "wt")) {
+            try (OutputStream stream = openExportFileStream(file.getUri())) {
                 if (stream == null) return false;
                 stream.write(bytes);
                 stream.flush();
@@ -495,13 +532,10 @@ public class MainActivity extends Activity {
         try {
             DocumentFile tree = DocumentFile.fromTreeUri(this, treeUri);
             if (tree == null || !tree.canWrite()) return false;
-            DocumentFile file = tree.findFile(name);
-            if (file == null) {
-                file = tree.createFile(mime, name);
-            }
+            DocumentFile file = findOrCreateExportFile(tree, name, mime);
             if (file == null || file.isDirectory()) return false;
             try (InputStream input = new FileInputStream(source);
-                 OutputStream stream = getContentResolver().openOutputStream(file.getUri(), "wt")) {
+                 OutputStream stream = openExportFileStream(file.getUri())) {
                 if (stream == null) return false;
                 copyStream(input, stream);
                 stream.flush();

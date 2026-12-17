@@ -485,17 +485,25 @@ export function getComposition(meta, config) {
       : 'bottom';
     const fullMode = config.frame.fullMode === 'weighted' ? 'weighted' : 'equal';
     let margins;
+    let referenceMargins;
     if (fullMode === 'equal') {
-      const margin = Math.max(18, Math.round((S * clamp(config.frame.fullWidth, 4, 12)) / 100));
+      const baseMargin = Math.max(18, Math.round((S * clamp(config.frame.fullWidth, 4, 12)) / 100));
+      const autoMargin = Number(config._frameAutoWidths?.full) || 0;
+      const margin = autoMargin > 0 ? autoMargin : baseMargin;
       margins = { top: margin, right: margin, bottom: margin, left: margin };
+      referenceMargins = { top: baseMargin, right: baseMargin, bottom: baseMargin, left: baseMargin };
     } else {
       const thin = Math.max(10, Math.round((S * clamp(config.frame.fullThinWidth, 2, 10)) / 100));
-      const info = Math.max(
+      const baseInfo = Math.max(
         thin + Math.max(12, Math.round(S * 0.025)),
         Math.round((S * clamp(config.frame.fullInfoWidth, 5, 22)) / 100),
       );
+      const autoInfo = Number(config._frameAutoWidths?.info) || 0;
+      const info = autoInfo > 0 ? autoInfo : baseInfo;
       margins = { top: thin, right: thin, bottom: thin, left: thin };
       margins[zone] = info;
+      referenceMargins = { top: thin, right: thin, bottom: thin, left: thin };
+      referenceMargins[zone] = baseInfo;
     }
     const { top, right, bottom, left } = margins;
     const canvasW = W + left + right;
@@ -508,24 +516,28 @@ export function getComposition(meta, config) {
         band: { x: 0, y: 0, w: canvasW, h: top },
         localW: canvasW,
         localH: top,
+        layoutLocalH: referenceMargins.top,
         rotation: 'none',
       },
       right: {
         band: { x: left + W, y: 0, w: right, h: canvasH },
         localW: canvasH,
         localH: right,
+        layoutLocalH: referenceMargins.right,
         rotation: 'right',
       },
       bottom: {
         band: { x: 0, y: top + H, w: canvasW, h: bottom },
         localW: canvasW,
         localH: bottom,
+        layoutLocalH: referenceMargins.bottom,
         rotation: 'none',
       },
       left: {
         band: { x: 0, y: 0, w: left, h: canvasH },
         localW: canvasH,
         localH: left,
+        layoutLocalH: referenceMargins.left,
         rotation: 'left',
       },
     };
@@ -542,6 +554,7 @@ export function getComposition(meta, config) {
       band: selectedBand.band,
       localW: selectedBand.localW,
       localH: selectedBand.localH,
+      layoutLocalH: selectedBand.layoutLocalH,
       rotation: selectedBand.rotation,
       bands,
       S,
@@ -639,7 +652,8 @@ function getPads(comp, config) {
     };
   }
   if (comp.type === 'frame-full') {
-    return { u: Math.max(12, comp.localH * 0.52), v: Math.max(5, comp.localH * 0.14) };
+    const bandLocalH = Number(comp.layoutLocalH) || comp.localH;
+    return { u: Math.max(12, bandLocalH * 0.52), v: Math.max(5, bandLocalH * 0.14) };
   }
   return { u: Math.max(18, comp.S * 0.032), v: Math.max(6, comp.localH * 0.16) };
 }
@@ -677,7 +691,7 @@ function getBaseSizes(comp, config) {
       secondary: effectiveS * 0.011,
     };
   }
-  const effectiveS = Math.max(S, comp.localH / 0.06);
+  const effectiveS = Math.max(S, (Number(comp.layoutLocalH) || comp.localH) / 0.06);
   return {
     logo: effectiveS * 0.03 * logoScale,
     primary: effectiveS * 0.017,
@@ -778,6 +792,19 @@ function resolveFieldFontFamily(config, style, roleFamily) {
   return fallback;
 }
 
+function groupUprightForBand(comp, config, group) {
+  if (comp.type !== 'frame-full') return false;
+  if (comp.rotation !== 'left' && comp.rotation !== 'right') return false;
+  const globalMode = config.frame?.sideRotation === 'upright' ? 'upright' : 'rotate';
+  const mode =
+    group.id === 'main'
+      ? globalMode
+      : ['follow', 'rotate', 'upright'].includes(group.rotationMode)
+        ? group.rotationMode
+        : 'follow';
+  return (mode === 'follow' ? globalMode : mode) === 'upright';
+}
+
 function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   const pads = getPads(comp, config);
   const availU = Math.max(8, comp.localW - pads.u * 2);
@@ -797,6 +824,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   const fontFamilies = config._fonts || { sans: FONT_SANS, serif: FONT_SERIF };
   const ink = config.inkColor || '#26231F';
   const overlay = comp.type === 'overlay';
+  const detachedPlacement = options.placementMode === 'detached';
   const hasLogo = Boolean(logo && (logo.img || (logo.type === 'text' && logo.text)));
   const logoIsText = Boolean(logo && logo.type === 'text' && logo.text);
   let logoAspect = 1;
@@ -1036,7 +1064,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     return { lines, gap, lineGap, width, height };
   };
 
-  const buildGroupLayout = (group) => {
+  const buildGroupLayout = (group, uprightMode = false) => {
     const orientation = group.orientation === 'vertical' ? 'vertical' : 'horizontal';
     const groupAlign = ['left', 'center', 'right'].includes(group.align)
       ? group.align
@@ -1076,12 +1104,20 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
         ? naturalParts.reduce((sum, part) => sum + part.height, 0) +
           Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2)
         : naturalParts.reduce((max, part) => Math.max(max, part.height), 0);
+    // When the group is counter-rotated to upright, both its visual width
+    // and its visual height travel along the band's long axis. Using the
+    // thin border thickness as the height limit would collapse multi-line
+    // and vertical groups. Keep both axes in the long-direction space; the
+    // border thickness itself is resolved separately from the group width.
+    const ignoreThickness = uprightMode || options.measureThickness === true;
+    const fitU = ignoreThickness ? Math.max(availU, availV) : availU;
+    const fitV = ignoreThickness ? Math.max(availU, availV) : availV;
     const baseFit = Math.max(
       0.25,
       Math.min(
         1,
-        availU / Math.max(1, naturalWidth),
-        availV / Math.max(1, naturalHeight),
+        fitU / Math.max(1, naturalWidth),
+        fitV / Math.max(1, naturalHeight),
       ),
     );
     // Each group can be proportionally reduced without changing other groups.
@@ -1114,7 +1150,11 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   };
 
   const groupsWithLayout = groups
-    .map((group) => ({ group, layout: buildGroupLayout(group) }))
+    .map((group) => {
+      const uprightMode =
+        !detachedPlacement && !overlay && groupUprightForBand(comp, config, group);
+      return { group, uprightMode, layout: buildGroupLayout(group, uprightMode) };
+    })
     .filter((entry) => entry.layout);
 
   const layoutGroups = [];
@@ -1122,7 +1162,6 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  const detachedPlacement = options.placementMode === 'detached';
   const directionLabels = new Set(['top', 'right', 'bottom', 'left']);
   const toCanvasBox = (box) => {
     if (comp.rotation === 'left') {
@@ -1157,10 +1196,16 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       ? group.direction
       : 'top';
     const rotated = useDirection && (direction === 'left' || direction === 'right');
+    const upright = entry.uprightMode === true;
     const visualW = rotated ? layout.contentH : layout.contentW;
     const visualH = rotated ? layout.contentW : layout.contentH;
     const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
-    const frameYEnabled = !detachedPlacement && !overlay && config.style === 'frame' && groupScale < 100;
+    const frameFull = config.style === 'frame' && config.frame?.kind === 'full';
+    const frameYEnabled =
+      !detachedPlacement &&
+      !overlay &&
+      config.style === 'frame' &&
+      (frameFull || groupScale < 100);
     const yPct =
       detachedPlacement || overlay
         ? clamp(Number(group.y) || 0, 0, 100) / 100
@@ -1187,26 +1232,43 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       visualX = pads.u + xPct * slackU;
       visualY = pads.v + yPct * slackV;
     } else {
-      slackU = Math.max(0, availU - layout.contentW);
-      slackV = Math.max(0, availV - layout.contentH);
+      // Upright content exchanges its visual width/height with the band
+      // axes. Its centre still travels along the band, so the available
+      // slack must use the visually aligned extents instead of the raw
+      // layout extents. This also lets narrower groups use the full border
+      // width once the widest upright group has set the frame thickness.
+      slackU = Math.max(0, availU - (upright ? layout.contentH : layout.contentW));
+      slackV = Math.max(0, availV - (upright ? layout.contentW : layout.contentH));
       visualX = pads.u + xPct * slackU;
       visualY = pads.v + yPct * slackV;
     }
+    // The upright group is drawn as a rotated box about its centre.
+    // Position the *visual* bounding box inside the padded band, then
+    // convert its centre back to the unrotated drawing box. Without this
+    // correction the usable range along each band axis is offset by
+    // (contentW - contentH) / 2 and edge positions would overflow.
+    const uprightBoxX =
+      pads.u + xPct * slackU + (layout.contentH - layout.contentW) / 2;
+    const uprightBoxY =
+      pads.v + yPct * slackV + (layout.contentW - layout.contentH) / 2;
     const box = {
-      x: overlay || detachedPlacement ? visualX : pads.u + xPct * slackU,
-      y: overlay || detachedPlacement ? visualY : pads.v + yPct * slackV,
+      x: overlay || detachedPlacement ? visualX : upright ? uprightBoxX : pads.u + xPct * slackU,
+      y: overlay || detachedPlacement ? visualY : upright ? uprightBoxY : pads.v + yPct * slackV,
       w: overlay || detachedPlacement ? visualW : layout.contentW,
       h: overlay || detachedPlacement ? visualH : layout.contentH,
     };
-    const canvasBox =
+    const baseCanvasBox =
       overlay || detachedPlacement
         ? { x: visualX, y: visualY, w: visualW, h: visualH }
-        : toCanvasBox({
-            x: pads.u + xPct * slackU,
-            y: pads.v + yPct * slackV,
-            w: layout.contentW,
-            h: layout.contentH,
-          });
+        : toCanvasBox(box);
+    const canvasBox = upright
+      ? {
+          x: baseCanvasBox.x + baseCanvasBox.w / 2 - layout.contentW / 2,
+          y: baseCanvasBox.y + baseCanvasBox.h / 2 - layout.contentH / 2,
+          w: layout.contentW,
+          h: layout.contentH,
+        }
+      : baseCanvasBox;
 
     layoutGroups.push({
       id: group.id,
@@ -1223,7 +1285,15 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       visualW,
       visualH,
       direction: useDirection ? direction : null,
-      rotation: useDirection ? (rotated ? direction : 'none') : comp.rotation,
+      rotation: upright
+        ? 'none'
+        : useDirection
+          ? rotated
+            ? direction
+            : 'none'
+          : comp.rotation,
+      bandRotation: comp.rotation,
+      upright,
       detached: detachedPlacement,
       placementMode: detachedPlacement ? 'detached' : overlay ? 'overlay' : 'band',
       slackU,
@@ -1233,9 +1303,22 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       availU,
       availV,
       canvas: canvasBox,
+      hidden: group.hidden === true,
     });
 
-    if (detachedPlacement || overlay) {
+    if (group.hidden === true) continue;
+    if (options.measureOnly === true) continue;
+
+    if (upright) {
+      const centerX = box.x + box.w / 2;
+      const centerY = box.y + box.h / 2;
+      ctx.save();
+      ctx.translate(centerX, centerY);
+      ctx.rotate(comp.rotation === 'left' ? Math.PI / 2 : -Math.PI / 2);
+      ctx.translate(-centerX, -centerY);
+      drawGroup(ctx, layout, box);
+      ctx.restore();
+    } else if (detachedPlacement || overlay) {
       if (rotated) {
         ctx.save();
         if (direction === 'right') {
@@ -1822,6 +1905,7 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
       band: band.band,
       localW: band.localW,
       localH: band.localH,
+      layoutLocalH: band.layoutLocalH,
       rotation: band.rotation,
     };
   };
@@ -1990,13 +2074,14 @@ export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale
  * composition, including board ratio, padding and rounded-corner geometry.
  */
 export function paintMaskToCanvas(canvas, image, meta, config, logo, scale = 1) {
-  const comp = getComposition(meta, config);
+  const renderConfig = resolveFrameAutoWidths(meta, config, logo);
+  const comp = getComposition(meta, renderConfig);
   const outputScale = Math.max(1, Number(scale) || 1);
   canvas.width = Math.max(1, Math.round(comp.canvasW * outputScale));
   canvas.height = Math.max(1, Math.round(comp.canvasH * outputScale));
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const result = paintCompositionMask(ctx, image, comp, config, meta, logo, outputScale);
+  const result = paintCompositionMask(ctx, image, comp, renderConfig, meta, logo, outputScale);
   return {
     comp,
     layout: result.layout,
@@ -2007,18 +2092,142 @@ export function paintMaskToCanvas(canvas, image, meta, config, logo, scale = 1) 
   };
 }
 
+function makeMeasureContext() {
+  try {
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      return canvas.getContext('2d');
+    }
+  } catch {
+    /* fall through to an offscreen canvas */
+  }
+  try {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(1, 1);
+      const ctx = canvas.getContext('2d');
+      if (ctx) return ctx;
+    }
+  } catch {
+    /* measurement is unavailable in this environment */
+  }
+  return null;
+}
+
+/**
+ * In full-frame modes the border is sized from the largest visible group
+ * extent across the border direction. Measure groups at their original
+ * scale and resize the frame to contain the largest one exactly;
+ * proportional shrinking must not change the border. The resolved thickness
+ * is stored as an internal render option so the configured base scale and
+ * group typography stay untouched.
+ */
+export function resolveFrameAutoWidths(meta, config, logo) {
+  if (!config || config.style !== 'frame' || config.frame?.kind !== 'full') return config;
+  if (config._frameAutoWidthsResolved === true) return config;
+  const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  if (!groups.length) return config;
+  const ctx = makeMeasureContext();
+  if (!ctx) return config;
+  const baseConfig = config._frameAutoWidths
+    ? { ...config, _frameAutoWidths: null }
+    : config;
+  const atOriginalScale = (list) =>
+    list.map((group) =>
+      group && Number(group.scale) !== 100 ? { ...group, scale: 100 } : group,
+    );
+  const comp = getComposition(meta, baseConfig);
+  let required = 0;
+  const measureOptions = { measureOnly: true, measureThickness: true };
+  const considerLayout = (layout, bandRotation) => {
+    if (!layout || !Array.isArray(layout.groups)) return;
+    const acrossVertical = bandRotation === 'left' || bandRotation === 'right';
+    for (const entry of layout.groups) {
+      if (!entry || entry.hidden === true) continue;
+      // The border thickness direction is horizontal on vertical bands and
+      // vertical on horizontal bands. Use the visual extent in that
+      // direction, at the group's original scale.
+      const extent = Math.max(
+        0,
+        acrossVertical
+          ? Number(entry.canvas?.w) || Number(entry.visualW) || Number(entry.contentW) || 0
+          : Number(entry.canvas?.h) || Number(entry.visualH) || Number(entry.contentH) || 0,
+      );
+      const padding = Math.max(0, Number(entry.padsV) || 0) * 2;
+      required = Math.max(required, extent + padding);
+    }
+  };
+
+  if (comp.fullMode === 'equal' && comp.bands) {
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      const band = comp.bands[side];
+      if (!band) continue;
+      const sideComp = {
+        ...comp,
+        band: band.band,
+        localW: band.localW,
+        localH: band.localH,
+        layoutLocalH: band.layoutLocalH,
+        rotation: band.rotation,
+      };
+      const sideGroups = groups.filter((group) => {
+        if (!group || group.detached === true) return false;
+        const groupSide =
+          group.id === 'main'
+            ? comp.zone
+            : ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+              ? group.frameSide
+              : comp.zone;
+        return groupSide === side;
+      });
+      if (!sideGroups.length) continue;
+      const layout = drawBandContent(
+        ctx,
+        sideComp,
+        { ...baseConfig, elementGroups: atOriginalScale(sideGroups) },
+        meta,
+        logo,
+        measureOptions,
+      );
+      considerLayout(layout, band.rotation);
+    }
+    if (required > 0.5) {
+      return { ...baseConfig, _frameAutoWidths: { full: Math.ceil(required) } };
+    }
+    return baseConfig;
+  }
+
+  const attached = groups.filter((group) => group && group.detached !== true);
+  if (!attached.length) return baseConfig;
+  const layout = drawBandContent(
+    ctx,
+    comp,
+    { ...baseConfig, elementGroups: atOriginalScale(attached) },
+    meta,
+    logo,
+    measureOptions,
+  );
+  considerLayout(layout, comp.rotation);
+  if (required > 0.5) {
+    return { ...baseConfig, _frameAutoWidths: { info: Math.ceil(required) } };
+  }
+  return baseConfig;
+}
+
 /**
  * Full-resolution export render. The canvas is resized to the final
  * composition and the source image is drawn at native resolution.
  */
 export function paintToCanvas(canvas, image, meta, config, logo, scale = 1) {
-  const comp = getComposition(meta, config);
+  const renderConfig = resolveFrameAutoWidths(meta, config, logo);
+  const comp = getComposition(meta, renderConfig);
   const outputScale = Math.max(1, Number(scale) || 1);
   canvas.width = Math.max(1, Math.round(comp.canvasW * outputScale));
   canvas.height = Math.max(1, Math.round(comp.canvasH * outputScale));
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const result = paintComposition(ctx, image, comp, config, meta, logo, outputScale);
+  const result = paintComposition(ctx, image, comp, renderConfig, meta, logo, outputScale);
   return {
     comp,
     layout: result.layout,
@@ -2035,7 +2244,8 @@ export function paintToCanvas(canvas, image, meta, config, logo, scale = 1) {
 export function renderPreviewCanvas(canvas, image, meta, config, logo, options = {}) {
   const maxEdge = options.maxEdge || PREVIEW_MAX_EDGE;
   const original = Boolean(options.original);
-  const comp = original ? null : getComposition(meta, config);
+  const renderConfig = original ? config : resolveFrameAutoWidths(meta, config, logo);
+  const comp = original ? null : getComposition(meta, renderConfig);
   const W = original ? Math.max(1, Math.round(meta.width)) : comp.canvasW;
   const H = original ? Math.max(1, Math.round(meta.height)) : comp.canvasH;
 
@@ -2065,7 +2275,7 @@ export function renderPreviewCanvas(canvas, image, meta, config, logo, options =
     };
   }
 
-  const result = paintComposition(ctx, image, comp, config, meta, logo, scale);
+  const result = paintComposition(ctx, image, comp, renderConfig, meta, logo, scale);
   return {
     canvasW: W,
     canvasH: H,

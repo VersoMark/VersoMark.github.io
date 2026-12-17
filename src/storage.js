@@ -22,6 +22,7 @@ export const DEFAULT_CONFIG = {
     fullInfoWidth: 10,
     singleWidth: 8.5,
     zone: 'bottom',
+    sideRotation: 'rotate',
   },
   overlay: {
     inset: 4.5,
@@ -72,8 +73,10 @@ export const DEFAULT_CONFIG = {
       scale: 100,
       orientation: 'horizontal',
       direction: 'top',
+      rotationMode: 'follow',
       align: 'left',
       collapsed: false,
+      hidden: false,
       detached: false,
       frameSide: 'follow',
       boardSide: 'follow',
@@ -263,6 +266,11 @@ export function mergeConfig(raw) {
     base.frame.kind = pick(raw.frame.kind, ['full', 'single'], base.frame.kind);
     base.frame.side = pick(raw.frame.side, ['top', 'right', 'bottom', 'left'], base.frame.side);
     base.frame.zone = pick(raw.frame.zone, ['top', 'right', 'bottom', 'left'], base.frame.zone);
+    base.frame.sideRotation = pick(
+      raw.frame.sideRotation,
+      ['rotate', 'upright'],
+      base.frame.sideRotation,
+    );
     base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'weighted'], base.frame.fullMode);
     base.frame.fullWidth = clampNumber(raw.frame.fullWidth, 4, 11.5, base.frame.fullWidth);
     base.frame.fullThinWidth = clampNumber(raw.frame.fullThinWidth, 2.5, 5.5, base.frame.fullThinWidth);

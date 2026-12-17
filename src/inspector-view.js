@@ -274,6 +274,33 @@ function layoutSection(config) {
       segButton('信息侧加宽', 'frame-full-mode', 'weighted', isWeighted),
     ].join(''),
   );
+  const sideRotation = config.frame.sideRotation === 'upright' ? 'upright' : 'rotate';
+  const frameGroups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  const hasLeftRightBand =
+    config.frame.zone === 'left' ||
+    config.frame.zone === 'right' ||
+    (!isWeighted &&
+      frameGroups.some(
+        (group) =>
+          group &&
+          group.id !== 'main' &&
+          group.detached !== true &&
+          (group.frameSide === 'left' || group.frameSide === 'right'),
+      ));
+  const sideRotationControls = hasLeftRightBand
+    ? `<div class="field-row">
+          <label>左右位置元素</label>
+          <span class="value">${sideRotation === 'upright' ? '回正' : '旋转'}</span>
+        </div>
+        ${seg(
+          'two',
+          [
+            segButton('旋转', 'frame-side-rotation', 'rotate', sideRotation === 'rotate'),
+            segButton('回正', 'frame-side-rotation', 'upright', sideRotation === 'upright'),
+          ].join(''),
+        )}
+        <p class="help">旋转沿用边框方向；回正后与上下位置一致。</p>`
+      : '';
 
   if (isWeighted) {
     return `
@@ -292,6 +319,7 @@ function layoutSection(config) {
         <span class="value">${ZONE_LABELS[config.frame.zone] || '下边'}</span>
       </div>
       ${zoneSeg(config.frame.zone)}
+      ${sideRotationControls}
       <div class="field-row">
         <label for="fullInfoWidth">信息边框宽度</label>
         <span class="value" data-value-for="frame.fullInfoWidth">${formatSettingValue('percent1', config.frame.fullInfoWidth)}</span>
@@ -302,7 +330,7 @@ function layoutSection(config) {
         <span class="value" data-value-for="frame.fullThinWidth">${formatSettingValue('percent1', config.frame.fullThinWidth)}</span>
       </div>
       ${rangeInput('frame.fullThinWidth', config.frame.fullThinWidth, 2.5, 5.5, 0.5, 'percent1', '其余边框宽度')}
-      <p class="help">有水印的一边更宽，切换位置时随之移动。</p>`;
+      <p class="help">有水印的一边更宽，切换位置时随之移动。边框宽度会按元素组在边框方向的原始尺寸自动适配，等比缩小不改变边框宽度。</p>`;
   }
 
   return `
@@ -321,12 +349,13 @@ function layoutSection(config) {
       <span class="value">${ZONE_LABELS[config.frame.zone] || '下边'}</span>
     </div>
     ${zoneSeg(config.frame.zone)}
+    ${sideRotationControls}
     <div class="field-row">
       <label for="fullWidth">边框宽度</label>
       <span class="value" data-value-for="frame.fullWidth">${formatSettingValue('percent1', config.frame.fullWidth)}</span>
     </div>
     ${rangeInput('frame.fullWidth', config.frame.fullWidth, 4, 11.5, 0.5, 'percent1', '边框宽度')}
-    <p class="help">水印可放在任意一边；竖边会自动旋转。</p>`;
+    <p class="help">水印可放在任意一边；竖边会自动旋转。边框宽度会按元素组在边框方向的原始尺寸自动适配，等比缩小不改变边框宽度。</p>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -906,7 +935,7 @@ function groupTokenHtml(config, group, token, catalog) {
     </div>`;
 }
 
-function positionSection(config, meta) {
+function positionSection(config, meta, groupLayouts) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   const isOverlay = config.style === 'overlay';
   const isFrame = config.style === 'frame';
@@ -951,15 +980,50 @@ function positionSection(config, meta) {
         }
       : null;
   const catalog = new Map(buildTextCatalog(meta, config).map((item) => [item.key, item]));
+  const layoutById = new Map(
+    (Array.isArray(groupLayouts) ? groupLayouts : [])
+      .filter((entry) => entry && entry.id)
+      .map((entry) => [entry.id, entry]),
+  );
   const cards = groups
     .map((group, index) => {
       const isMain = group.id === 'main';
       const isDetached = !isOverlay && !isMain && group.detached === true;
       const canDetach = !isOverlay && !isMain;
+      const isFrameFull = isFrame && config.frame?.kind === 'full';
+      const groupBandSide = isFrameFull
+        ? canChooseFrameSide &&
+          ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+          ? group.frameSide
+          : config.frame.zone
+        : null;
+      const showRotationMode = Boolean(
+        isFrameFull &&
+          !isMain &&
+          !isDetached &&
+          ['left', 'right'].includes(groupBandSide),
+      );
+      const rotationMode = ['follow', 'rotate', 'upright'].includes(group.rotationMode)
+        ? group.rotationMode
+        : 'follow';
+      const rotationModeLabel = {
+        follow: '跟随',
+        rotate: '旋转',
+        upright: '回正',
+      }[rotationMode];
       const tokens = Array.isArray(group.tokens) ? group.tokens : [];
       const chips = tokens.map((token) => groupTokenHtml(config, group, token, catalog)).join('');
       const groupScale = Number(groupScalePercent(group.scale));
-      const frameYEnabled = isFrame && !isDetached && groupScale < 100;
+      const layoutBox = layoutById.get(group.id);
+      const frameFull = isFrame && config.frame?.kind === 'full';
+      const frameYEnabled =
+        isFrame &&
+        !isDetached &&
+        (frameFull
+          ? layoutBox && Number.isFinite(Number(layoutBox.slackV))
+            ? Number(layoutBox.slackV) > 1
+            : groupScale < 100
+          : groupScale < 100);
       const activeY = isDetached
         ? Number(group.y) || 0
         : isFrame
@@ -980,6 +1044,7 @@ function positionSection(config, meta) {
       const alignLabels = { left: '靠左', center: '居中', right: '靠右' };
       const alignLabel = alignLabels[align];
       const collapsed = group.collapsed === true;
+      const hidden = group.hidden === true;
       const showPlacement = Boolean(placement) && !isMain && !isDetached;
       const showDirection = isOverlay || isDetached;
       const direction = ['top', 'right', 'bottom', 'left'].includes(group.direction)
@@ -1013,7 +1078,7 @@ function positionSection(config, meta) {
           )
         : '';
       return `
-        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}${isDetached ? ' is-detached' : ''}" data-group-card="${esc(group.id)}">
+        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}${isDetached ? ' is-detached' : ''}${hidden ? ' is-hidden' : ''}" data-group-card="${esc(group.id)}">
           <div class="group-card-head">
             <div class="group-card-title">
               <span class="group-index">${String(index + 1).padStart(2, '0')}</span>
@@ -1026,9 +1091,11 @@ function positionSection(config, meta) {
                     ? `<span class="group-side-badge">${esc(sideLabel)}</span>`
                     : ''
               }
+              ${hidden ? '<span class="group-side-badge group-hidden-badge">已隐藏</span>' : ''}
             </div>
             <div class="group-card-actions">
               <button type="button" class="group-collapse" data-action="toggle-group-collapse" data-value="${esc(group.id)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开元素组' : '折叠元素组'}" aria-label="${collapsed ? '展开' : '折叠'} ${esc(group.name || (isMain ? '主元素组' : '元素组'))}"><span class="group-collapse-icon">${icon('chevronRight', 15)}</span></button>
+              <button type="button" class="group-hide${hidden ? ' is-active' : ''}" data-action="toggle-group-hidden" data-value="${esc(group.id)}" aria-pressed="${hidden}" title="${hidden ? '显示元素组' : '隐藏元素组'}" aria-label="${hidden ? '显示' : '隐藏'} ${esc(group.name || (isMain ? '主元素组' : '元素组'))}">${icon(hidden ? 'eyeOff' : 'eye', 14)}</button>
               ${
                 !isMain
                   ? `<button type="button" class="group-remove" data-action="remove-group" data-value="${esc(group.id)}" title="删除这个组，元素回到主元素组" aria-label="删除 ${esc(group.name || '元素组')}">${icon('trash', 14)}</button>`
@@ -1080,6 +1147,33 @@ function positionSection(config, meta) {
             <span class="value">${esc(sideLabel)}</span>
           </div>
           ${sideButtons}`
+              : ''
+          }
+          ${
+            showRotationMode
+              ? `<div class="field-row group-rotation-mode-row">
+                  <label>旋转方式</label>
+                  <span class="value">${rotationModeLabel}</span>
+                </div>
+                ${seg(
+                  'three group-rotation-mode-seg',
+                  [
+                    ['follow', '跟随'],
+                    ['rotate', '旋转'],
+                    ['upright', '回正'],
+                  ]
+                    .map(([value, label]) =>
+                      segButton(
+                        label,
+                        'group-rotation-mode',
+                        value,
+                        rotationMode === value,
+                        `data-group-id="${esc(group.id)}"`,
+                      ),
+                    )
+                    .join(''),
+                )}
+                <p class="help">跟随左右位置设置；旋转沿用边框方向；回正与上下位置一致。</p>`
               : ''
           }
           ${
@@ -1420,10 +1514,10 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
 /* 06 · Output                                                         */
 /* ------------------------------------------------------------------ */
 
-function videoOutputResolution(meta, config) {
+function videoOutputResolution(meta, config, compOverride = null) {
   if (!meta || !Number(meta.width) || !Number(meta.height)) return null;
   try {
-    const comp = getComposition(meta, config);
+    const comp = compOverride || getComposition(meta, config);
     return {
       width: comp.canvasW + (comp.canvasW % 2),
       height: comp.canvasH + (comp.canvasH % 2),
@@ -1447,9 +1541,9 @@ function maskOnlyOption(config) {
     </div>`;
 }
 
-function maskOutputResolution(meta, config) {
+function maskOutputResolution(meta, config, compOverride = null) {
   if (!meta || !Number(meta.width) || !Number(meta.height)) return null;
-  const comp = getComposition(meta, config);
+  const comp = compOverride || getComposition(meta, config);
   return { width: comp.canvasW, height: comp.canvasH };
 }
 
@@ -1457,7 +1551,7 @@ function outputSection(
   config,
   sourceFormat = '',
   ready = false,
-  { isVideo = false, meta = null, hevcAvailable = false, videoPlan = null } = {},
+  { isVideo = false, meta = null, hevcAvailable = false, videoPlan = null, previewComp = null } = {},
 ) {
   const quality = formatSettingValue('quality', config.output.quality);
   const maskOnly = config.output.maskOnly === true;
@@ -1465,11 +1559,11 @@ function outputSection(
   if (isVideo) {
     const videoCodec = config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
     const codecLabel = videoCodec === 'hevc' ? 'H.265' : 'H.264';
-    const resolution = videoOutputResolution(meta, config);
+    const resolution = videoOutputResolution(meta, config, previewComp);
     const resolutionText = resolution
       ? `${resolution.width} × ${resolution.height}`
       : '读取中…';
-    const maskResolution = maskOutputResolution(meta, config);
+    const maskResolution = maskOutputResolution(meta, config, previewComp);
     const maskResolutionText = maskResolution
       ? `${maskResolution.width} × ${maskResolution.height}`
       : '读取中…';
@@ -1649,6 +1743,9 @@ export function buildInspectorHtml({
   accentColors,
   hevcAvailable,
   videoPlan,
+  groupLayouts,
+  previewComp,
+  mobileTab = 'layout',
 }) {
   const isOverlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
@@ -1690,11 +1787,14 @@ export function buildInspectorHtml({
   ];
   const mobileTabsHtml = mobileTabDefs
     .map(
-      ([value, label, iconName]) => `
-        <button type="button" class="mobile-tab" role="tab" data-action="mobile-tab" data-value="${value}" aria-selected="false">
+      ([value, label, iconName]) => {
+        const active = value === mobileTab;
+        return `
+        <button type="button" class="mobile-tab${active ? ' is-active' : ''}" role="tab" data-action="mobile-tab" data-value="${value}" aria-selected="${active}">
           ${icon(iconName, 15)}
           <span>${label}</span>
-        </button>`,
+        </button>`;
+      },
     )
     .join('');
 
@@ -1748,13 +1848,14 @@ export function buildInspectorHtml({
       </div>
       ${logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk)}
       ${elementsSection(config, meta, ready, customPatternAssets)}
-      ${positionSection(config, meta)}
+      ${positionSection(config, meta, groupLayouts)}
       ${fontSection(config, userFonts, effectiveInk, accentColors, item?.kind === 'video')}
       ${outputSection(config, sourceFormat, ready, {
         isVideo: item?.kind === 'video',
         meta,
         hevcAvailable,
         videoPlan,
+        previewComp,
       })}
     </div>
     <div class="inspector-foot">

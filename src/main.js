@@ -38,6 +38,7 @@ import {
   paintToCanvas,
   readableInk,
   renderPreviewCanvas,
+  resolveFrameAutoWidths,
   resolveFontFamilies,
   resolveLogoFontFamily,
   resolveOverlayInk,
@@ -220,6 +221,7 @@ const state = {
   userFonts: [],
   inspectorInk: null,
   accentColors: [],
+  groupLockSignature: '',
   images: [],
   selectedId: null,
   preview: null,
@@ -245,6 +247,8 @@ const state = {
   modal: null,
   modalStack: [],
   drag: null,
+  groupScaleDrag: null,
+  inspectorRefreshDeferred: false,
   logoCache: new Map(),
   sampleCache: new Map(),
   sequence: 0,
@@ -1250,7 +1254,8 @@ function currentVideoOutputResolution() {
   const item = getSelected();
   if (!item || item.kind !== 'video' || !item.meta) return null;
   try {
-    const comp = getComposition(item.meta, state.config);
+    const previewComp = state.preview?.itemId === item.id ? state.preview.comp : null;
+    const comp = previewComp || getComposition(item.meta, state.config);
     return {
       width: comp.canvasW + (comp.canvasW % 2),
       height: comp.canvasH + (comp.canvasH % 2),
@@ -1267,7 +1272,8 @@ function updateVideoOutputResolution() {
     const item = getSelected();
     if (!item?.meta) return;
     try {
-      const comp = getComposition(item.meta, state.config);
+      const previewComp = state.preview?.itemId === item.id ? state.preview.comp : null;
+      const comp = previewComp || getComposition(item.meta, state.config);
       node.textContent = `${comp.canvasW} × ${comp.canvasH}`;
     } catch {
       /* Keep the existing text when geometry is unavailable. */
@@ -1436,12 +1442,17 @@ function renderInspector() {
   if (!item) {
     dom.inspectorContent.innerHTML = '';
     state.inspectorInk = null;
+    state.groupLockSignature = '';
     return;
   }
   const previousScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   const scrollTop = previousScroller ? previousScroller.scrollTop : 0;
   const effectiveInk = displayOverlayInk();
+  const previewGroupLayouts = currentPreviewGroupLayouts();
+  const previewComp =
+    state.preview?.itemId === item.id && state.preview.comp ? state.preview.comp : null;
   state.inspectorInk = effectiveInk;
+  state.groupLockSignature = frameGroupLockSignature(previewGroupLayouts);
   dom.inspectorContent.innerHTML = buildInspectorHtml({
     config: state.config,
     meta: item.meta,
@@ -1455,7 +1466,11 @@ function renderInspector() {
     accentColors: state.accentColors,
     hevcAvailable: state.hevcAvailable,
     videoPlan: state.videoPlan,
+    groupLayouts: previewGroupLayouts,
+    previewComp,
+    mobileTab: state.mobileTab,
   });
+  state.inspectorRefreshDeferred = false;
   const nextScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   if (nextScroller) nextScroller.scrollTop = scrollTop;
   applyMobileTab();
@@ -1577,19 +1592,26 @@ async function renderPreviewNow() {
     if (nextAccentColors) state.accentColors = nextAccentColors;
     state.preview = { ...info, itemId };
     state.previewErrorId = null;
+    const lockSignatureChanged =
+      frameGroupLockSignature(info.layout?.groups) !== state.groupLockSignature;
     syncStageVisibility();
     applyStageScale();
     syncDragUi();
     // Auto tone / auto accent may resolve after the inspector was first painted
     // (before the bitmap was decoded). Refresh only when something visible changed.
-    if (state.config.style === 'overlay' && state.inspectorInk !== renderConfig.inkColor) {
-      renderInspector();
-    } else if (
-      (state.config.style === 'frame' || state.config.style === 'board') &&
-      state.config.paperPreset === 'auto' &&
-      accentChanged
-    ) {
-      renderInspector();
+    const needsInspectorRefresh =
+      (state.config.style === 'overlay' && state.inspectorInk !== renderConfig.inkColor) ||
+      ((state.config.style === 'frame' || state.config.style === 'board') &&
+        state.config.paperPreset === 'auto' &&
+        accentChanged) ||
+      lockSignatureChanged;
+    if (needsInspectorRefresh) {
+      if (state.groupScaleDrag) state.inspectorRefreshDeferred = true;
+      else renderInspector();
+    }
+    if (item.kind === 'video' && !state.exporting) {
+      updateVideoOutputResolution();
+      scheduleVideoOutputPlan();
     }
   } catch (error) {
     if (!isCurrent()) return;
@@ -2228,11 +2250,61 @@ function filterAddFieldRows(query) {
   if (empty) empty.hidden = visibleCount > 0;
 }
 
+function currentPreviewGroupLayouts() {
+  const item = getSelected();
+  if (!item || !state.preview || state.preview.itemId !== item.id) return null;
+  return Array.isArray(state.preview.layout?.groups) ? state.preview.layout.groups : null;
+}
+
+function frameGroupLockSignature(layoutGroups) {
+  if (
+    !Array.isArray(layoutGroups) ||
+    state.config.style !== 'frame' ||
+    state.config.frame?.kind !== 'full'
+  ) {
+    return '';
+  }
+  return layoutGroups
+    .filter((entry) => entry && entry.id)
+    .map(
+      (entry) =>
+        `${entry.id}:${Number.isFinite(Number(entry.slackV)) && Number(entry.slackV) > 1 ? '1' : '0'}`,
+    )
+    .join('|');
+}
+
+function isFrameGroupYLocked(group, box) {
+  if (!group || state.config.style !== 'frame' || group.detached === true) return false;
+  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
+  if (state.config.frame?.kind !== 'full') return scale >= 100;
+  if (box && Number.isFinite(Number(box.slackV))) return Number(box.slackV) <= 1;
+  return scale >= 100;
+}
+
+function findPreviewGroupBox(groupId) {
+  const groups = currentPreviewGroupLayouts();
+  if (!groups) return null;
+  return groups.find((entry) => entry && entry.id === groupId) || null;
+}
+
 function findElementGroup(id) {
   return (state.config.elementGroups || []).find((group) => group.id === id) || null;
 }
 
 const GROUP_DIRECTIONS = ['top', 'right', 'bottom', 'left'];
+
+function groupWouldBeUpright(comp, config, group) {
+  if (!comp || comp.type !== 'frame-full') return false;
+  if (comp.rotation !== 'left' && comp.rotation !== 'right') return false;
+  const globalMode = config.frame?.sideRotation === 'upright' ? 'upright' : 'rotate';
+  const mode =
+    group.id === 'main'
+      ? globalMode
+      : ['follow', 'rotate', 'upright'].includes(group.rotationMode)
+        ? group.rotationMode
+        : 'follow';
+  return (mode === 'follow' ? globalMode : mode) === 'upright';
+}
 
 function groupDirectionForBand(side, rotation) {
   if (rotation === 'left' || rotation === 'right') return rotation;
@@ -2258,6 +2330,7 @@ function groupBandCompForSide(comp, side) {
     band: band.band,
     localW: band.localW,
     localH: band.localH,
+    layoutLocalH: band.layoutLocalH,
     rotation: band.rotation,
   };
 }
@@ -2336,14 +2409,17 @@ function setGroupDetached(groupId, detached) {
   }
   const comp = preview.comp;
   const style = state.config.style;
-  const frameYEnabled =
-    style === 'frame' && Math.min(100, Math.max(20, Number(current.scale) || 100)) < 100;
 
   if (detached) {
     const side = groupBandSide(current, comp, style);
     const rotation =
       side && comp.bands?.[side] ? comp.bands[side].rotation : comp.rotation;
-    const direction = groupDirectionForBand(side, rotation);
+    const direction =
+      box.upright === true
+        ? 'top'
+        : box.rotation === 'left' || box.rotation === 'right'
+          ? box.rotation
+          : groupDirectionForBand(side, rotation);
     const slackW = Math.max(0, comp.canvasW - box.canvas.w);
     const slackH = Math.max(0, comp.canvasH - box.canvas.h);
     const x = slackW > 0.01 ? roundGroupPercent((box.canvas.x / slackW) * 100) : 0;
@@ -2381,15 +2457,34 @@ function setGroupDetached(groupId, detached) {
   const localCenter = canvasToBandLocal(targetComp, centerX, centerY);
   const contentW = Math.max(1, Number(box.contentW) || Number(box.canvas?.w) || 1);
   const contentH = Math.max(1, Number(box.contentH) || Number(box.canvas?.h) || 1);
-  const slackU = Math.max(0, metrics.availU - contentW);
-  const slackV = Math.max(0, metrics.availV - contentH);
+  const willUpright =
+    style === 'frame' && groupWouldBeUpright(targetComp, state.config, current);
+  const slackU = Math.max(0, metrics.availU - (willUpright ? contentH : contentW));
+  const slackV = Math.max(0, metrics.availV - (willUpright ? contentW : contentH));
+  const frameYEnabled =
+    style === 'frame' &&
+    (state.config.frame?.kind === 'full'
+      ? slackV > 1
+      : Math.min(100, Math.max(20, Number(current.scale) || 100)) < 100);
   const x =
     slackU > 0.01
-      ? roundGroupPercent(((localCenter.u - contentW / 2 - metrics.padsU) / slackU) * 100)
+      ? roundGroupPercent(
+          ((localCenter.u -
+            (willUpright ? contentH : contentW) / 2 -
+            metrics.padsU) /
+            slackU) *
+            100,
+        )
       : 50;
   const y =
     slackV > 0.01
-      ? roundGroupPercent(((localCenter.v - contentH / 2 - metrics.padsV) / slackV) * 100)
+      ? roundGroupPercent(
+          ((localCenter.v -
+            (willUpright ? contentW : contentH) / 2 -
+            metrics.padsV) /
+            slackV) *
+            100,
+        )
       : 50;
   const direction = groupDirectionForBand(targetSide, targetComp.rotation);
   mutateConfig(
@@ -2428,8 +2523,7 @@ function updateGroupPositionUi(groupId, { updateInputs = true } = {}) {
   const isFrame = state.config.style === 'frame';
   const isDetached = state.config.style !== 'overlay' && group.detached === true;
   const x = Number(group.x) || 0;
-  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
-  const yLocked = isFrame && !isDetached && scale >= 100;
+  const yLocked = isFrameGroupYLocked(group, findPreviewGroupBox(group.id));
   const y = isDetached
     ? Number(group.y) || 0
     : isFrame
@@ -2460,6 +2554,30 @@ function updateGroupPositionUi(groupId, { updateInputs = true } = {}) {
   }
 }
 
+function handleGroupScalePointerDown(event) {
+  const input = event.target?.closest?.('.group-scale-input');
+  if (!input) return;
+  state.groupScaleDrag = {
+    pointerId: event.pointerId,
+    groupId: input.dataset.groupId || '',
+  };
+}
+
+function finishGroupScaleDrag(event) {
+  const drag = state.groupScaleDrag;
+  if (!drag) return;
+  if (event && event.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+  state.groupScaleDrag = null;
+  const signatureChanged =
+    frameGroupLockSignature(currentPreviewGroupLayouts()) !== state.groupLockSignature;
+  const pending = state.inspectorRefreshDeferred;
+  state.inspectorRefreshDeferred = false;
+  // The coordinate tray above the slider may gain its Y controls once a
+  // shrunk group unlocks. Rebuild only after the pointer is released so the
+  // range slider is not replaced mid-drag.
+  if (pending || signatureChanged) renderInspector();
+}
+
 function addElementGroup() {
   if (state.exporting) return;
   normalizeElementGroups(state.config);
@@ -2483,8 +2601,10 @@ function addElementGroup() {
         scale: 100,
         orientation: 'horizontal',
         direction: 'top',
+        rotationMode: 'follow',
         align: 'left',
         collapsed: false,
+        hidden: false,
         detached: false,
         frameSide: 'follow',
         boardSide: 'follow',
@@ -2888,6 +3008,23 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'frame-side-rotation':
+      if (['rotate', 'upright'].includes(value)) {
+        mutateConfig((config) => {
+          config.frame = config.frame || {};
+          config.frame.sideRotation = value;
+        }, { rerender: true });
+      }
+      break;
+    case 'group-rotation-mode':
+      if (['follow', 'rotate', 'upright'].includes(value)) {
+        const groupId = target.dataset.groupId;
+        mutateConfig((config) => {
+          const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+          if (group) group.rotationMode = value;
+        }, { rerender: true });
+      }
+      break;
     case 'group-direction':
       if (GROUP_DIRECTIONS.includes(value)) {
         const groupId = target.dataset.groupId;
@@ -2918,6 +3055,15 @@ function handleInspectorClick(event) {
       }, { rerender: true, preview: false });
       break;
     }
+    case 'toggle-group-hidden': {
+      const groupId = target.dataset.value;
+      mutateConfig((config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (!group) return;
+        group.hidden = group.hidden !== true;
+      }, { rerender: true });
+      break;
+    }
     case 'group-frame-side': {
       const groupId = target.dataset.groupId;
       if (!['follow', 'top', 'right', 'bottom', 'left'].includes(value)) break;
@@ -2942,14 +3088,16 @@ function handleInspectorClick(event) {
         const groupId = target.dataset.groupId;
         const x = Number(target.dataset.x);
         const y = Number(target.dataset.y);
+        const previewBox = groupId ? findPreviewGroupBox(groupId) : null;
         if (groupId && Number.isFinite(x) && Number.isFinite(y)) {
           mutateConfig((config) => {
             const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
             if (!group) return;
             group.x = clamp(x, 0, 100);
             if (config.style === 'frame' && group.detached !== true) {
-              const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
-              if (scale < 100) group.frameY = clamp(y, 0, 100);
+              if (!isFrameGroupYLocked(group, previewBox)) {
+                group.frameY = clamp(y, 0, 100);
+              }
             } else {
               group.y = clamp(y, 0, 100);
             }
@@ -3114,7 +3262,7 @@ function handleInspectorInput(event) {
       .closest('.group-card')
       ?.querySelector(`[data-group-scale-value="${group.id}"]`);
     if (valueNode) valueNode.textContent = `${group.scale}%`;
-    updateGroupPositionUi(group.id, { updateInputs: true });
+    if (!state.groupScaleDrag) updateGroupPositionUi(group.id, { updateInputs: true });
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
@@ -3132,7 +3280,9 @@ function handleInspectorInput(event) {
     const isFrame = state.config.style === 'frame';
     const isDetached = state.config.style !== 'overlay' && group.detached === true;
     const frameYEnabled =
-      isFrame && !isDetached && Math.min(100, Math.max(20, Number(group.scale) || 100)) < 100;
+      isFrame &&
+      !isDetached &&
+      !isFrameGroupYLocked(group, findPreviewGroupBox(group.id));
     if (isFrame && !isDetached && input.dataset.groupAxis === 'y') {
       if (!frameYEnabled) return;
       group.frameY = clamp(value, 0, 100);
@@ -3592,7 +3742,8 @@ function handleDragStart(event) {
   let targetLocal = null;
   for (let index = groupBoxes.length - 1; index >= 0; index -= 1) {
     const box = groupBoxes[index];
-    if (box.placementMode === 'band') {
+    if (box.hidden === true) continue;
+    if (box.placementMode === 'band' && box.upright !== true) {
       const boxComp = box.comp || preview.comp;
       const local = canvasToBandLocal(boxComp, point.x, point.y);
       if (
@@ -3623,12 +3774,20 @@ function handleDragStart(event) {
   const group = (state.config.elementGroups || []).find((entry) => entry.id === target.id);
   if (!group) return;
 
-  const canvasMode = target.placementMode !== 'band';
+  const uprightMode = target.upright === true;
+  const canvasMode = target.placementMode !== 'band' || uprightMode;
+  const isFrame = state.config.style === 'frame';
+  const isDetached = state.config.style !== 'overlay' && group.detached === true;
+  const frameYEnabled = isFrame && !isDetached && !isFrameGroupYLocked(group, target);
+  const targetSlackU = Number(target.slackU);
+  const targetSlackV = Number(target.slackV);
   state.drag = {
     pointerId: event.pointerId,
     type: 'group',
     groupId: group.id,
     canvasMode,
+    uprightMode,
+    bandRotation: target.bandRotation || null,
     startU: targetLocal.u,
     startV: targetLocal.v,
     startCanvasX: point.x,
@@ -3636,14 +3795,21 @@ function handleDragStart(event) {
     startX: Number(group.x) || 0,
     startY:
       state.config.style === 'frame' && !group.detached
-        ? Number(group.frameY) || 50
+        ? frameYEnabled
+          ? Number(group.frameY) || 0
+          : 50
         : Number(group.y) || 0,
-    slackU: canvasMode
-      ? Math.max(0, Number(target.slackU) || 0)
-      : Math.max(0, (target.availU ?? layout.availU) - target.w),
-    slackV: canvasMode
-      ? Math.max(0, Number(target.slackV) || 0)
-      : Math.max(0, (target.availV ?? layout.availV) - target.h),
+    frameYEnabled,
+    slackU: Number.isFinite(targetSlackU)
+      ? Math.max(0, targetSlackU)
+      : canvasMode
+        ? 0
+        : Math.max(0, (target.availU ?? layout.availU) - target.w),
+    slackV: Number.isFinite(targetSlackV)
+      ? Math.max(0, targetSlackV)
+      : canvasMode
+        ? 0
+        : Math.max(0, (target.availV ?? layout.availV) - target.h),
     comp: target.comp || preview.comp,
     canvas: dom.previewCanvas,
   };
@@ -3676,36 +3842,37 @@ function handleDragMove(event) {
   if (!group) return;
 
   const isFrame = state.config.style === 'frame';
-  const isDetached = state.config.style !== 'overlay' && group.detached === true;
+  let deltaU = drag.canvasMode ? point.x - drag.startCanvasX : local.u - drag.startU;
+  let deltaV = drag.canvasMode ? point.y - drag.startCanvasY : local.v - drag.startV;
+  if (drag.uprightMode) {
+    if (drag.bandRotation === 'left') {
+      const originalU = deltaU;
+      deltaU = -deltaV;
+      deltaV = originalU;
+    } else if (drag.bandRotation === 'right') {
+      const originalU = deltaU;
+      deltaU = deltaV;
+      deltaV = -originalU;
+    }
+  }
   const nextX =
     drag.slackU > 0.01
-      ? clamp(
-          drag.startX +
-            ((drag.canvasMode ? point.x - drag.startCanvasX : local.u - drag.startU) /
-              drag.slackU) *
-              100,
-          0,
-          100,
-        )
+      ? clamp(drag.startX + (deltaU / drag.slackU) * 100, 0, 100)
       : drag.startX;
-  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
-  const frameYEnabled = isFrame && !isDetached && scale < 100;
-  const nextY = drag.canvasMode
-    ? drag.slackV > 0.01
-      ? clamp(
-          drag.startY + ((point.y - drag.startCanvasY) / drag.slackV) * 100,
-          0,
-          100,
-        )
-      : drag.startY
-    : isFrame && !frameYEnabled
-      ? drag.startY
-      : drag.slackV > 0.01
-        ? clamp(drag.startY + ((local.v - drag.startV) / drag.slackV) * 100, 0, 100)
-        : drag.startY;
+  const frameYEnabled = drag.frameYEnabled === true;
+  const nextY =
+    drag.canvasMode && !drag.uprightMode
+      ? drag.slackV > 0.01
+        ? clamp(drag.startY + (deltaV / drag.slackV) * 100, 0, 100)
+        : drag.startY
+      : isFrame && !frameYEnabled
+        ? drag.startY
+        : drag.slackV > 0.01
+          ? clamp(drag.startY + (deltaV / drag.slackV) * 100, 0, 100)
+          : drag.startY;
   const roundedX = Math.round(nextX * 10) / 10;
   const roundedY = Math.round(nextY * 10) / 10;
-  const currentY = drag.canvasMode
+  const currentY = drag.canvasMode && !drag.uprightMode
     ? Number(group.y) || 0
     : isFrame
       ? frameYEnabled
@@ -3716,7 +3883,9 @@ function handleDragMove(event) {
     return;
   }
   group.x = roundedX;
-  if (drag.canvasMode || !isFrame) {
+  if (drag.canvasMode && !drag.uprightMode) {
+    group.y = roundedY;
+  } else if (!isFrame) {
     group.y = roundedY;
   } else if (frameYEnabled) {
     group.frameY = roundedY;
@@ -3871,9 +4040,7 @@ async function exportUserPreset(id) {
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     });
-    // Keep the filename ASCII-safe; the preset name remains inside the JSON.
-    const idPart = preset.id.replace(/^preset-/, '');
-    const filename = `Luokuan-preset-${idPart}-${stampForFile()}.json`;
+    const filename = `${safePresetFilename(preset.name)}-${stampForFile()}.json`;
     const result = await triggerDownload(blob, filename, destination);
     showToast(
       result.status === 'folder'
@@ -3887,7 +4054,6 @@ async function exportUserPreset(id) {
     showToast(`导出预设失败：${error.message || '请重试'}`, 'error', 4800);
   } finally {
     state.exporting = false;
-    if (state.modal?.type === 'presets') renderPresetModal();
   }
 }
 
@@ -4023,6 +4189,10 @@ function replaceTopModal(html, options = {}) {
   const entry = state.modal;
   const element = createModalElement(html);
   if (!element) return;
+  // Replacing an open modal's content must not replay its entrance
+  // animation; otherwise a toast followed by a list refresh makes the
+  // whole dialog blink out and back in.
+  element.classList.add('is-replacing');
   entry.element.replaceWith(element);
   entry.element = element;
   entry.type = options.type || entry.type || null;
@@ -4840,6 +5010,17 @@ async function initUserLogo() {
 /* Export                                                              */
 /* ------------------------------------------------------------------ */
 
+function safePresetFilename(name) {
+  const safe = String(name || '')
+    .replace(/\.json$/i, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/, '')
+    .trim()
+    .slice(0, 80);
+  return safe || '预设';
+}
+
 function safeStem(name) {
   const stem = String(name || 'photo')
     .replace(/\.[^.]+$/, '')
@@ -5147,6 +5328,10 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
         };
       }
     }
+    renderConfig = {
+      ...resolveFrameAutoWidths(item.meta, renderConfig, logo),
+      _frameAutoWidthsResolved: true,
+    };
     throwIfExportAborted(signal);
     const probe = paintToCanvas(sceneCanvas, handle.drawable, item.meta, renderConfig, logo);
     throwIfExportAborted(signal);
@@ -6325,9 +6510,12 @@ function bindEvents() {
   window.addEventListener('pointerup', handleDragEnd);
   window.addEventListener('pointercancel', handleDragEnd);
   dom.inspectorContent.addEventListener('pointerdown', handleTokenDragStart);
+  dom.inspectorContent.addEventListener('pointerdown', handleGroupScalePointerDown);
   window.addEventListener('pointermove', handleTokenDragMove, { passive: false });
   window.addEventListener('pointerup', handleTokenDragEnd);
   window.addEventListener('pointercancel', handleTokenDragEnd);
+  window.addEventListener('pointerup', finishGroupScaleDrag);
+  window.addEventListener('pointercancel', finishGroupScaleDrag);
 
   dom.modalRoot.addEventListener('click', handleModalClick);
   dom.modalRoot.addEventListener('input', handleModalInput);

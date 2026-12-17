@@ -2871,6 +2871,11 @@ a.brand:focus:not(:focus-visible),
   width: min(590px, 100%);
 }
 
+.modal-backdrop.is-replacing,
+.modal-backdrop.is-replacing .modal {
+  animation: none;
+}
+
 .modal-head {
   display: flex;
   flex: none;
@@ -4290,9 +4295,7 @@ a.brand:focus:not(:focus-visible),
     font-size: 10.5px;
     line-height: 1;
     white-space: nowrap;
-    transition:
-      background 0.16s ease,
-      color 0.16s ease;
+    transition: color 0.16s ease;
   }
 
   .mobile-tab .icon-slot {
@@ -6339,6 +6342,24 @@ a.brand:focus:not(:focus-visible),
   color: var(--muted);
   font-size: 9.5px;
 }
+.group-hide {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+.group-hide:hover,
+.group-hide.is-active {
+  border-color: var(--line);
+  background: #fff;
+  color: var(--ink);
+}
+
 .group-remove {
   display: grid;
   width: 26px;
@@ -6738,6 +6759,13 @@ body.is-token-dragging {
   margin-top: 6px;
 }
 
+.group-rotation-mode-row {
+  margin-top: 14px;
+}
+.group-rotation-mode-seg {
+  margin-top: 6px;
+}
+
 .group-orientation-row {
   margin-top: 10px;
 }
@@ -7126,6 +7154,17 @@ html.android-app #heroFolder {
 
 .group-collapse[aria-expanded="true"] .group-collapse-icon {
   transform: rotate(90deg);
+}
+
+.group-card.is-hidden .group-card-body {
+  opacity: 0.58;
+}
+.group-card.is-hidden .group-card-title b {
+  color: var(--muted);
+}
+.group-hidden-badge {
+  background: #e8e2d8;
+  color: var(--muted);
 }
 
 .group-card.is-collapsed {
