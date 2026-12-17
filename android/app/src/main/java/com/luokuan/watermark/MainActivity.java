@@ -57,6 +57,12 @@ public class MainActivity extends Activity {
     private FileOutputStream exportStreamOutput;
     private String exportStreamName;
     private String exportStreamMime;
+    private OutputStream directStreamOutput;
+    private Uri directMediaUri;
+    private DocumentFile directTreeFile;
+    private String directStreamName;
+    private String directStreamMime;
+    private boolean directFolderTarget;
 
     private SharedPreferences nativePreferences() {
         return getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE);
@@ -481,30 +487,104 @@ public class MainActivity extends Activity {
         }
     }
 
+    private Uri insertDownloadDocument(String name, String mime) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/落•款"
+        );
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri inserted = getContentResolver().insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values
+        );
+        if (inserted == null) throw new IOException("无法创建下载文件");
+        return inserted;
+    }
+
+    private boolean finalizeDownloadDocument(Uri uri) {
+        if (uri == null) return false;
+        try {
+            ContentValues finished = new ContentValues();
+            finished.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            return getContentResolver().update(uri, finished, null, null) > 0;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private void closeDirectStream() {
+        if (directStreamOutput != null) {
+            try {
+                directStreamOutput.flush();
+                directStreamOutput.close();
+            } catch (Exception ignored) {
+                // Cleanup still proceeds below.
+            }
+            directStreamOutput = null;
+        }
+    }
+
+    private boolean closeDirectStreamChecked() {
+        if (directStreamOutput == null) return false;
+        try {
+            directStreamOutput.flush();
+            directStreamOutput.close();
+            directStreamOutput = null;
+            return true;
+        } catch (Exception error) {
+            try {
+                directStreamOutput.close();
+            } catch (Exception ignored) {
+                // Nothing more to clean up.
+            }
+            directStreamOutput = null;
+            return false;
+        }
+    }
+
+    private void cleanupDirectTarget() {
+        if (directTreeFile != null) {
+            try {
+                directTreeFile.delete();
+            } catch (Exception ignored) {
+                // Nothing more to clean up.
+            }
+            directTreeFile = null;
+        }
+        if (directMediaUri != null) {
+            try {
+                getContentResolver().delete(directMediaUri, null, null);
+            } catch (Exception ignored) {
+                // Nothing more to clean up.
+            }
+            directMediaUri = null;
+        }
+        directFolderTarget = false;
+        directStreamName = null;
+        directStreamMime = null;
+    }
+
+    private void abortDirectFileLocked() {
+        closeDirectStream();
+        cleanupDirectTarget();
+    }
+
     private boolean writeToDownloads(byte[] bytes, String name, String mime) {
         Uri inserted = null;
         try {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-            values.put(
-                    MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/落•款"
-            );
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            inserted = getContentResolver().insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    values
-            );
-            if (inserted == null) throw new IOException("无法创建下载文件");
+            inserted = insertDownloadDocument(name, mime);
             try (OutputStream stream = getContentResolver().openOutputStream(inserted)) {
                 if (stream == null) throw new IOException("无法打开输出文件");
                 stream.write(bytes);
                 stream.flush();
             }
-            ContentValues finished = new ContentValues();
-            finished.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            getContentResolver().update(inserted, finished, null, null);
+            if (!finalizeDownloadDocument(inserted)) {
+                getContentResolver().delete(inserted, null, null);
+                return false;
+            }
             return true;
         } catch (Exception error) {
             if (inserted != null) {
@@ -617,6 +697,125 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (webView != null) webView.setKeepScreenOn(active);
             });
+        }
+
+        @JavascriptInterface
+        public boolean beginDirectFile(String filename, String mimeType) {
+            if (filename == null || filename.trim().isEmpty()) return false;
+            synchronized (MainActivity.this) {
+                abortDirectFileLocked();
+                String safeName = filename.replace('/', '_').replace('\\', '_');
+                String mime = (mimeType == null || mimeType.trim().isEmpty())
+                        ? "application/octet-stream"
+                        : mimeType;
+                if (exportTreeUri != null) {
+                    try {
+                        DocumentFile tree = DocumentFile.fromTreeUri(MainActivity.this, exportTreeUri);
+                        if (tree != null && tree.canWrite()) {
+                            DocumentFile file = findOrCreateExportFile(tree, safeName, mime);
+                            if (file != null && !file.isDirectory()) {
+                                OutputStream stream = openExportFileStream(file.getUri());
+                                if (stream != null) {
+                                    directStreamOutput = stream;
+                                    directTreeFile = file;
+                                    directStreamName = safeName;
+                                    directStreamMime = mime;
+                                    directFolderTarget = true;
+                                    return true;
+                                }
+                                file.delete();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Fall back to Downloads below.
+                    }
+                    exportTreeUri = null;
+                    forgetExportFolder();
+                }
+                Uri inserted = null;
+                try {
+                    inserted = insertDownloadDocument(safeName, mime);
+                    OutputStream stream = getContentResolver().openOutputStream(inserted);
+                    if (stream == null) {
+                        getContentResolver().delete(inserted, null, null);
+                        return false;
+                    }
+                    directStreamOutput = stream;
+                    directMediaUri = inserted;
+                    directStreamName = safeName;
+                    directStreamMime = mime;
+                    directFolderTarget = false;
+                    return true;
+                } catch (Exception error) {
+                    if (inserted != null) {
+                        try {
+                            getContentResolver().delete(inserted, null, null);
+                        } catch (Exception ignored) {
+                            // Nothing more to clean up.
+                        }
+                    }
+                    abortDirectFileLocked();
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeDirectChunk(String base64Data) {
+            if (base64Data == null) return false;
+            synchronized (MainActivity.this) {
+                if (directStreamOutput == null) return false;
+                try {
+                    directStreamOutput.write(Base64.decode(base64Data, Base64.DEFAULT));
+                    return true;
+                } catch (Exception error) {
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean finishDirectFile() {
+            synchronized (MainActivity.this) {
+                if (directStreamOutput == null) return false;
+                if (!closeDirectStreamChecked()) {
+                    cleanupDirectTarget();
+                    return false;
+                }
+                boolean success;
+                if (directFolderTarget) {
+                    success = directTreeFile != null && directTreeFile.exists();
+                } else {
+                    success = finalizeDownloadDocument(directMediaUri);
+                }
+                if (!success) {
+                    cleanupDirectTarget();
+                    return false;
+                }
+                String name = directStreamName;
+                boolean folder = directFolderTarget;
+                directTreeFile = null;
+                directMediaUri = null;
+                directFolderTarget = false;
+                directStreamName = null;
+                directStreamMime = null;
+                final String message = folder
+                        ? "已保存到所选文件夹/" + name
+                        : "已保存到 下载/落•款/" + name;
+                runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        message,
+                        Toast.LENGTH_SHORT
+                ).show());
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void abortDirectFile() {
+            synchronized (MainActivity.this) {
+                abortDirectFileLocked();
+            }
         }
 
         @JavascriptInterface

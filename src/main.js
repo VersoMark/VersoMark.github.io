@@ -500,7 +500,7 @@ function hideExportLoadingToast() {
   }
 }
 
-function showExportLoadingToast(message = '加载中') {
+function showExportLoadingToast(message = '处理中') {
   hideExportLoadingToast();
   const node = document.createElement('div');
   node.className = 'toast toast-loading';
@@ -5426,10 +5426,10 @@ function readBlobAsDataUrl(blob) {
 }
 
 async function streamBlobChunks(blob, writeChunk, signal = null) {
-  // Keep each bridge call small. A 1 MB slice turns into roughly 1.33 MB of
-  // base64 text, avoiding a single huge IPC payload and copying the output
-  // through the JavaScript heap one chunk at a time.
-  const chunkSize = 1024 * 1024;
+  // Use reasonably sized chunks: large enough to reduce bridge/IPC round
+  // trips, small enough to avoid one huge base64 payload. A 2 MB slice is
+  // about 2.67 MB of base64 text.
+  const chunkSize = 2 * 1024 * 1024;
   for (let offset = 0; offset < blob.size; offset += chunkSize) {
     throwIfExportAborted(signal);
     const part = blob.slice(offset, Math.min(blob.size, offset + chunkSize));
@@ -5442,15 +5442,59 @@ async function streamBlobChunks(blob, writeChunk, signal = null) {
   }
 }
 
-async function saveBlobToAndroidChunked(blob, filename, mime, signal = null) {
+async function saveBlobToAndroidDirect(blob, filename, mime, signal = null) {
   const bridge = window.LuokuanAndroid;
   if (
     !bridge ||
+    typeof bridge.beginDirectFile !== 'function' ||
+    typeof bridge.writeDirectChunk !== 'function' ||
+    typeof bridge.finishDirectFile !== 'function'
+  ) {
+    return null;
+  }
+  throwIfExportAborted(signal);
+  if (!bridge.beginDirectFile(filename, mime)) return false;
+  try {
+    await streamBlobChunks(
+      blob,
+      (payload) => {
+        if (!bridge.writeDirectChunk(payload)) {
+          throw new Error('Android 直接写入失败');
+        }
+      },
+      signal,
+    );
+    throwIfExportAborted(signal);
+    return Boolean(bridge.finishDirectFile());
+  } catch (error) {
+    try {
+      bridge.abortDirectFile?.();
+    } catch {
+      /* ignore */
+    }
+    if (isExportAbortedError(error) || signal?.aborted) throw error;
+    console.warn('Android 直接保存失败，尝试兼容写入', error);
+    return false;
+  }
+}
+
+async function saveBlobToAndroidChunked(blob, filename, mime, signal = null) {
+  const bridge = window.LuokuanAndroid;
+  if (!bridge) return null;
+  const canWriteDirect =
+    typeof bridge.beginDirectFile === 'function' &&
+    typeof bridge.writeDirectChunk === 'function' &&
+    typeof bridge.finishDirectFile === 'function';
+  if (canWriteDirect) {
+    const direct = await saveBlobToAndroidDirect(blob, filename, mime, signal);
+    if (direct === true) return true;
+  }
+  if (
     typeof bridge.beginStreamFile !== 'function' ||
     typeof bridge.writeStreamChunk !== 'function' ||
     typeof bridge.finishStreamFile !== 'function'
   ) {
-    return null;
+    return canWriteDirect ? false : null;
   }
   throwIfExportAborted(signal);
   if (!bridge.beginStreamFile(filename, mime)) return false;
@@ -6076,7 +6120,7 @@ async function exportCurrent() {
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
-  showExportLoadingToast('加载中');
+  showExportLoadingToast('处理中');
   try {
     const destination = await prepareExportDestination();
     if (destination.type === 'cancelled') {
@@ -6142,7 +6186,7 @@ async function exportAll() {
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
-  showExportLoadingToast('加载中');
+  showExportLoadingToast('处理中');
   let entries = [];
   let failures = [];
   try {
