@@ -517,7 +517,7 @@ function formatTimingSeconds(value) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function maybeShowSlowExportTiming(totalMs, details = {}) {
+function showExportTiming(totalMs, details = {}) {
   if (!Number.isFinite(totalMs)) return;
   const labels = [
     ['选目录', 'destinationMs'],
@@ -528,19 +528,19 @@ function maybeShowSlowExportTiming(totalMs, details = {}) {
     ['编码', 'encodeMs'],
     ['元数据', 'metadataMs'],
     ['保存', 'saveMs'],
+    ['打包', 'zipMs'],
   ];
   const parts = labels
     .map(([label, key]) => [label, Number(details[key]) || 0])
-    .filter(([, value]) => value >= 100)
+    .filter(([, value]) => value >= 50)
     .map(([label, value]) => `${label} ${formatTimingSeconds(value)}`);
   const record = { totalMs: Math.round(totalMs), ...details };
   window.__lastExportTiming = record;
   console.info('[落款导出耗时]', record);
-  if (totalMs < 8000) return;
   showToast(
     `导出耗时 ${formatTimingSeconds(totalMs)}${parts.length ? `：${parts.join(' · ')}` : ''}`,
     'info',
-    8500,
+    6500,
   );
 }
 
@@ -4077,8 +4077,10 @@ async function exportUserPreset(id) {
     return;
   }
   state.exporting = true;
+  const exportStartedAt = performance.now();
   try {
     const destination = await prepareExportDestination();
+    const destinationMs = performance.now() - exportStartedAt;
     if (destination.type === 'cancelled') {
       showToast('已取消导出', 'info', 2400);
       return;
@@ -4094,7 +4096,9 @@ async function exportUserPreset(id) {
       type: 'application/json',
     });
     const filename = `${safePresetFilename(preset.name)}-${stampForFile()}.json`;
+    const saveStartedAt = performance.now();
     const result = await triggerDownload(blob, filename, destination);
+    const saveMs = performance.now() - saveStartedAt;
     showToast(
       result.status === 'folder'
         ? `预设「${preset.name}」已保存到「${result.folderName}」`
@@ -4102,6 +4106,7 @@ async function exportUserPreset(id) {
       'success',
       4200,
     );
+    showExportTiming(performance.now() - exportStartedAt, { destinationMs, saveMs });
   } catch (error) {
     console.error('导出预设失败', error);
     showToast(`导出预设失败：${error.message || '请重试'}`, 'error', 4800);
@@ -6212,7 +6217,7 @@ async function exportCurrent() {
       'success',
     );
     if (exported.warning) showToast(exported.warning, 'info', 5200);
-    maybeShowSlowExportTiming(performance.now() - exportStartedAt, {
+    showExportTiming(performance.now() - exportStartedAt, {
       ...(exported.timings || {}),
       destinationMs,
       saveMs,
@@ -6295,7 +6300,7 @@ async function exportAll() {
         'success',
       );
       if (exported.warning) showToast(exported.warning, 'info', 5200);
-      maybeShowSlowExportTiming(performance.now() - exportStartedAt, {
+      showExportTiming(performance.now() - exportStartedAt, {
         ...(exported.timings || {}),
         destinationMs,
         saveMs,
@@ -6303,6 +6308,14 @@ async function exportAll() {
     } else {
       const used = new Set();
       const warnings = new Set();
+      const batchTimings = {
+        decodeMs: 0,
+        prepareMs: 0,
+        renderMs: 0,
+        probeMs: 0,
+        encodeMs: 0,
+        metadataMs: 0,
+      };
       for (let index = 0; index < readyItems.length; index += 1) {
         throwIfExportAborted(signal);
         const item = readyItems[index];
@@ -6320,6 +6333,11 @@ async function exportAll() {
             throw createExportAbortError();
           }
           if (exported.warning) warnings.add(exported.warning);
+          if (exported.timings) {
+            Object.keys(batchTimings).forEach((key) => {
+              batchTimings[key] += Number(exported.timings[key]) || 0;
+            });
+          }
           const name = uniqueEntryName(exported.filename, used);
           entries.push({ name, blob: exported.blob });
           scheduleExportCleanup(exported.cleanup, 300000);
@@ -6338,14 +6356,18 @@ async function exportAll() {
       throwIfExportAborted(signal);
       if (!entries.length) throw new Error('没有素材成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
+      const zipStartedAt = performance.now();
       const zip = await makeZipFromBlobs(entries, { signal });
+      const zipMs = performance.now() - zipStartedAt;
       throwIfExportAborted(signal);
+      const saveStartedAt = performance.now();
       const savedZip = await triggerDownload(
         zip,
         `Luokuan-${maskOnly ? 'watermark-mask' : 'watermark'}-${stampForFile()}.zip`,
         destination,
         signal,
       );
+      const saveMs = performance.now() - saveStartedAt;
       if (failures.length) {
         showToast(
           `已导出 ${entries.length} 个，${failures.length} 个失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
@@ -6362,6 +6384,12 @@ async function exportAll() {
         );
       }
       if (warnings.size) showToast([...warnings].join('；'), 'info', 5200);
+      showExportTiming(performance.now() - exportStartedAt, {
+        ...batchTimings,
+        destinationMs,
+        zipMs,
+        saveMs,
+      });
     }
   } catch (error) {
     if (isExportAbortedError(error) || signal.aborted) {
