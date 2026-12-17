@@ -545,7 +545,12 @@ function selectBrandLogoFile(brand, lightPaper, variant = 'auto') {
     // Custom colour always starts from the single-colour source.
     return files.monoLight || files.light || files.dark;
   }
-  return lightPaper ? files.light || files.color || files.dark : files.dark || files.light;
+  // Monochrome variants are preferred when they exist, but colour-only
+  // brands (for example the Nikon badge) must still resolve to their colour
+  // artwork on dark paper instead of becoming blank.
+  return lightPaper
+    ? files.light || files.color || files.dark
+    : files.dark || files.color || files.light;
 }
 
 const CUSTOM_SVG_CACHE = new Map();

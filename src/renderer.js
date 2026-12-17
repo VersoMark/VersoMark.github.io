@@ -2144,7 +2144,9 @@ export function resolveFrameAutoWidths(meta, config, logo) {
     if (!layout || !Array.isArray(layout.groups)) return;
     const acrossVertical = bandRotation === 'left' || bandRotation === 'right';
     for (const entry of layout.groups) {
-      if (!entry || entry.hidden === true) continue;
+      if (!entry) continue;
+      // Hidden groups still reserve their position and width; only their
+      // drawing is skipped. Keep them in the border sizing pass.
       // The border thickness direction is horizontal on vertical bands and
       // vertical on horizontal bands. Use the visual extent in that
       // direction, at the group's original scale.
