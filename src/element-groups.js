@@ -186,10 +186,12 @@ export function createMainGroup(activeOrder, position = null, options = {}) {
     frameY: clampPercent(options.frameY, 50),
     scale: 100,
     orientation: 'horizontal',
+    direction: 'top',
     align: ['left', 'center', 'right'].includes(options.defaultAlign)
       ? options.defaultAlign
       : 'left',
     collapsed: false,
+    detached: false,
     frameSide: 'follow',
     boardSide: 'follow',
     tokens,
@@ -297,10 +299,14 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       frameY: clampPercent(entry.frameY, 50),
       scale: Math.min(100, Math.max(20, clampPercent(entry.scale, 100))),
       orientation: entry.orientation === 'vertical' ? 'vertical' : 'horizontal',
+      direction: ['top', 'right', 'bottom', 'left'].includes(entry.direction)
+        ? entry.direction
+        : 'top',
       align: ['left', 'center', 'right'].includes(entry.align)
         ? entry.align
         : defaultAlign,
       collapsed: entry.collapsed === true,
+      detached: !isMain && entry.detached === true,
       frameSide:
         !isMain && ['top', 'right', 'bottom', 'left'].includes(entry.frameSide)
           ? entry.frameSide
@@ -355,8 +361,10 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       frameY: 50,
       scale: 100,
       orientation: 'horizontal',
+      direction: 'top',
       align: defaultAlign,
       collapsed: false,
+      detached: false,
       frameSide: 'follow',
       boardSide: 'follow',
       tokens: [],
@@ -402,8 +410,10 @@ export function normalizeElementGroups(config, options = {}) {
       x: fallback.x,
       y: fallback.y,
       orientation: 'horizontal',
+      direction: 'top',
       align: defaultAlign,
       collapsed: false,
+      detached: false,
       frameSide: 'follow',
       boardSide: 'follow',
       tokens: [],

@@ -908,6 +908,7 @@ function groupTokenHtml(config, group, token, catalog) {
 
 function positionSection(config, meta) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  const isOverlay = config.style === 'overlay';
   const isFrame = config.style === 'frame';
   const isBoard = config.style === 'board';
   const canChooseFrameSide =
@@ -953,15 +954,19 @@ function positionSection(config, meta) {
   const cards = groups
     .map((group, index) => {
       const isMain = group.id === 'main';
+      const isDetached = !isOverlay && !isMain && group.detached === true;
+      const canDetach = !isOverlay && !isMain;
       const tokens = Array.isArray(group.tokens) ? group.tokens : [];
       const chips = tokens.map((token) => groupTokenHtml(config, group, token, catalog)).join('');
       const groupScale = Number(groupScalePercent(group.scale));
-      const frameYEnabled = isFrame && groupScale < 100;
-      const activeY = isFrame
-        ? frameYEnabled
-          ? Number(group.frameY) || 0
-          : 50
-        : Number(group.y) || 0;
+      const frameYEnabled = isFrame && !isDetached && groupScale < 100;
+      const activeY = isDetached
+        ? Number(group.y) || 0
+        : isFrame
+          ? frameYEnabled
+            ? Number(group.frameY) || 0
+            : 50
+          : Number(group.y) || 0;
       const quickPositionList = QUICK_POSITIONS;
       const quickButtons = quickPositionList.map(([label, x, y]) => {
         const active =
@@ -975,7 +980,17 @@ function positionSection(config, meta) {
       const alignLabels = { left: '靠左', center: '居中', right: '靠右' };
       const alignLabel = alignLabels[align];
       const collapsed = group.collapsed === true;
-      const showPlacement = Boolean(placement) && !isMain;
+      const showPlacement = Boolean(placement) && !isMain && !isDetached;
+      const showDirection = isOverlay || isDetached;
+      const direction = ['top', 'right', 'bottom', 'left'].includes(group.direction)
+        ? group.direction
+        : 'top';
+      const directionText = {
+        top: '上 · 保持横向',
+        right: '右 · 顺时针旋转 90°',
+        bottom: '下 · 保持横向',
+        left: '左 · 逆时针旋转 90°',
+      }[direction];
       const sideValue =
         placement && !isMain && placement.values.includes(group[placement.field])
           ? group[placement.field]
@@ -998,16 +1013,18 @@ function positionSection(config, meta) {
           )
         : '';
       return `
-        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}" data-group-card="${esc(group.id)}">
+        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}${isDetached ? ' is-detached' : ''}" data-group-card="${esc(group.id)}">
           <div class="group-card-head">
             <div class="group-card-title">
               <span class="group-index">${String(index + 1).padStart(2, '0')}</span>
               <b>${esc(group.name || (isMain ? '主元素组' : `元素组 ${index + 1}`))}</b>
               <span class="group-element-count">${tokenCount} 个元素</span>
               ${
-                showPlacement && sideValue !== 'follow'
-                  ? `<span class="group-side-badge">${esc(sideLabel)}</span>`
-                  : ''
+                isDetached
+                  ? '<span class="group-side-badge">画布解离</span>'
+                  : showPlacement && sideValue !== 'follow'
+                    ? `<span class="group-side-badge">${esc(sideLabel)}</span>`
+                    : ''
               }
             </div>
             <div class="group-card-actions">
@@ -1020,10 +1037,22 @@ function positionSection(config, meta) {
             </div>
           </div>
           <div class="group-card-body">
+          ${
+            canDetach
+              ? `<label class="meta-check group-detach-check">
+                  <input type="checkbox" data-group-detach="${esc(group.id)}"${isDetached ? ' checked' : ''}>
+                  <span class="meta-check-box">${icon('check', 11)}</span>
+                  <span class="meta-check-text">
+                    <b>画布解离</b>
+                    <em>${isDetached ? 'X/Y 作用于整个画布；关闭后会吸附到最近的边框位置' : '解离后可把元素组放到边框或背景板以外的位置'}</em>
+                  </span>
+                </label>`
+              : ''
+          }
           <div class="group-quick">
             <div class="group-quick-head">
-              <span>${isFrame && !frameYEnabled ? '水平位置' : '快捷定位'}</span>
-              <span class="group-coordinates">${isFrame && !frameYEnabled ? `X ${groupPercent(group.x)}%` : `X ${groupPercent(group.x)}% · Y ${groupPercent(activeY)}%`}</span>
+              <span>${isFrame && !frameYEnabled && !isDetached ? '水平位置' : '快捷定位'}</span>
+              <span class="group-coordinates">${isFrame && !frameYEnabled && !isDetached ? `X ${groupPercent(group.x)}%` : `X ${groupPercent(group.x)}% · Y ${groupPercent(activeY)}%`}</span>
             </div>
             <div class="group-quick-grid" role="group" aria-label="快捷定位">${quickButtons}</div>
             <div class="group-percent-row">
@@ -1034,7 +1063,7 @@ function positionSection(config, meta) {
               </label>
               <label class="group-percent group-percent-y">
                 <span>Y</span>
-                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(activeY)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比"${isFrame && !frameYEnabled ? ' disabled' : ''}>
+                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(activeY)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比"${isFrame && !frameYEnabled && !isDetached ? ' disabled' : ''}>
                 <span>%</span>
               </label>
             </div>
@@ -1053,8 +1082,36 @@ function positionSection(config, meta) {
           ${sideButtons}`
               : ''
           }
+          ${
+            showDirection
+              ? `<div class="field-row group-direction-row">
+                  <label>元素组方向</label>
+                  <span class="value">${directionText}</span>
+                </div>
+                ${seg(
+                  'four group-direction-seg',
+                  [
+                    ['top', '上'],
+                    ['right', '右'],
+                    ['bottom', '下'],
+                    ['left', '左'],
+                  ]
+                    .map(([value, label]) =>
+                      segButton(
+                        label,
+                        'group-direction',
+                        value,
+                        direction === value,
+                        `data-group-id="${esc(group.id)}"`,
+                      ),
+                    )
+                    .join(''),
+                )}
+                <p class="help">左 / 右会让元素组旋转 90°，上 / 下保持横向。</p>`
+              : ''
+          }
           <div class="field-row group-orientation-row">
-            <label>排列方向</label>
+            <label>${showDirection ? '内部排列' : '排列方向'}</label>
             <span class="value">${orientation === 'vertical' ? '竖排 · 各部分上下排列' : '横排 · 各部分左右并列'}</span>
           </div>
           ${seg(

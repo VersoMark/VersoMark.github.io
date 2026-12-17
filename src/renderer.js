@@ -644,6 +644,16 @@ function getPads(comp, config) {
   return { u: Math.max(18, comp.S * 0.032), v: Math.max(6, comp.localH * 0.16) };
 }
 
+export function getBandLayoutMetrics(comp, config) {
+  const pads = getPads(comp, config);
+  return {
+    padsU: pads.u,
+    padsV: pads.v,
+    availU: Math.max(8, comp.localW - pads.u * 2),
+    availV: Math.max(8, comp.localH - pads.v * 2),
+  };
+}
+
 function getBaseSizes(comp, config) {
   const S = comp.S;
   const logoScale = clamp(Number(config.logo?.scale) || 1, 0.4, 2);
@@ -768,7 +778,7 @@ function resolveFieldFontFamily(config, style, roleFamily) {
   return fallback;
 }
 
-function drawBandContent(ctx, comp, config, meta, logo) {
+function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   const pads = getPads(comp, config);
   const availU = Math.max(8, comp.localW - pads.u * 2);
   const availV = Math.max(8, comp.localH - pads.v * 2);
@@ -1112,27 +1122,92 @@ function drawBandContent(ctx, comp, config, meta, logo) {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
+  const detachedPlacement = options.placementMode === 'detached';
+  const directionLabels = new Set(['top', 'right', 'bottom', 'left']);
+  const toCanvasBox = (box) => {
+    if (comp.rotation === 'left') {
+      return {
+        x: comp.band.x + box.y,
+        y: comp.band.y + comp.band.h - (box.x + box.w),
+        w: box.h,
+        h: box.w,
+      };
+    }
+    if (comp.rotation === 'right') {
+      return {
+        x: comp.band.x + comp.band.w - (box.y + box.h),
+        y: comp.band.y + box.x,
+        w: box.h,
+        h: box.w,
+      };
+    }
+    return {
+      x: comp.band.x + box.x,
+      y: comp.band.y + box.y,
+      w: box.w,
+      h: box.h,
+    };
+  };
+
   for (const entry of groupsWithLayout) {
     const { group, layout } = entry;
-    const slackU = Math.max(0, availU - layout.contentW);
-    const slackV = Math.max(0, availV - layout.contentH);
-    const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
     const groupScale = clamp(Number(group.scale) || 100, 20, 100);
-    const frameYEnabled = config.style === 'frame' && groupScale < 100;
+    const useDirection = detachedPlacement || overlay;
+    const direction = useDirection && directionLabels.has(group.direction)
+      ? group.direction
+      : 'top';
+    const rotated = useDirection && (direction === 'left' || direction === 'right');
+    const visualW = rotated ? layout.contentH : layout.contentW;
+    const visualH = rotated ? layout.contentW : layout.contentH;
+    const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
+    const frameYEnabled = !detachedPlacement && !overlay && config.style === 'frame' && groupScale < 100;
     const yPct =
-      config.style === 'frame' && !frameYEnabled
-        ? 0.5
-        : clamp(
-            Number(config.style === 'frame' ? group.frameY : group.y) || 0,
-            0,
-            100,
-          ) / 100;
+      detachedPlacement || overlay
+        ? clamp(Number(group.y) || 0, 0, 100) / 100
+        : config.style === 'frame' && !frameYEnabled
+          ? 0.5
+          : clamp(
+              Number(config.style === 'frame' ? group.frameY : group.y) || 0,
+              0,
+              100,
+            ) / 100;
+
+    let visualX;
+    let visualY;
+    let slackU;
+    let slackV;
+    if (detachedPlacement) {
+      slackU = Math.max(0, comp.canvasW - visualW);
+      slackV = Math.max(0, comp.canvasH - visualH);
+      visualX = xPct * slackU;
+      visualY = yPct * slackV;
+    } else if (overlay) {
+      slackU = Math.max(0, availU - visualW);
+      slackV = Math.max(0, availV - visualH);
+      visualX = pads.u + xPct * slackU;
+      visualY = pads.v + yPct * slackV;
+    } else {
+      slackU = Math.max(0, availU - layout.contentW);
+      slackV = Math.max(0, availV - layout.contentH);
+      visualX = pads.u + xPct * slackU;
+      visualY = pads.v + yPct * slackV;
+    }
     const box = {
-      x: pads.u + xPct * slackU,
-      y: pads.v + yPct * slackV,
-      w: layout.contentW,
-      h: layout.contentH,
+      x: overlay || detachedPlacement ? visualX : pads.u + xPct * slackU,
+      y: overlay || detachedPlacement ? visualY : pads.v + yPct * slackV,
+      w: overlay || detachedPlacement ? visualW : layout.contentW,
+      h: overlay || detachedPlacement ? visualH : layout.contentH,
     };
+    const canvasBox =
+      overlay || detachedPlacement
+        ? { x: visualX, y: visualY, w: visualW, h: visualH }
+        : toCanvasBox({
+            x: pads.u + xPct * slackU,
+            y: pads.v + yPct * slackV,
+            w: layout.contentW,
+            h: layout.contentH,
+          });
+
     layoutGroups.push({
       id: group.id,
       name: group.name,
@@ -1143,8 +1218,46 @@ function drawBandContent(ctx, comp, config, meta, logo) {
       xPct: xPct * 100,
       yPct: yPct * 100,
       fit: layout.fit,
+      contentW: layout.contentW,
+      contentH: layout.contentH,
+      visualW,
+      visualH,
+      direction: useDirection ? direction : null,
+      rotation: useDirection ? (rotated ? direction : 'none') : comp.rotation,
+      detached: detachedPlacement,
+      placementMode: detachedPlacement ? 'detached' : overlay ? 'overlay' : 'band',
+      slackU,
+      slackV,
+      padsU: pads.u,
+      padsV: pads.v,
+      availU,
+      availV,
+      canvas: canvasBox,
     });
-    drawGroup(ctx, layout, box);
+
+    if (detachedPlacement || overlay) {
+      if (rotated) {
+        ctx.save();
+        if (direction === 'right') {
+          ctx.translate(visualX + visualW, visualY);
+          ctx.rotate(Math.PI / 2);
+        } else {
+          ctx.translate(visualX, visualY + visualH);
+          ctx.rotate(-Math.PI / 2);
+        }
+        drawGroup(ctx, layout, { x: 0, y: 0, w: layout.contentW, h: layout.contentH });
+        ctx.restore();
+      } else {
+        drawGroup(ctx, layout, {
+          x: visualX,
+          y: visualY,
+          w: layout.contentW,
+          h: layout.contentH,
+        });
+      }
+    } else {
+      drawGroup(ctx, layout, box);
+    }
   }
 
   ctx.restore();
@@ -1585,27 +1698,96 @@ function paintBoardPhoto(ctx, image, comp) {
 
 function drawComposedGroups(ctx, comp, config, meta, logo) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  const overlayMode = comp.type === 'overlay';
   const useSideBands =
     (comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) ||
     (comp.type === 'board' && comp.heightMode === 'equal' && comp.bands);
 
   if (!useSideBands) {
-    ctx.save();
-    let layout;
-    try {
-      applyBandTransform(ctx, comp);
-      layout = drawBandContent(ctx, comp, config, meta, logo);
-    } finally {
-      ctx.restore();
+    if (overlayMode) {
+      ctx.save();
+      let layout;
+      try {
+        applyBandTransform(ctx, comp);
+        layout = drawBandContent(ctx, comp, config, meta, logo);
+      } finally {
+        ctx.restore();
+      }
+      return {
+        ...layout,
+        groups: layout.groups.map((group) => ({
+          ...group,
+          comp,
+          availU: layout.availU,
+          availV: layout.availV,
+        })),
+      };
     }
-    return {
-      ...layout,
-      groups: layout.groups.map((group) => ({
-        ...group,
+
+    const attachedGroups = groups.filter((group) => group.detached !== true);
+    const detachedGroups = groups.filter((group) => group.detached === true);
+    let primary = null;
+    const combined = [];
+
+    if (attachedGroups.length) {
+      ctx.save();
+      let layout;
+      try {
+        applyBandTransform(ctx, comp);
+        layout = drawBandContent(
+          ctx,
+          comp,
+          { ...config, elementGroups: attachedGroups },
+          meta,
+          logo,
+        );
+      } finally {
+        ctx.restore();
+      }
+      primary = layout;
+      for (const groupLayout of layout.groups) {
+        combined.push({
+          ...groupLayout,
+          comp,
+          availU: layout.availU,
+          availV: layout.availV,
+        });
+      }
+    }
+
+    if (detachedGroups.length) {
+      const layout = drawBandContent(
+        ctx,
         comp,
-        availU: layout.availU,
-        availV: layout.availV,
-      })),
+        { ...config, elementGroups: detachedGroups },
+        meta,
+        logo,
+        { placementMode: 'detached' },
+      );
+      if (!primary) primary = layout;
+      for (const groupLayout of layout.groups) {
+        combined.push({
+          ...groupLayout,
+          comp,
+          availU: layout.availU,
+          availV: layout.availV,
+        });
+      }
+    }
+
+    return {
+      ...(primary || {
+        groups: [],
+        availU: 0,
+        availV: 0,
+        padU: 0,
+        padV: 0,
+        x: 0,
+        y: 0,
+        contentW: 0,
+        contentH: 0,
+      }),
+      groups: combined,
     };
   }
 
@@ -1622,28 +1804,35 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
     }
     return comp.zone;
   };
-  const bySide = new Map();
+  const attachedBySide = new Map();
+  const detachedBySide = new Map();
   for (const group of groups) {
     const side = sideForGroup(group);
-    if (!bySide.has(side)) bySide.set(side, []);
-    bySide.get(side).push(group);
+    const map = group.detached === true ? detachedBySide : attachedBySide;
+    if (!map.has(side)) map.set(side, []);
+    map.get(side).push(group);
   }
 
   const order = [comp.zone, ...sides.filter((side) => side !== comp.zone)];
-  let primary = null;
-  const combined = [];
-  for (const side of order) {
-    const sideGroups = bySide.get(side);
-    if (!sideGroups?.length) continue;
+  const compForSide = (side) => {
     const band = comp.bands[side];
-    if (!band) continue;
-    const sideComp = {
+    if (!band) return null;
+    return {
       ...comp,
       band: band.band,
       localW: band.localW,
       localH: band.localH,
       rotation: band.rotation,
     };
+  };
+  let primary = null;
+  const combined = [];
+
+  for (const side of order) {
+    const sideGroups = attachedBySide.get(side);
+    if (!sideGroups?.length) continue;
+    const sideComp = compForSide(side);
+    if (!sideComp) continue;
     ctx.save();
     let sideLayout;
     try {
@@ -1659,6 +1848,32 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
       ctx.restore();
     }
     if (!primary || side === comp.zone) primary = sideLayout;
+    for (const groupLayout of sideLayout.groups) {
+      combined.push({
+        ...groupLayout,
+        comp: sideComp,
+        availU: sideLayout.availU,
+        availV: sideLayout.availV,
+      });
+    }
+  }
+
+  // Detached groups are drawn after the band groups so they can freely cross
+  // over the photo, frame or board without being clipped by a band context.
+  for (const side of order) {
+    const sideGroups = detachedBySide.get(side);
+    if (!sideGroups?.length) continue;
+    const sideComp = compForSide(side);
+    if (!sideComp) continue;
+    const sideLayout = drawBandContent(
+      ctx,
+      sideComp,
+      { ...config, elementGroups: sideGroups },
+      meta,
+      logo,
+      { placementMode: 'detached' },
+    );
+    if (!primary) primary = sideLayout;
     for (const groupLayout of sideLayout.groups) {
       combined.push({
         ...groupLayout,

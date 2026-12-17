@@ -6727,6 +6727,17 @@ body.is-token-dragging {
   color: var(--ink-soft);
 }
 
+.group-detach-check {
+  margin: 9px 0 0;
+}
+
+.group-direction-row {
+  margin-top: 14px;
+}
+.group-direction-seg {
+  margin-top: 6px;
+}
+
 .group-orientation-row {
   margin-top: 10px;
 }

@@ -71,8 +71,10 @@ export const DEFAULT_CONFIG = {
       frameY: 50,
       scale: 100,
       orientation: 'horizontal',
+      direction: 'top',
       align: 'left',
       collapsed: false,
+      detached: false,
       frameSide: 'follow',
       boardSide: 'follow',
       tokens: [

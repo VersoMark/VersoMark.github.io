@@ -28,6 +28,7 @@ import {
   canvasToBandLocal,
   clamp,
   buildFieldFontMap,
+  getBandLayoutMetrics,
   getComposition,
   isLightColor,
   logoFontLoadFamily,
@@ -2231,6 +2232,188 @@ function findElementGroup(id) {
   return (state.config.elementGroups || []).find((group) => group.id === id) || null;
 }
 
+const GROUP_DIRECTIONS = ['top', 'right', 'bottom', 'left'];
+
+function groupDirectionForBand(side, rotation) {
+  if (rotation === 'left' || rotation === 'right') return rotation;
+  if (side === 'left' || side === 'right') return side;
+  return side === 'bottom' ? 'bottom' : 'top';
+}
+
+function groupSideCandidates(comp, style) {
+  if (style === 'frame' && comp?.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) {
+    return ['top', 'right', 'bottom', 'left'];
+  }
+  if (style === 'board' && comp?.type === 'board' && comp.heightMode === 'equal' && comp.bands) {
+    return ['top', 'bottom'];
+  }
+  return [];
+}
+
+function groupBandCompForSide(comp, side) {
+  const band = side && comp?.bands?.[side];
+  if (!band) return comp;
+  return {
+    ...comp,
+    band: band.band,
+    localW: band.localW,
+    localH: band.localH,
+    rotation: band.rotation,
+  };
+}
+
+function groupBandSide(group, comp, style) {
+  if (style === 'frame' && comp?.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) {
+    return ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+      ? group.frameSide
+      : comp.zone;
+  }
+  if (style === 'board' && comp?.type === 'board' && comp.heightMode === 'equal' && comp.bands) {
+    return ['top', 'bottom'].includes(group.boardSide) ? group.boardSide : comp.zone;
+  }
+  return null;
+}
+
+function groupPointDistanceToRect(x, y, rect) {
+  const dx = Math.max(rect.x - x, 0, x - (rect.x + rect.w));
+  const dy = Math.max(rect.y - y, 0, y - (rect.y + rect.h));
+  return Math.hypot(dx, dy);
+}
+
+function chooseNearestGroupSide(comp, style, point, preferredSide = null) {
+  const candidates = groupSideCandidates(comp, style);
+  if (!candidates.length) return null;
+  let best = null;
+  for (const side of candidates) {
+    const rect = comp.bands[side]?.band;
+    if (!rect) continue;
+    const edge = groupPointDistanceToRect(point.x, point.y, rect);
+    const center = Math.hypot(
+      point.x - (rect.x + rect.w / 2),
+      point.y - (rect.y + rect.h / 2),
+    );
+    const preferred = side === preferredSide ? 0 : 1;
+    const score = [edge, center, preferred];
+    if (
+      !best ||
+      score[0] < best.score[0] - 0.01 ||
+      (Math.abs(score[0] - best.score[0]) <= 0.01 &&
+        (score[1] < best.score[1] - 0.01 ||
+          (Math.abs(score[1] - best.score[1]) <= 0.01 && score[2] < best.score[2])))
+    ) {
+      best = { side, score };
+    }
+  }
+  return best?.side || candidates[0];
+}
+
+function roundGroupPercent(value) {
+  return Math.round(clamp(Number(value) || 0, 0, 100) * 10) / 10;
+}
+
+function setGroupDetached(groupId, detached) {
+  if (state.exporting) return;
+  const current = findElementGroup(groupId);
+  if (!current || current.id === 'main') return;
+  if (state.config.style === 'overlay') return;
+  const preview = state.preview;
+  const item = getSelected();
+  if (state.compare) {
+    showToast('请先退出原图对比，再调整元素组', 'info', 2600);
+    renderInspector();
+    return;
+  }
+  if (!preview || preview.itemId !== item?.id || !preview.layout || !preview.comp) {
+    showToast('预览尚未完成，请稍后再试', 'info', 2600);
+    renderInspector();
+    return;
+  }
+  const box = (preview.layout.groups || []).find((entry) => entry.id === groupId);
+  if (!box?.canvas) {
+    showToast('预览尚未完成，请稍后再试', 'info', 2600);
+    renderInspector();
+    return;
+  }
+  const comp = preview.comp;
+  const style = state.config.style;
+  const frameYEnabled =
+    style === 'frame' && Math.min(100, Math.max(20, Number(current.scale) || 100)) < 100;
+
+  if (detached) {
+    const side = groupBandSide(current, comp, style);
+    const rotation =
+      side && comp.bands?.[side] ? comp.bands[side].rotation : comp.rotation;
+    const direction = groupDirectionForBand(side, rotation);
+    const slackW = Math.max(0, comp.canvasW - box.canvas.w);
+    const slackH = Math.max(0, comp.canvasH - box.canvas.h);
+    const x = slackW > 0.01 ? roundGroupPercent((box.canvas.x / slackW) * 100) : 0;
+    const y = slackH > 0.01 ? roundGroupPercent((box.canvas.y / slackH) * 100) : 0;
+    mutateConfig(
+      (config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (!group) return;
+        group.detached = true;
+        group.direction = direction;
+        group.x = x;
+        group.y = y;
+        if (side && style === 'frame' && comp.bands && comp.fullMode === 'equal') {
+          group.frameSide = side;
+        }
+        if (side && style === 'board' && comp.bands && comp.heightMode === 'equal') {
+          group.boardSide = side;
+        }
+      },
+      { rerender: true },
+    );
+    return;
+  }
+
+  const candidates = groupSideCandidates(comp, style);
+  const preferredSide =
+    style === 'frame' ? current.frameSide : style === 'board' ? current.boardSide : null;
+  const centerX = box.canvas.x + box.canvas.w / 2;
+  const centerY = box.canvas.y + box.canvas.h / 2;
+  const targetSide = candidates.length
+    ? chooseNearestGroupSide(comp, style, { x: centerX, y: centerY }, preferredSide)
+    : null;
+  const targetComp = targetSide ? groupBandCompForSide(comp, targetSide) : comp;
+  const metrics = getBandLayoutMetrics(targetComp, state.config);
+  const localCenter = canvasToBandLocal(targetComp, centerX, centerY);
+  const contentW = Math.max(1, Number(box.contentW) || Number(box.canvas?.w) || 1);
+  const contentH = Math.max(1, Number(box.contentH) || Number(box.canvas?.h) || 1);
+  const slackU = Math.max(0, metrics.availU - contentW);
+  const slackV = Math.max(0, metrics.availV - contentH);
+  const x =
+    slackU > 0.01
+      ? roundGroupPercent(((localCenter.u - contentW / 2 - metrics.padsU) / slackU) * 100)
+      : 50;
+  const y =
+    slackV > 0.01
+      ? roundGroupPercent(((localCenter.v - contentH / 2 - metrics.padsV) / slackV) * 100)
+      : 50;
+  const direction = groupDirectionForBand(targetSide, targetComp.rotation);
+  mutateConfig(
+    (config) => {
+      const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+      if (!group) return;
+      group.detached = false;
+      group.x = x;
+      if (style === 'frame') {
+        group.frameY = frameYEnabled ? y : 50;
+        group.y = y;
+      } else {
+        group.y = y;
+      }
+      if (targetSide) {
+        if (style === 'frame') group.frameSide = targetSide;
+        if (style === 'board') group.boardSide = targetSide;
+      }
+      group.direction = direction;
+    },
+    { rerender: true },
+  );
+}
+
 function formatGroupPosition(value) {
   const number = Number(value);
   const safe = Number.isFinite(number) ? Math.min(100, Math.max(0, number)) : 0;
@@ -2243,10 +2426,17 @@ function updateGroupPositionUi(groupId, { updateInputs = true } = {}) {
   const card = dom.inspectorContent.querySelector(`[data-group-card="${groupId}"]`);
   if (!card) return;
   const isFrame = state.config.style === 'frame';
+  const isDetached = state.config.style !== 'overlay' && group.detached === true;
   const x = Number(group.x) || 0;
   const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
-  const yLocked = isFrame && scale >= 100;
-  const y = isFrame ? (yLocked ? 50 : Number(group.frameY) || 0) : Number(group.y) || 0;
+  const yLocked = isFrame && !isDetached && scale >= 100;
+  const y = isDetached
+    ? Number(group.y) || 0
+    : isFrame
+      ? yLocked
+        ? 50
+        : Number(group.frameY) || 0
+      : Number(group.y) || 0;
   card.classList.toggle('is-y-locked', yLocked);
   card.querySelectorAll('.quick-pos').forEach((button) => {
     const active =
@@ -2292,8 +2482,10 @@ function addElementGroup() {
         frameY: 50,
         scale: 100,
         orientation: 'horizontal',
+        direction: 'top',
         align: 'left',
         collapsed: false,
+        detached: false,
         frameSide: 'follow',
         boardSide: 'follow',
         tokens: [],
@@ -2696,6 +2888,15 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'group-direction':
+      if (GROUP_DIRECTIONS.includes(value)) {
+        const groupId = target.dataset.groupId;
+        mutateConfig((config) => {
+          const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+          if (group) group.direction = value;
+        }, { rerender: true });
+      }
+      break;
     case 'undo':
       undoConfig();
       break;
@@ -2746,7 +2947,7 @@ function handleInspectorClick(event) {
             const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
             if (!group) return;
             group.x = clamp(x, 0, 100);
-            if (config.style === 'frame') {
+            if (config.style === 'frame' && group.detached !== true) {
               const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
               if (scale < 100) group.frameY = clamp(y, 0, 100);
             } else {
@@ -2929,8 +3130,10 @@ function handleInspectorInput(event) {
     const value = Number(input.value);
     if (!Number.isFinite(value)) return;
     const isFrame = state.config.style === 'frame';
-    const frameYEnabled = isFrame && Math.min(100, Math.max(20, Number(group.scale) || 100)) < 100;
-    if (isFrame && input.dataset.groupAxis === 'y') {
+    const isDetached = state.config.style !== 'overlay' && group.detached === true;
+    const frameYEnabled =
+      isFrame && !isDetached && Math.min(100, Math.max(20, Number(group.scale) || 100)) < 100;
+    if (isFrame && !isDetached && input.dataset.groupAxis === 'y') {
       if (!frameYEnabled) return;
       group.frameY = clamp(value, 0, 100);
     } else {
@@ -3049,6 +3252,10 @@ function handleInspectorChange(event) {
   if (state.exporting) return;
   const input = event.target;
   if (!(input instanceof HTMLInputElement) && !(input instanceof HTMLSelectElement)) return;
+  if (input instanceof HTMLInputElement && input.dataset.groupDetach) {
+    setGroupDetached(input.dataset.groupDetach, input.checked);
+    return;
+  }
   if (
     input.id === 'paperColorInput' ||
     input.id === 'fontColorInput' ||
@@ -3385,36 +3592,58 @@ function handleDragStart(event) {
   let targetLocal = null;
   for (let index = groupBoxes.length - 1; index >= 0; index -= 1) {
     const box = groupBoxes[index];
-    const boxComp = box.comp || preview.comp;
-    const local = canvasToBandLocal(boxComp, point.x, point.y);
-    if (
-      local.u >= box.x - hitPad &&
-      local.u <= box.x + box.w + hitPad &&
-      local.v >= box.y - hitPad &&
-      local.v <= box.y + box.h + hitPad
-    ) {
-      target = box;
-      targetLocal = local;
-      break;
+    if (box.placementMode === 'band') {
+      const boxComp = box.comp || preview.comp;
+      const local = canvasToBandLocal(boxComp, point.x, point.y);
+      if (
+        local.u >= box.x - hitPad &&
+        local.u <= box.x + box.w + hitPad &&
+        local.v >= box.y - hitPad &&
+        local.v <= box.y + box.h + hitPad
+      ) {
+        target = box;
+        targetLocal = local;
+        break;
+      }
+    } else {
+      const rect = box.canvas || box;
+      if (
+        point.x >= rect.x - hitPad &&
+        point.x <= rect.x + rect.w + hitPad &&
+        point.y >= rect.y - hitPad &&
+        point.y <= rect.y + rect.h + hitPad
+      ) {
+        target = box;
+        targetLocal = point;
+        break;
+      }
     }
   }
   if (!target || !targetLocal) return;
   const group = (state.config.elementGroups || []).find((entry) => entry.id === target.id);
   if (!group) return;
 
+  const canvasMode = target.placementMode !== 'band';
   state.drag = {
     pointerId: event.pointerId,
     type: 'group',
     groupId: group.id,
+    canvasMode,
     startU: targetLocal.u,
     startV: targetLocal.v,
+    startCanvasX: point.x,
+    startCanvasY: point.y,
     startX: Number(group.x) || 0,
     startY:
-      state.config.style === 'frame'
+      state.config.style === 'frame' && !group.detached
         ? Number(group.frameY) || 50
         : Number(group.y) || 0,
-    slackU: Math.max(0, (target.availU ?? layout.availU) - target.w),
-    slackV: Math.max(0, (target.availV ?? layout.availV) - target.h),
+    slackU: canvasMode
+      ? Math.max(0, Number(target.slackU) || 0)
+      : Math.max(0, (target.availU ?? layout.availU) - target.w),
+    slackV: canvasMode
+      ? Math.max(0, Number(target.slackV) || 0)
+      : Math.max(0, (target.availV ?? layout.availV) - target.h),
     comp: target.comp || preview.comp,
     canvas: dom.previewCanvas,
   };
@@ -3446,33 +3675,51 @@ function handleDragMove(event) {
   const group = (state.config.elementGroups || []).find((entry) => entry.id === drag.groupId);
   if (!group) return;
 
+  const isFrame = state.config.style === 'frame';
+  const isDetached = state.config.style !== 'overlay' && group.detached === true;
   const nextX =
     drag.slackU > 0.01
-      ? clamp(drag.startX + ((local.u - drag.startU) / drag.slackU) * 100, 0, 100)
+      ? clamp(
+          drag.startX +
+            ((drag.canvasMode ? point.x - drag.startCanvasX : local.u - drag.startU) /
+              drag.slackU) *
+              100,
+          0,
+          100,
+        )
       : drag.startX;
-  const isFrame = state.config.style === 'frame';
   const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
-  const frameYEnabled = isFrame && scale < 100;
-  const nextY = isFrame && !frameYEnabled
-    ? drag.startY
-    : drag.slackV > 0.01
-      ? clamp(drag.startY + ((local.v - drag.startV) / drag.slackV) * 100, 0, 100)
-      : drag.startY;
+  const frameYEnabled = isFrame && !isDetached && scale < 100;
+  const nextY = drag.canvasMode
+    ? drag.slackV > 0.01
+      ? clamp(
+          drag.startY + ((point.y - drag.startCanvasY) / drag.slackV) * 100,
+          0,
+          100,
+        )
+      : drag.startY
+    : isFrame && !frameYEnabled
+      ? drag.startY
+      : drag.slackV > 0.01
+        ? clamp(drag.startY + ((local.v - drag.startV) / drag.slackV) * 100, 0, 100)
+        : drag.startY;
   const roundedX = Math.round(nextX * 10) / 10;
   const roundedY = Math.round(nextY * 10) / 10;
-  const currentY = isFrame
-    ? frameYEnabled
-      ? Number(group.frameY) || 0
-      : drag.startY
-    : Number(group.y) || 0;
+  const currentY = drag.canvasMode
+    ? Number(group.y) || 0
+    : isFrame
+      ? frameYEnabled
+        ? Number(group.frameY) || 0
+        : drag.startY
+      : Number(group.y) || 0;
   if (Math.abs(roundedX - (Number(group.x) || 0)) < 0.05 && Math.abs(roundedY - currentY) < 0.05) {
     return;
   }
   group.x = roundedX;
-  if (isFrame) {
-    if (frameYEnabled) group.frameY = roundedY;
-  } else {
+  if (drag.canvasMode || !isFrame) {
     group.y = roundedY;
+  } else if (frameYEnabled) {
+    group.frameY = roundedY;
   }
   state.configVersion += 1;
   saveConfigSoon();
