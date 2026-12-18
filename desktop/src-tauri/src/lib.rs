@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -278,6 +278,161 @@ fn open_source_repo() -> Result<(), String> {
     open::that("https://github.com/lk-wm/lk-wm.github.io").map_err(|error| error.to_string())
 }
 
+
+fn supported_import_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "avif" | "heic" | "heif" | "mp4" | "m4v" | "mov"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn collect_import_files(
+    root: &Path,
+    directory: &Path,
+    entries: &mut Vec<(String, String, String)>,
+) {
+    let Ok(read_dir) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut children: Vec<_> = read_dir.filter_map(Result::ok).collect();
+    children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+    for entry in children {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_import_files(root, &path, entries);
+            continue;
+        }
+        if !file_type.is_file() || !supported_import_extension(&path) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("素材")
+            .to_string();
+        let relative_path = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push((
+            name,
+            path.to_string_lossy().into_owned(),
+            relative_path,
+        ));
+    }
+}
+
+
+#[tauri::command]
+async fn choose_import_files(
+    app: tauri::AppHandle,
+) -> Result<Option<Vec<(String, String, String)>>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择素材")
+        .add_filter(
+            "照片和视频",
+            &[
+                "jpg", "jpeg", "png", "webp", "avif", "heic", "heif", "mp4", "m4v", "mov",
+            ],
+        )
+        .blocking_pick_files();
+    let Some(picked_files) = picked else {
+        return Ok(None);
+    };
+    let mut entries = Vec::new();
+    for picked in picked_files {
+        let path = match picked {
+            FilePath::Path(path) => path,
+            FilePath::Url(url) => url
+                .to_file_path()
+                .map_err(|_| "无法读取所选文件路径".to_string())?,
+        };
+        if !path.is_file() || !supported_import_extension(&path) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("素材")
+            .to_string();
+        entries.push((name, path.to_string_lossy().into_owned(), String::new()));
+    }
+    Ok(Some(entries))
+}
+
+#[tauri::command]
+async fn choose_import_folder(
+    app: tauri::AppHandle,
+) -> Result<Option<Vec<(String, String, String)>>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择素材文件夹")
+        .blocking_pick_folder();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = match picked {
+        FilePath::Path(path) => path,
+        FilePath::Url(url) => url
+            .to_file_path()
+            .map_err(|_| "无法读取所选文件夹路径".to_string())?,
+    };
+    let mut entries = Vec::new();
+    collect_import_files(&path, &path, &mut entries);
+    Ok(Some(entries))
+}
+
+#[tauri::command]
+fn read_import_file_chunk(
+    path: String,
+    offset: u64,
+    size: usize,
+) -> Result<(String, bool), String> {
+    let path = PathBuf::from(path);
+    if !supported_import_extension(&path) {
+        return Err("不支持的文件格式".to_string());
+    }
+    let mut file = File::open(&path).map_err(|error| format!("无法读取素材文件：{error}"))?;
+    let total = file
+        .metadata()
+        .map_err(|error| format!("无法读取素材信息：{error}"))?
+        .len();
+    if offset >= total {
+        return Ok((String::new(), true));
+    }
+    let limit = size.clamp(1, 2 * 1024 * 1024);
+    let count = ((total - offset) as usize).min(limit);
+    if count == 0 {
+        return Ok((String::new(), true));
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("无法读取素材文件：{error}"))?;
+    let mut buffer = vec![0u8; count];
+    let mut filled = 0;
+    while filled < count {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) => return Err(format!("无法读取素材文件：{error}")),
+        }
+    }
+    buffer.truncate(filled);
+    let eof = offset + filled as u64 >= total;
+    Ok((STANDARD.encode(&buffer), eof))
+}
+
 #[tauri::command]
 async fn choose_export_folder(
     app: tauri::AppHandle,
@@ -342,6 +497,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             choose_export_folder,
             current_export_folder,
+            choose_import_folder,
+            choose_import_files,
+            read_import_file_chunk,
             open_source_repo,
             begin_stream_file,
             write_stream_chunk,

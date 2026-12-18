@@ -228,6 +228,12 @@ const state = {
   selectedId: null,
   preview: null,
   previewErrorId: null,
+  tauriImportLoading: false,
+  exportFallback: {
+    preferDownload: false,
+    reminderShown: false,
+    cancelCount: 0,
+  },
   previewRaf: 0,
   previewToken: 0,
   configVersion: 0,
@@ -251,6 +257,7 @@ const state = {
   drag: null,
   groupScaleDrag: null,
   inspectorRefreshDeferred: false,
+  inspectorTextRefreshDeferred: false,
   logoCache: new Map(),
   sampleCache: new Map(),
   sequence: 0,
@@ -1133,6 +1140,7 @@ function updateView() {
     state.drag = null;
     dom.stageViewport.classList.remove('is-dragging-mode', 'is-drag-active');
     closeInspectorDrawer();
+    if (changed) void renderLandingSpecimens();
   } else if (changed) {
     dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
   }
@@ -1570,6 +1578,7 @@ function renderInspector() {
     state.videoPlanToken += 1;
   }
   normalizeElementGroups(state.config);
+  state.inspectorTextRefreshDeferred = false;
   if (!item) {
     dom.inspectorContent.innerHTML = '';
     state.inspectorInk = null;
@@ -1738,6 +1747,7 @@ async function renderPreviewNow() {
       lockSignatureChanged;
     if (needsInspectorRefresh) {
       if (state.groupScaleDrag) state.inspectorRefreshDeferred = true;
+      else if (isInspectorTextField()) state.inspectorTextRefreshDeferred = true;
       else renderInspector();
     }
     if (item.kind === 'video' && !state.exporting) {
@@ -2402,6 +2412,41 @@ function frameGroupLockSignature(layoutGroups) {
         `${entry.id}:${Number.isFinite(Number(entry.slackV)) && Number(entry.slackV) > 1 ? '1' : '0'}`,
     )
     .join('|');
+}
+
+const INSPECTOR_TEXT_INPUT_TYPES = new Set([
+  'text',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'number',
+  'password',
+]);
+
+function isInspectorTextField(node = document.activeElement) {
+  if (!node || !dom.inspectorContent?.contains(node)) return false;
+  if (node instanceof HTMLTextAreaElement) return true;
+  if (node instanceof HTMLInputElement) {
+    return INSPECTOR_TEXT_INPUT_TYPES.has(String(node.type || 'text').toLowerCase());
+  }
+  return node instanceof HTMLElement && node.isContentEditable === true;
+}
+
+function flushInspectorTextRefresh() {
+  if (!state.inspectorTextRefreshDeferred) return;
+  if (state.groupScaleDrag || isInspectorTextField()) return;
+  state.inspectorTextRefreshDeferred = false;
+  renderInspector();
+}
+
+function refreshInspectorUnlessEditing() {
+  if (isInspectorTextField()) {
+    state.inspectorTextRefreshDeferred = true;
+    return;
+  }
+  state.inspectorTextRefreshDeferred = false;
+  renderInspector();
 }
 
 function isFrameGroupYLocked(group, box) {
@@ -3617,7 +3662,7 @@ function handleInspectorChange(event) {
     return;
   }
   if (input.id === 'logoTextInput') {
-    renderInspector();
+    refreshInspectorUnlessEditing();
     return;
   }
   if (input.id === 'boardRatioInput') {
@@ -4238,15 +4283,22 @@ async function exportUserPreset(id) {
     showToast('找不到这个预设', 'info', 3000);
     return;
   }
-  state.exporting = true;
   const exportStartedAt = performance.now();
+  let destination;
   try {
-    const destination = await prepareExportDestination();
-    const destinationMs = performance.now() - exportStartedAt;
-    if (destination.type === 'cancelled') {
-      showToast('已取消导出', 'info', 2400);
-      return;
-    }
+    destination = await prepareExportDestination();
+  } catch (error) {
+    console.error('准备导出失败', error);
+    showToast(`导出失败：${error.message || '请重试'}`, 'error', 4800);
+    return;
+  }
+  const destinationMs = performance.now() - exportStartedAt;
+  if (destination.type === 'cancelled') {
+    showToast('已取消导出', 'info', 2400);
+    return;
+  }
+  state.exporting = true;
+  try {
     const payload = {
       format: 'luokuan-presets',
       formatVersion: 1,
@@ -4395,6 +4447,7 @@ function openModal(html, options = {}) {
     type: options.type || null,
     key: options.key || null,
     confirm: typeof options.confirm === 'function' ? options.confirm : null,
+    onClose: typeof options.onClose === 'function' ? options.onClose : null,
   };
   state.modalStack.push(entry);
   syncModalStackState();
@@ -4424,7 +4477,7 @@ function replaceTopModal(html, options = {}) {
 function closeModal() {
   if (!state.modalStack.length) return;
   const entry = state.modalStack.pop();
-  const { focusReturn, type, element } = entry;
+  const { focusReturn, type, element, onClose } = entry;
   element?.remove();
   syncModalStackState();
   // These two modals edit properties rendered in the inspector; refresh it
@@ -4433,6 +4486,7 @@ function closeModal() {
   if (focusReturn && document.contains(focusReturn)) {
     focusReturn.focus({ preventScroll: true });
   }
+  if (typeof onClose === 'function') onClose();
 }
 
 function modalCloseButton() {
@@ -4700,6 +4754,12 @@ function handleModalClick(event) {
       const groupId = actionEl.dataset.value || state.modal?.key;
       closeModal();
       if (groupId) removeElementGroup(groupId);
+      break;
+    }
+    case 'confirm-folder-fallback': {
+      const run = state.modal?.confirm;
+      if (typeof run === 'function') run();
+      closeModal();
       break;
     }
     case 'confirm-delete': {
@@ -5811,6 +5871,38 @@ function supportsFolderExport() {
   return window.isSecureContext !== false && typeof window.showDirectoryPicker === 'function';
 }
 
+/**
+ * Browsers do not expose a "multiple downloads" feature flag. Chromium-based
+ * browsers and Firefox support it (often with a one-time permission prompt);
+ * Safari and iOS do not reliably allow it, so keep the ZIP fallback there.
+ */
+function browserSupportsMultipleDownloads() {
+  if (ANDROID_APP || isTauriDesktopApp()) return true;
+  const ua = String(navigator.userAgent || '');
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) return false;
+  const isSafari = /Safari\//i.test(ua) && !/(Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS)\//i.test(ua);
+  if (isSafari) return false;
+  return Boolean(
+    navigator.userAgentData?.brands?.length ||
+      /(Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS)\//i.test(ua),
+  );
+}
+
+function exportDestinationSupportsMultipleFiles(destination) {
+  if (!destination) return false;
+  if (
+    destination.type === 'folder' ||
+    destination.type === 'tauri-folder' ||
+    destination.type === 'android'
+  ) {
+    return true;
+  }
+  return destination.type === 'download' && browserSupportsMultipleDownloads();
+}
+
 function isTauriDesktopApp() {
   return Boolean(
     window.__TAURI_INTERNALS__ &&
@@ -5945,6 +6037,7 @@ async function ensureDirectoryWritePermission(directory) {
 }
 
 async function rememberWebExportFolder(directory) {
+  clearExportDownloadPreference();
   const target = {
     type: 'folder',
     directory,
@@ -6007,7 +6100,148 @@ async function initExportFolder() {
   renderExportFolderControl();
 }
 
-async function prepareExportDestination() {
+const EXPORT_PREFER_DOWNLOAD_KEY = 'luokuan-export-prefer-download';
+const EXPORT_FALLBACK_REMINDER_KEY = 'luokuan-export-fallback-reminder';
+const EXPORT_FALLBACK_CANCEL_COUNT_KEY = 'luokuan-export-fallback-cancel-count';
+const EXPORT_FALLBACK_REPROMPT_CANCELS = 3;
+
+function readExportFallbackFlag(key) {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readExportFallbackCount() {
+  try {
+    const value = Number(localStorage.getItem(EXPORT_FALLBACK_CANCEL_COUNT_KEY) || 0);
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeExportFallbackPreferences() {
+  try {
+    localStorage.setItem(
+      EXPORT_PREFER_DOWNLOAD_KEY,
+      state.exportFallback.preferDownload ? '1' : '0',
+    );
+    localStorage.setItem(
+      EXPORT_FALLBACK_REMINDER_KEY,
+      state.exportFallback.reminderShown ? '1' : '0',
+    );
+    localStorage.setItem(
+      EXPORT_FALLBACK_CANCEL_COUNT_KEY,
+      String(state.exportFallback.cancelCount),
+    );
+  } catch {
+    /* Private mode or a locked profile: keep the in-memory values for this session. */
+  }
+}
+
+function loadExportFallbackPreferences() {
+  state.exportFallback.preferDownload = readExportFallbackFlag(EXPORT_PREFER_DOWNLOAD_KEY);
+  state.exportFallback.reminderShown = readExportFallbackFlag(EXPORT_FALLBACK_REMINDER_KEY);
+  state.exportFallback.cancelCount = readExportFallbackCount();
+}
+
+function rememberExportDestinationChosen() {
+  if (!state.exportFallback.cancelCount) return;
+  state.exportFallback.cancelCount = 0;
+  writeExportFallbackPreferences();
+}
+
+function clearExportDownloadPreference() {
+  if (!state.exportFallback.preferDownload) return;
+  state.exportFallback.preferDownload = false;
+  writeExportFallbackPreferences();
+}
+
+function openFolderDownloadFallbackPrompt() {
+  let settle;
+  let settled = false;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    settle(value);
+  };
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="exportFallbackTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">EXPORT</div>
+            <h2 id="exportFallbackTitle">改用下载方式导出？</h2>
+            <p>没有选择文件夹，导出已取消。是否遇到了无法选择文件夹的问题？可以改用“下载”的方式导出。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">改用下载后，之后的导出会直接使用下载。若你误触了取消，仍可以连续取消导出三次来重新唤起这个弹窗。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-folder-fallback">改用下载</button>
+          </div>
+        </div>
+      </div>
+    </div>`, {
+    type: 'folder-download-fallback',
+    confirm: () => finish(true),
+    onClose: () => finish(false),
+  });
+  return result;
+}
+
+async function handleWebFolderSelectionCancelled() {
+  const fallback = state.exportFallback;
+  if (!fallback.reminderShown) {
+    const useDownload = await openFolderDownloadFallbackPrompt();
+    if (useDownload) {
+      fallback.preferDownload = true;
+      writeExportFallbackPreferences();
+      return { type: 'download' };
+    }
+    fallback.reminderShown = true;
+    fallback.cancelCount = 0;
+    writeExportFallbackPreferences();
+    return { type: 'cancelled' };
+  }
+
+  fallback.cancelCount = Math.min(
+    EXPORT_FALLBACK_REPROMPT_CANCELS,
+    fallback.cancelCount + 1,
+  );
+  if (fallback.cancelCount < EXPORT_FALLBACK_REPROMPT_CANCELS) {
+    writeExportFallbackPreferences();
+    return { type: 'cancelled' };
+  }
+  writeExportFallbackPreferences();
+
+  const useDownload = await openFolderDownloadFallbackPrompt();
+  if (useDownload) {
+    fallback.preferDownload = true;
+    fallback.cancelCount = 0;
+    writeExportFallbackPreferences();
+    return { type: 'download' };
+  }
+  fallback.cancelCount = 0;
+  writeExportFallbackPreferences();
+  return { type: 'cancelled' };
+}
+
+async function prepareExportDestinationCore() {
+  if (
+    !ANDROID_APP &&
+    !isTauriDesktopApp() &&
+    state.exportFallback.preferDownload
+  ) {
+    return { type: 'download' };
+  }
   if (isAndroidFolderPickerAvailable()) {
     const hasFolder = androidHasSavedExportFolder();
     if (hasFolder) {
@@ -6063,12 +6297,18 @@ async function prepareExportDestination() {
     return target;
   } catch (error) {
     if (error && error.name === 'AbortError') {
-      return { type: 'cancelled' };
+      return handleWebFolderSelectionCancelled();
     }
     // The API exists but this browser/context cannot open a writable folder.
     console.warn('Folder saving is unavailable, falling back to download.', error);
     return { type: 'download' };
   }
+}
+
+async function prepareExportDestination() {
+  const destination = await prepareExportDestinationCore();
+  if (destination.type !== 'cancelled') rememberExportDestinationChosen();
+  return destination;
 }
 
 async function reselectExportFolder() {
@@ -6077,6 +6317,7 @@ async function reselectExportFolder() {
     if (isAndroidFolderPickerAvailable()) {
       const result = await chooseAndroidExportFolder();
       if (result === 'folder') {
+        clearExportDownloadPreference();
         setExportFolder({ type: 'android' });
         showToast('导出目录已更新', 'success', 2600);
       } else if (result === 'cancelled') {
@@ -6091,6 +6332,7 @@ async function reselectExportFolder() {
     if (isTauriDesktopApp()) {
       const target = await pickTauriExportFolder();
       if (target) {
+        clearExportDownloadPreference();
         const name = exportFolderName(target);
         showToast(name ? `导出目录已设为「${name}」` : '导出目录已更新', 'success', 2600);
       } else if (state.exportFolder) {
@@ -6354,6 +6596,20 @@ async function exportCurrent() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
+  const exportStartedAt = performance.now();
+  let destination;
+  try {
+    destination = await prepareExportDestination();
+  } catch (error) {
+    console.error('准备导出失败', error);
+    showToast(`导出失败：${error.message || '请重试'}`, 'error', 4800);
+    return;
+  }
+  const destinationMs = performance.now() - exportStartedAt;
+  if (destination.type === 'cancelled') {
+    showToast('已取消保存', 'info', 2400);
+    return;
+  }
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
@@ -6363,14 +6619,7 @@ async function exportCurrent() {
   renderStageChrome();
   renderExportControls();
   showExportLoadingToast('处理中');
-  const exportStartedAt = performance.now();
   try {
-    const destination = await prepareExportDestination();
-    const destinationMs = performance.now() - exportStartedAt;
-    if (destination.type === 'cancelled') {
-      showToast('已取消保存', 'info', 2400);
-      return;
-    }
     throwIfExportAborted(signal);
     if (item.kind === 'video') {
       showExportProgress(maskOnly ? '正在提取视频第一帧…' : '正在解析视频…', 0, 0);
@@ -6429,6 +6678,20 @@ async function exportAll() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
+  const exportStartedAt = performance.now();
+  let destination;
+  try {
+    destination = await prepareExportDestination();
+  } catch (error) {
+    console.error('准备批量导出失败', error);
+    showToast(`批量导出失败：${error.message || '请重试'}`, 'error', 5000);
+    return;
+  }
+  const destinationMs = performance.now() - exportStartedAt;
+  if (destination.type === 'cancelled') {
+    showToast('已取消保存', 'info', 2400);
+    return;
+  }
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
@@ -6438,16 +6701,9 @@ async function exportAll() {
   renderStageChrome();
   renderExportControls();
   showExportLoadingToast('处理中');
-  const exportStartedAt = performance.now();
   let entries = [];
   let failures = [];
   try {
-    const destination = await prepareExportDestination();
-    const destinationMs = performance.now() - exportStartedAt;
-    if (destination.type === 'cancelled') {
-      showToast('已取消保存', 'info', 2400);
-      return;
-    }
     throwIfExportAborted(signal);
     if (readyItems.length === 1) {
       if (readyItems[0].kind === 'video') {
@@ -6487,6 +6743,11 @@ async function exportAll() {
     } else {
       const used = new Set();
       const warnings = new Set();
+      const directFiles = exportDestinationSupportsMultipleFiles(destination);
+      let directSaved = 0;
+      let directSaveMs = 0;
+      let directFolderName = '';
+      let directAllToFolder = directFiles;
       const batchTimings = {
         decodeMs: 0,
         prepareMs: 0,
@@ -6518,8 +6779,30 @@ async function exportAll() {
             });
           }
           const name = uniqueEntryName(exported.filename, used);
-          entries.push({ name, blob: exported.blob });
-          scheduleExportCleanup(exported.cleanup, 300000);
+          if (directFiles) {
+            const saveStartedAt = performance.now();
+            let saved = null;
+            try {
+              saved = await triggerDownload(exported.blob, name, destination, signal);
+            } catch (error) {
+              scheduleExportCleanup(exported.cleanup, 0);
+              throw error;
+            }
+            directSaveMs += performance.now() - saveStartedAt;
+            directSaved += 1;
+            if (saved.status === 'folder') {
+              if (!directFolderName) directFolderName = saved.folderName || '';
+            } else {
+              directAllToFolder = false;
+            }
+            scheduleExportCleanup(
+              exported.cleanup,
+              saved.status === 'android' ? 0 : 300000,
+            );
+          } else {
+            entries.push({ name, blob: exported.blob });
+            scheduleExportCleanup(exported.cleanup, 300000);
+          }
         } catch (error) {
           if (isExportAbortedError(error) || signal.aborted) throw createExportAbortError();
           console.error('单个素材导出失败', item.name, error);
@@ -6533,6 +6816,31 @@ async function exportAll() {
         );
       }
       throwIfExportAborted(signal);
+      if (directFiles) {
+        if (!directSaved) throw new Error('没有素材成功导出');
+        if (failures.length) {
+          showToast(
+            `已导出 ${directSaved} 个，${failures.length} 个失败：${failures.slice(0, 2).join('、')}${failures.length > 2 ? '…' : ''}`,
+            'info',
+            5200,
+          );
+        } else {
+          showToast(
+            directAllToFolder && directFolderName
+              ? `已将 ${directSaved} 个素材保存到「${directFolderName}」`
+              : `已导出 ${directSaved} 个素材`,
+            'success',
+            4200,
+          );
+        }
+        if (warnings.size) showToast([...warnings].join('；'), 'info', 5200);
+        showExportTiming(performance.now() - exportStartedAt, {
+          ...batchTimings,
+          destinationMs,
+          saveMs: directSaveMs,
+        });
+        return;
+      }
       if (!entries.length) throw new Error('没有素材成功导出');
       showExportProgress('正在生成 ZIP 压缩包', readyItems.length, readyItems.length);
       const zipStartedAt = performance.now();
@@ -6702,9 +7010,166 @@ function supportsFolderSelection() {
   return typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input');
 }
 
+const TAURI_IMPORT_CHUNK_SIZE = 2 * 1024 * 1024;
+const TAURI_IMPORT_MIME_BY_EXT = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+};
+
+function importMimeForName(name) {
+  const match = /\\.([^.]+)$/.exec(String(name || ''));
+  return match ? TAURI_IMPORT_MIME_BY_EXT[match[1].toLowerCase()] || '' : '';
+}
+
+async function readTauriImportFile(path, name) {
+  const parts = [];
+  let offset = 0;
+  for (;;) {
+    const result = await window.__TAURI_INTERNALS__.invoke('read_import_file_chunk', {
+      path,
+      offset,
+      size: TAURI_IMPORT_CHUNK_SIZE,
+    });
+    if (!Array.isArray(result) || result.length < 2) {
+      throw new Error('素材读取结果无效');
+    }
+    const [data, eof] = result;
+    if (data) {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      parts.push(bytes);
+      offset += bytes.length;
+    }
+    if (eof) break;
+    if (!data) throw new Error('素材读取中断');
+  }
+  return new Blob(parts, { type: importMimeForName(name) });
+}
+
+async function readTauriImportEntries(entries) {
+  const files = [];
+  let failed = 0;
+  for (const entry of entries) {
+    const [name, path, relativePath] = Array.isArray(entry)
+      ? entry
+      : [entry?.name, entry?.path, entry?.relativePath];
+    if (!name || !path) {
+      failed += 1;
+      continue;
+    }
+    try {
+      const blob = await readTauriImportFile(path, name);
+      const type = importMimeForName(name);
+      const file = new File([blob], name, { type });
+      if (relativePath) {
+        Object.defineProperty(file, 'webkitRelativePath', {
+          value: relativePath,
+          configurable: true,
+        });
+      }
+      files.push(file);
+    } catch (error) {
+      failed += 1;
+      console.warn('读取素材文件失败', name, error);
+    }
+  }
+  return { files, failed };
+}
+
+async function openTauriFilePicker() {
+  if (state.exporting) {
+    showToast('正在导出，请稍候再添加文件', 'info');
+    return;
+  }
+  if (state.tauriImportLoading) return;
+  state.tauriImportLoading = true;
+  try {
+    const entries = await window.__TAURI_INTERNALS__.invoke('choose_import_files', {});
+    if (entries == null) return;
+    if (!Array.isArray(entries) || !entries.length) {
+      showToast('没有可用的照片或视频', 'info');
+      return;
+    }
+    showToast('正在读取素材…', 'info', 4000);
+    const { files, failed } = await readTauriImportEntries(entries);
+    if (!files.length) {
+      showToast('素材读取失败，请重试', 'error', 3200);
+      return;
+    }
+    addFiles(files);
+    if (failed) {
+      showToast(`有 ${failed} 个文件读取失败`, 'info', 3200);
+    }
+  } catch (error) {
+    console.error('选择素材失败', error);
+    showToast('素材读取失败，请重试', 'error', 3200);
+  } finally {
+    state.tauriImportLoading = false;
+  }
+}
+
+async function openTauriFolderPicker() {
+  if (state.exporting) {
+    showToast('正在导出，请稍候再添加文件', 'info');
+    return;
+  }
+  if (state.tauriImportLoading) return;
+  state.tauriImportLoading = true;
+  try {
+    const entries = await window.__TAURI_INTERNALS__.invoke('choose_import_folder', {});
+    if (entries == null) return;
+    if (!Array.isArray(entries) || !entries.length) {
+      showToast('文件夹里没有可用的照片或视频', 'info');
+      return;
+    }
+    showToast('正在读取文件夹…', 'info', 4000);
+    const { files, failed } = await readTauriImportEntries(entries);
+    if (!files.length) {
+      showToast('文件夹读取失败，请重试', 'error', 3200);
+      return;
+    }
+    addFolderFiles(files);
+    if (failed) {
+      showToast(`有 ${failed} 个文件读取失败`, 'info', 3200);
+    }
+  } catch (error) {
+    console.error('选择素材文件夹失败', error);
+    showToast('文件夹读取失败，请重试', 'error', 3200);
+  } finally {
+    state.tauriImportLoading = false;
+  }
+}
+
+function openMediaPicker() {
+  if (state.exporting) {
+    showToast('正在导出，请稍候再添加文件', 'info');
+    return;
+  }
+  if (isTauriDesktopApp()) {
+    void openTauriFilePicker();
+    return;
+  }
+  dom.fileInput.click();
+}
+
 function openFolderPicker() {
   if (state.exporting) {
     showToast('正在导出，请稍候再添加文件', 'info');
+    return;
+  }
+  if (isTauriDesktopApp()) {
+    void openTauriFolderPicker();
     return;
   }
   if (ANDROID_APP && typeof window.LuokuanAndroid?.chooseFolder === 'function') {
@@ -6773,12 +7238,10 @@ function setupContentProtection() {
 }
 
 function bindEvents() {
-  dom.heroUpload.addEventListener('click', () => dom.fileInput.click());
-  dom.headerUploadDesktop?.addEventListener('click', () => dom.fileInput.click());
-  dom.androidPick?.addEventListener('click', () => dom.fileInput.click());
-  dom.railAdd.addEventListener('click', () => {
-    if (!state.exporting) dom.fileInput.click();
-  });
+  dom.heroUpload.addEventListener('click', openMediaPicker);
+  dom.headerUploadDesktop?.addEventListener('click', openMediaPicker);
+  dom.androidPick?.addEventListener('click', openMediaPicker);
+  dom.railAdd.addEventListener('click', openMediaPicker);
   dom.heroFolder?.addEventListener('click', openFolderPicker);
   dom.railFolder?.addEventListener('click', openFolderPicker);
   dom.androidPickFolder?.addEventListener('click', openFolderPicker);
@@ -6845,6 +7308,9 @@ function bindEvents() {
   dom.inspectorContent.addEventListener('click', handleInspectorClick);
   dom.inspectorContent.addEventListener('input', handleInspectorInput);
   dom.inspectorContent.addEventListener('change', handleInspectorChange);
+  dom.inspectorContent.addEventListener('focusout', () => {
+    window.setTimeout(flushInspectorTextRefresh, 180);
+  });
 
   dom.settingsToggle.addEventListener('click', () => {
     if (state.exporting) return;
@@ -7168,6 +7634,7 @@ function init() {
   initUserPatterns();
   initUserPresets();
   initConfigHistory();
+  loadExportFallbackPreferences();
   renderLandingSpecimens();
   restoreUserPhotos();
   scheduleHeaderFolderLayout();
