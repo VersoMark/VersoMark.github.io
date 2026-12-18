@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -110,6 +111,10 @@ public class MainActivity extends Activity {
         exportTreeUri = loadSavedExportFolder();
 
         webView = new WebView(this);
+        // Keep the WebView and its canvas compositing explicitly on the
+        // hardware rendering path. The manifest also declares hardware
+        // acceleration; both avoid relying only on the platform default.
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setBackgroundColor(Color.rgb(243, 238, 228));
 
         WebSettings settings = webView.getSettings();
