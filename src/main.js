@@ -1,6 +1,6 @@
 import './styles.css';
 import { icon, hydrateIcons } from './icons.js';
-import { allowedBoardZones, boardEqualAllowed, normalizeBoardZone } from './board.js';
+import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import { SAMPLES } from './samples.js';
 import { BRANDS, LOGO_GROUPS, brandById, brandLogo, resolveLogo } from './logos.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
@@ -3203,10 +3203,7 @@ function handleInspectorClick(event) {
       restoreLogo();
       break;
     case 'board-zone':
-      if (
-        ['top', 'right', 'bottom', 'left'].includes(value) &&
-        allowedBoardZones(state.config.board.ratio).includes(value)
-      ) {
+      if (['top', 'right', 'bottom', 'left'].includes(value)) {
         mutateConfig((config) => {
           const previousZone = normalizeBoardZone(config.board.zone, config.board.ratio);
           config.board.zone = value;

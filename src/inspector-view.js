@@ -4,7 +4,7 @@ import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
 import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
-import { allowedBoardZones, boardEqualAllowed, normalizeBoardZone } from './board.js';
+import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   ACCENT_FALLBACK_COLORS,
   BUILTIN_FONTS,
@@ -161,7 +161,6 @@ function layoutSection(config) {
     const sideMode =
       requestedSideMode === 'equal' && !equalAllowed ? 'opposite' : requestedSideMode;
     const sideRotation = config.board.sideRotation === 'upright' ? 'upright' : 'rotate';
-    const allowedZones = allowedBoardZones(currentRatio);
     const currentZone = normalizeBoardZone(config.board.zone, currentRatio);
     const hasLeftRightBand =
       sideMode === 'equal' || currentZone === 'left' || currentZone === 'right';
@@ -224,7 +223,7 @@ function layoutSection(config) {
           segButton('信息侧加宽', 'board-side-mode', 'info', sideMode === 'info'),
         ].join(''),
       )}
-      <p class="help">等宽：照片四边实际留白相等，仅原始比例可用，输出画布会随留白扩展。对边等宽：所选信息侧与其对边等宽。信息侧加宽：所选信息侧更宽。竖版比例只提供上下信息区，横版比例只提供左右信息区；正方形和原始比例可选任意边。</p>
+      <p class="help">等宽：照片四边实际留白相等，仅原始比例可用，输出画布会随留白扩展。对边等宽：所选信息侧与其对边等宽。信息侧加宽：所选信息侧更宽。任意导出比例都可以选择上下左右信息区，导出画布会保持所选比例。</p>
       <div class="field-row">
         <label>信息区位置</label>
         <span class="value">${
@@ -234,34 +233,10 @@ function layoutSection(config) {
       ${seg(
         'four',
         [
-          segButton(
-            '上方',
-            'board-zone',
-            'top',
-            currentZone === 'top',
-            allowedZones.includes('top') ? '' : 'disabled title="竖版比例只允许上下信息区"',
-          ),
-          segButton(
-            '右侧',
-            'board-zone',
-            'right',
-            currentZone === 'right',
-            allowedZones.includes('right') ? '' : 'disabled title="横版比例只允许左右信息区"',
-          ),
-          segButton(
-            '下方',
-            'board-zone',
-            'bottom',
-            currentZone === 'bottom',
-            allowedZones.includes('bottom') ? '' : 'disabled title="横版比例只允许左右信息区"',
-          ),
-          segButton(
-            '左侧',
-            'board-zone',
-            'left',
-            currentZone === 'left',
-            allowedZones.includes('left') ? '' : 'disabled title="竖版比例只允许上下信息区"',
-          ),
+          segButton('上方', 'board-zone', 'top', currentZone === 'top'),
+          segButton('右侧', 'board-zone', 'right', currentZone === 'right'),
+          segButton('下方', 'board-zone', 'bottom', currentZone === 'bottom'),
+          segButton('左侧', 'board-zone', 'left', currentZone === 'left'),
         ].join(''),
       )}
       ${
