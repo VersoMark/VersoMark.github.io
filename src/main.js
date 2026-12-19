@@ -231,6 +231,7 @@ const state = {
   tauriImportLoading: false,
   exportFallback: {
     preferDownload: false,
+    preferZip: false,
     reminderShown: false,
     cancelCount: 0,
   },
@@ -4753,6 +4754,15 @@ function handleModalClick(event) {
       if (groupId) removeElementGroup(groupId);
       break;
     }
+    case 'confirm-multi-download':
+    case 'confirm-multi-download-zip': {
+      const run = state.modal?.confirm;
+      if (typeof run === 'function') {
+        run(actionEl.dataset.action === 'confirm-multi-download-zip' ? 'zip' : 'download');
+      }
+      closeModal();
+      break;
+    }
     case 'confirm-folder-fallback': {
       const run = state.modal?.confirm;
       if (typeof run === 'function') run();
@@ -6098,6 +6108,7 @@ async function initExportFolder() {
 }
 
 const EXPORT_PREFER_DOWNLOAD_KEY = 'luokuan-export-prefer-download';
+const EXPORT_PREFER_ZIP_KEY = 'luokuan-export-prefer-zip';
 const EXPORT_FALLBACK_REMINDER_KEY = 'luokuan-export-fallback-reminder';
 const EXPORT_FALLBACK_CANCEL_COUNT_KEY = 'luokuan-export-fallback-cancel-count';
 const EXPORT_FALLBACK_REPROMPT_CANCELS = 3;
@@ -6126,6 +6137,10 @@ function writeExportFallbackPreferences() {
       state.exportFallback.preferDownload ? '1' : '0',
     );
     localStorage.setItem(
+      EXPORT_PREFER_ZIP_KEY,
+      state.exportFallback.preferZip ? '1' : '0',
+    );
+    localStorage.setItem(
       EXPORT_FALLBACK_REMINDER_KEY,
       state.exportFallback.reminderShown ? '1' : '0',
     );
@@ -6140,6 +6155,7 @@ function writeExportFallbackPreferences() {
 
 function loadExportFallbackPreferences() {
   state.exportFallback.preferDownload = readExportFallbackFlag(EXPORT_PREFER_DOWNLOAD_KEY);
+  state.exportFallback.preferZip = readExportFallbackFlag(EXPORT_PREFER_ZIP_KEY);
   state.exportFallback.reminderShown = readExportFallbackFlag(EXPORT_FALLBACK_REMINDER_KEY);
   state.exportFallback.cancelCount = readExportFallbackCount();
 }
@@ -6192,6 +6208,83 @@ function openFolderDownloadFallbackPrompt() {
     onClose: () => finish(false),
   });
   return result;
+}
+
+let multiDownloadReminderAcknowledged = false;
+
+async function automaticDownloadPermissionState() {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+    return 'unknown';
+  }
+  try {
+    const status = await navigator.permissions.query({ name: 'automatic-downloads' });
+    return status?.state || 'unknown';
+  } catch {
+    // Most browsers expose automatic downloads only as a site setting, not
+    // through the Permissions API. The preflight reminder below covers it.
+    return 'unknown';
+  }
+}
+
+function openMultiDownloadReminderModal(permissionState, count) {
+  let settle;
+  let settled = false;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    settle(value);
+  };
+  const denied = permissionState === 'denied';
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="multiDownloadTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">MULTI DOWNLOAD</div>
+            <h2 id="multiDownloadTitle">${denied ? '自动下载已被禁止' : '即将下载多个文件'}</h2>
+            <p>${
+              denied
+                ? `当前浏览器已禁止自动下载，直接导出 ${count} 个文件时可能只会下载第一个。请先在网站设置中允许“自动下载”，再重新导出。`
+                : `接下来会直接下载 ${count} 个文件。如果浏览器询问是否允许自动下载，请选择允许；否则可能只会下载第一个文件。`
+            }</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">选择“改用压缩包”后，之后的批量下载也会默认打包为 ZIP。如果已经禁止自动下载，可在浏览器网站权限中重新开启。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-quiet" data-action="confirm-multi-download-zip">改用压缩包</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-multi-download">${denied ? '仍然继续' : '继续导出'}</button>
+          </div>
+        </div>
+      </div>
+    </div>`, {
+    type: 'multi-download-reminder',
+    key: String(count),
+    confirm: (value) => finish(value === 'zip' ? 'zip' : 'download'),
+    onClose: () => finish(null),
+  });
+  return result;
+}
+
+async function confirmMultiDownloadExport(count) {
+  const permissionState = await automaticDownloadPermissionState();
+  if (permissionState === 'granted') return 'download';
+  if (permissionState !== 'denied' && multiDownloadReminderAcknowledged) return 'download';
+  const choice = await openMultiDownloadReminderModal(permissionState, count);
+  if (choice === 'download' && permissionState !== 'denied') {
+    multiDownloadReminderAcknowledged = true;
+  }
+  if (choice === 'zip') {
+    state.exportFallback.preferZip = true;
+    writeExportFallbackPreferences();
+    showToast('以后批量下载将默认打包为 ZIP', 'info', 3200);
+  }
+  return choice;
 }
 
 async function handleWebFolderSelectionCancelled() {
@@ -6689,6 +6782,23 @@ async function exportAll() {
     showToast('已取消保存', 'info', 2400);
     return;
   }
+  let forceZipDownload =
+    destination.type === 'download' && state.exportFallback.preferZip;
+  if (
+    !forceZipDownload &&
+    readyItems.length > 1 &&
+    destination.type === 'download' &&
+    !ANDROID_APP &&
+    !isTauriDesktopApp() &&
+    browserSupportsMultipleDownloads()
+  ) {
+    const choice = await confirmMultiDownloadExport(readyItems.length);
+    if (!choice) {
+      showToast('已取消导出', 'info', 2400);
+      return;
+    }
+    forceZipDownload = choice === 'zip';
+  }
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
@@ -6740,7 +6850,8 @@ async function exportAll() {
     } else {
       const used = new Set();
       const warnings = new Set();
-      const directFiles = exportDestinationSupportsMultipleFiles(destination);
+      const directFiles =
+        !forceZipDownload && exportDestinationSupportsMultipleFiles(destination);
       let directSaved = 0;
       let directSaveMs = 0;
       let directFolderName = '';
