@@ -32,6 +32,21 @@ const MAX_TOKENS_PER_GROUP = 240;
 const MAX_NAME = 24;
 const VALID_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
+export function groupRotationFromDirection(direction) {
+  if (direction === 'right') return 90;
+  if (direction === 'left') return 270;
+  return 0;
+}
+
+export function normalizeGroupRotation(value, fallback = 0) {
+  let angle = Number(value);
+  if (!Number.isFinite(angle)) angle = Number(fallback);
+  if (!Number.isFinite(angle)) angle = 0;
+  if (angle < 0 || angle > 360) angle = ((angle % 360) + 360) % 360;
+  return Math.round(angle * 10) / 10;
+}
+
+
 let sequence = 0;
 
 export function newTokenId(prefix = 'token') {
@@ -186,7 +201,7 @@ export function createMainGroup(activeOrder, position = null, options = {}) {
     frameY: clampPercent(options.frameY, 50),
     scale: 100,
     orientation: 'horizontal',
-    direction: 'top',
+    rotation: 0,
     rotationMode: 'follow',
     align: ['left', 'center', 'right'].includes(options.defaultAlign)
       ? options.defaultAlign
@@ -301,9 +316,10 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       frameY: clampPercent(entry.frameY, 50),
       scale: Math.min(100, Math.max(20, clampPercent(entry.scale, 100))),
       orientation: entry.orientation === 'vertical' ? 'vertical' : 'horizontal',
-      direction: ['top', 'right', 'bottom', 'left'].includes(entry.direction)
-        ? entry.direction
-        : 'top',
+      rotation: normalizeGroupRotation(
+        entry.rotation,
+        groupRotationFromDirection(entry.direction),
+      ),
       rotationMode: ['follow', 'rotate', 'upright'].includes(entry.rotationMode)
         ? entry.rotationMode
         : 'follow',
@@ -367,7 +383,7 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       frameY: 50,
       scale: 100,
       orientation: 'horizontal',
-      direction: 'top',
+      rotation: 0,
       rotationMode: 'follow',
       align: defaultAlign,
       collapsed: false,
@@ -418,7 +434,7 @@ export function normalizeElementGroups(config, options = {}) {
       x: fallback.x,
       y: fallback.y,
       orientation: 'horizontal',
-      direction: 'top',
+      rotation: 0,
       rotationMode: 'follow',
       align: defaultAlign,
       collapsed: false,

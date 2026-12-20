@@ -1,5 +1,9 @@
 import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
-import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
+import {
+  PART_SEPARATOR_GLYPHS,
+  groupRotationFromDirection,
+  normalizeGroupRotation,
+} from './element-groups.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 
 /* ------------------------------------------------------------------ */
@@ -1291,7 +1295,6 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  const directionLabels = new Set(['top', 'right', 'bottom', 'left']);
   const toCanvasBox = (box) => {
     if (comp.rotation === 'left') {
       return {
@@ -1321,13 +1324,26 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     const { group, layout } = entry;
     const groupScale = clamp(Number(group.scale) || 100, 20, 100);
     const useDirection = detachedPlacement || overlay;
-    const direction = useDirection && directionLabels.has(group.direction)
-      ? group.direction
-      : 'top';
-    const rotated = useDirection && (direction === 'left' || direction === 'right');
     const upright = entry.uprightMode === true;
-    const visualW = rotated ? layout.contentH : layout.contentW;
-    const visualH = rotated ? layout.contentW : layout.contentH;
+    let rotationAngle = 0;
+    if (useDirection) {
+      rotationAngle = normalizeGroupRotation(
+        group.rotation,
+        groupRotationFromDirection(group.direction),
+      );
+    } else if (!upright) {
+      rotationAngle =
+        comp.rotation === 'left' ? 270 : comp.rotation === 'right' ? 90 : 0;
+    }
+    const radians = (rotationAngle * Math.PI) / 180;
+    const absCos = Math.abs(Math.cos(radians));
+    const absSin = Math.abs(Math.sin(radians));
+    const visualW = useDirection
+      ? Math.max(1, Math.round(absCos * layout.contentW + absSin * layout.contentH))
+      : layout.contentW;
+    const visualH = useDirection
+      ? Math.max(1, Math.round(absSin * layout.contentW + absCos * layout.contentH))
+      : layout.contentH;
     const xPct = clamp(Number(group.x) || 0, 0, 100) / 100;
     const frameFull = config.style === 'frame' && config.frame?.kind === 'full';
     const frameYEnabled =
@@ -1413,14 +1429,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       contentH: layout.contentH,
       visualW,
       visualH,
-      direction: useDirection ? direction : null,
-      rotation: upright
-        ? 'none'
-        : useDirection
-          ? rotated
-            ? direction
-            : 'none'
-          : comp.rotation,
+      rotation: rotationAngle,
       bandRotation: comp.rotation,
       upright,
       detached: detachedPlacement,
@@ -1438,7 +1447,20 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     if (group.hidden === true) continue;
     if (options.measureOnly === true) continue;
 
-    if (upright) {
+    if (useDirection) {
+      const centerX = visualX + visualW / 2;
+      const centerY = visualY + visualH / 2;
+      ctx.save();
+      ctx.translate(centerX, centerY);
+      ctx.rotate(radians);
+      drawGroup(ctx, layout, {
+        x: -layout.contentW / 2,
+        y: -layout.contentH / 2,
+        w: layout.contentW,
+        h: layout.contentH,
+      });
+      ctx.restore();
+    } else if (upright) {
       const centerX = box.x + box.w / 2;
       const centerY = box.y + box.h / 2;
       ctx.save();
@@ -1447,26 +1469,6 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       ctx.translate(-centerX, -centerY);
       drawGroup(ctx, layout, box);
       ctx.restore();
-    } else if (detachedPlacement || overlay) {
-      if (rotated) {
-        ctx.save();
-        if (direction === 'right') {
-          ctx.translate(visualX + visualW, visualY);
-          ctx.rotate(Math.PI / 2);
-        } else {
-          ctx.translate(visualX, visualY + visualH);
-          ctx.rotate(-Math.PI / 2);
-        }
-        drawGroup(ctx, layout, { x: 0, y: 0, w: layout.contentW, h: layout.contentH });
-        ctx.restore();
-      } else {
-        drawGroup(ctx, layout, {
-          x: visualX,
-          y: visualY,
-          w: layout.contentW,
-          h: layout.contentH,
-        });
-      }
     } else {
       drawGroup(ctx, layout, box);
     }

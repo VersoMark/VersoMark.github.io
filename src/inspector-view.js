@@ -3,7 +3,7 @@ import { brandById, resolveLogo } from './logos.js';
 import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
-import { PART_SEPARATOR_GLYPHS } from './element-groups.js';
+import { PART_SEPARATOR_GLYPHS, normalizeGroupRotation } from './element-groups.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   ACCENT_FALLBACK_COLORS,
@@ -1110,16 +1110,7 @@ function positionSection(config, meta, groupLayouts) {
       const hidden = group.hidden === true;
       const showPlacement = Boolean(placement) && !isMain && !isDetached;
       const showDirection = isOverlay || isDetached;
-      const direction = ['top', 'right', 'bottom', 'left'].includes(group.direction)
-        ? group.direction
-        : 'top';
-      const directionText = {
-        top: '横向',
-        bottom: '横向',
-        right: '右 · 顺时针旋转 90°',
-        left: '左 · 逆时针旋转 90°',
-      }[direction];
-      const horizontalDirection = direction === 'top' || direction === 'bottom';
+      const rotationAngle = normalizeGroupRotation(group.rotation, 0);
       const sideValue =
         placement && !isMain && placement.values.includes(group[placement.field])
           ? group[placement.field]
@@ -1242,29 +1233,25 @@ function positionSection(config, meta, groupLayouts) {
           }
           ${
             showDirection
-              ? `<div class="field-row group-direction-row">
-                  <label>元素组方向</label>
-                  <span class="value">${directionText}</span>
+              ? `<div class="field-row group-rotation-row">
+                  <label>旋转角度</label>
+                  <span class="value" data-group-rotation-value="${esc(group.id)}">${Math.round(rotationAngle)}°</span>
                 </div>
                 ${seg(
-                  'three group-direction-seg',
-                  [
-                    ['top', '横', horizontalDirection],
-                    ['right', '右', direction === 'right'],
-                    ['left', '左', direction === 'left'],
-                  ]
-                    .map(([value, label, active]) =>
+                  'five group-rotation-preset-seg',
+                  [0, 90, 180, 270, 360]
+                    .map((angle) =>
                       segButton(
-                        label,
-                        'group-direction',
-                        value,
-                        active,
+                        `${angle}°`,
+                        'group-rotation-preset',
+                        angle,
+                        Math.abs(rotationAngle - angle) < 0.05,
                         `data-group-id="${esc(group.id)}"`,
                       ),
                     )
                     .join(''),
                 )}
-                <p class="help">横向保持不旋转；左 / 右会让元素组旋转 90°。</p>`
+                <input class="group-rotation-input" type="range" min="0" max="360" step="1" value="${Math.round(rotationAngle)}" data-group-id="${esc(group.id)}" data-group-prop="rotation" aria-label="元素组旋转角度">`
               : ''
           }
           <div class="field-row group-orientation-row">

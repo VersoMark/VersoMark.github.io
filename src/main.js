@@ -22,6 +22,7 @@ import {
   newTokenId,
   normalizeElementGroups,
   removeElementTokenFromGroups,
+  normalizeGroupRotation,
 } from './element-groups.js';
 import {
   PALETTES,
@@ -229,6 +230,7 @@ const state = {
   preview: null,
   previewErrorId: null,
   tauriImportLoading: false,
+  shutterSoundPreference: null,
   exportFallback: {
     preferDownload: false,
     preferZip: false,
@@ -552,6 +554,7 @@ function showExportTiming(totalMs, details = {}) {
     'info',
     6500,
   );
+  queueShutterSoundPreferencePrompt();
 }
 
 function showToast(message, type = 'info', duration = 3400) {
@@ -1613,10 +1616,22 @@ function renderInspector() {
   });
   state.inspectorRefreshDeferred = false;
   const nextScroller = dom.inspectorContent.querySelector('.inspector-scroll');
-  if (nextScroller) nextScroller.scrollTop = scrollTop;
   applyMobileTab();
   updateHistoryUi();
   renderExportControls();
+  if (nextScroller) {
+    const restoreScroll = () => {
+      if (!nextScroller.isConnected) return;
+      if (Math.abs(nextScroller.scrollTop - scrollTop) > 0.5) {
+        nextScroller.scrollTop = scrollTop;
+      }
+    };
+    // WebViews can reset a freshly rebuilt scroll container after the first
+    // layout pass. Restore immediately and again after layout has settled.
+    restoreScroll();
+    window.requestAnimationFrame(restoreScroll);
+    window.setTimeout(restoreScroll, 120);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2468,7 +2483,6 @@ function findElementGroup(id) {
   return (state.config.elementGroups || []).find((group) => group.id === id) || null;
 }
 
-const GROUP_DIRECTIONS = ['top', 'right', 'bottom', 'left'];
 const BOARD_OPPOSITE_SIDE = {
   top: 'bottom',
   bottom: 'top',
@@ -2537,10 +2551,12 @@ function groupWouldBeUpright(comp, config, group) {
   return (mode === 'follow' ? globalMode : mode) === 'upright';
 }
 
-function groupDirectionForBand(side, rotation) {
-  if (rotation === 'left' || rotation === 'right') return rotation;
-  if (side === 'left' || side === 'right') return side;
-  return side === 'bottom' ? 'bottom' : 'top';
+function groupRotationForBand(side, rotation) {
+  if (rotation === 'left') return 270;
+  if (rotation === 'right') return 90;
+  if (side === 'left') return 270;
+  if (side === 'right') return 90;
+  return 0;
 }
 
 function groupSideCandidates(comp, style) {
@@ -2643,14 +2659,7 @@ function setGroupDetached(groupId, detached) {
 
   if (detached) {
     const side = groupBandSide(current, comp, style);
-    const rotation =
-      side && comp.bands?.[side] ? comp.bands[side].rotation : comp.rotation;
-    const direction =
-      box.upright === true
-        ? 'top'
-        : box.rotation === 'left' || box.rotation === 'right'
-          ? box.rotation
-          : groupDirectionForBand(side, rotation);
+    const rotationAngle = Number(box.rotation);
     const slackW = Math.max(0, comp.canvasW - box.canvas.w);
     const slackH = Math.max(0, comp.canvasH - box.canvas.h);
     const x = slackW > 0.01 ? roundGroupPercent((box.canvas.x / slackW) * 100) : 0;
@@ -2660,7 +2669,7 @@ function setGroupDetached(groupId, detached) {
         const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
         if (!group) return;
         group.detached = true;
-        group.direction = direction;
+        group.rotation = Number.isFinite(rotationAngle) ? rotationAngle : 0;
         group.x = x;
         group.y = y;
         if (side && style === 'frame' && comp.bands && comp.fullMode === 'equal') {
@@ -2718,7 +2727,7 @@ function setGroupDetached(groupId, detached) {
             100,
         )
       : 50;
-  const direction = groupDirectionForBand(targetSide, targetComp.rotation);
+  const rotationAngle = groupRotationForBand(targetSide, targetComp.rotation);
   mutateConfig(
     (config) => {
       const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
@@ -2735,7 +2744,7 @@ function setGroupDetached(groupId, detached) {
         if (style === 'frame') group.frameSide = targetSide;
         if (style === 'board') group.boardSide = targetSide;
       }
-      group.direction = direction;
+      group.rotation = rotationAngle;
     },
     { rerender: true },
   );
@@ -2832,7 +2841,7 @@ function addElementGroup() {
         frameY: 50,
         scale: 100,
         orientation: 'horizontal',
-        direction: 'top',
+        rotation: 0,
         rotationMode: 'follow',
         align: 'left',
         collapsed: false,
@@ -3261,21 +3270,21 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'group-rotation-preset': {
+      const groupId = target.dataset.groupId;
+      const angle = normalizeGroupRotation(value, 0);
+      mutateConfig((config) => {
+        const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+        if (group) group.rotation = angle;
+      }, { rerender: true });
+      break;
+    }
     case 'group-rotation-mode':
       if (['follow', 'rotate', 'upright'].includes(value)) {
         const groupId = target.dataset.groupId;
         mutateConfig((config) => {
           const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
           if (group) group.rotationMode = value;
-        }, { rerender: true });
-      }
-      break;
-    case 'group-direction':
-      if (GROUP_DIRECTIONS.includes(value)) {
-        const groupId = target.dataset.groupId;
-        mutateConfig((config) => {
-          const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
-          if (group) group.direction = value;
         }, { rerender: true });
       }
       break;
@@ -3490,6 +3499,28 @@ function handleInspectorInput(event) {
         ?.querySelector('[data-pattern-value="scale"]');
       if (label) label.textContent = formatSettingValue('scale', entry.scale);
     }
+    state.configVersion += 1;
+    saveConfigSoon();
+    schedulePreviewIfReady();
+    return;
+  }
+
+  if (input.dataset.groupId && input.dataset.groupProp === 'rotation') {
+    const group = (state.config.elementGroups || []).find(
+      (entry) => entry.id === input.dataset.groupId,
+    );
+    if (!group) return;
+    const angle = normalizeGroupRotation(input.value, 0);
+    group.rotation = angle;
+    if (input.value !== String(angle)) input.value = String(angle);
+    const card = input.closest('.group-card');
+    const valueNode = card?.querySelector(`[data-group-rotation-value="${group.id}"]`);
+    if (valueNode) valueNode.textContent = `${Math.round(angle)}°`;
+    card?.querySelectorAll('[data-action="group-rotation-preset"]').forEach((button) => {
+      const active = Math.abs(angle - Number(button.dataset.value)) < 0.05;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
@@ -4281,6 +4312,7 @@ async function exportUserPreset(id) {
     showToast('找不到这个预设', 'info', 3000);
     return;
   }
+  playShutterSound();
   const exportStartedAt = performance.now();
   let destination;
   try {
@@ -4476,8 +4508,24 @@ function closeModal() {
   if (!state.modalStack.length) return;
   const entry = state.modalStack.pop();
   const { focusReturn, type, element, onClose } = entry;
-  element?.remove();
   syncModalStackState();
+  if (element) {
+    element.inert = true;
+    element.setAttribute('aria-hidden', 'true');
+    element.classList.add('is-closing');
+    let removed = false;
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      element.remove();
+    };
+    element.addEventListener('animationend', (event) => {
+      if (event.target === element) remove();
+    });
+    // Fallback for reduced-motion users, interrupted animations and older
+    // WebViews that do not dispatch animationend reliably.
+    window.setTimeout(remove, 260);
+  }
   // These two modals edit properties rendered in the inspector; refresh it
   // so custom-style dots and newly added fields appear immediately.
   if (type === 'field-style' || type === 'add-field') renderInspector();
@@ -4752,6 +4800,18 @@ function handleModalClick(event) {
       const groupId = actionEl.dataset.value || state.modal?.key;
       closeModal();
       if (groupId) removeElementGroup(groupId);
+      break;
+    }
+    case 'confirm-shutter-sound': {
+      const enabled = actionEl.dataset.value === '1';
+      state.shutterSoundPreference = enabled;
+      writeShutterSoundPreference(enabled);
+      closeModal();
+      showToast(
+        enabled ? '以后导出会播放快门声' : '以后导出不再播放快门声',
+        'info',
+        2600,
+      );
       break;
     }
     case 'confirm-multi-download':
@@ -6107,6 +6167,103 @@ async function initExportFolder() {
   renderExportFolderControl();
 }
 
+const SHUTTER_SOUND_KEY = 'luokuan-shutter-sound';
+let shutterAudio = null;
+let shutterSoundPromptQueued = false;
+
+function readShutterSoundPreference() {
+  try {
+    const raw = localStorage.getItem(SHUTTER_SOUND_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    /* Storage unavailable: keep the default and ask after the next success. */
+  }
+  return null;
+}
+
+function writeShutterSoundPreference(enabled) {
+  try {
+    localStorage.setItem(SHUTTER_SOUND_KEY, enabled ? '1' : '0');
+  } catch {
+    /* Keep the in-memory choice for this session. */
+  }
+}
+
+function getShutterAudio() {
+  if (shutterAudio) return shutterAudio;
+  if (typeof Audio !== 'function') return null;
+  shutterAudio = new Audio(new URL('./shutter.wav', document.baseURI).href);
+  shutterAudio.preload = 'auto';
+  shutterAudio.volume = 0.5;
+  return shutterAudio;
+}
+
+function playShutterSound() {
+  if (state.shutterSoundPreference === false) return;
+  try {
+    const audio = getShutterAudio();
+    if (!audio) return;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      /* Metadata may still be loading; start playback anyway. */
+    }
+    const playback = audio.play();
+    if (playback && typeof playback.catch === 'function') {
+      playback.catch(() => {
+        /* Autoplay policies can reject; the export itself should continue. */
+      });
+    }
+  } catch {
+    /* Audio is an enhancement, never block the export. */
+  }
+}
+
+function loadShutterSoundPreference() {
+  state.shutterSoundPreference = readShutterSoundPreference();
+  if (state.shutterSoundPreference !== false) getShutterAudio();
+}
+
+function openShutterSoundPrompt() {
+  if (state.shutterSoundPreference !== null) return;
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="shutterSoundTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">SHUTTER</div>
+            <h2 id="shutterSoundTitle">保留导出快门声？</h2>
+            <p>第一次导出已完成。以后点击导出时，是否继续播放这个快门声？</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">选择会保存在本机，之后自动生效。如果关闭弹窗不选择，下次导出成功后仍会询问。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0">不需要</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="1">保留</button>
+          </div>
+        </div>
+      </div>
+    </div>`, { type: 'shutter-sound' });
+}
+
+function queueShutterSoundPreferencePrompt() {
+  if (state.shutterSoundPreference !== null || shutterSoundPromptQueued) return;
+  shutterSoundPromptQueued = true;
+  const openWhenReady = () => {
+    if (state.exporting) {
+      window.setTimeout(openWhenReady, 120);
+      return;
+    }
+    shutterSoundPromptQueued = false;
+    if (state.shutterSoundPreference !== null) return;
+    openShutterSoundPrompt();
+  };
+  window.setTimeout(openWhenReady, 220);
+}
+
 const EXPORT_PREFER_DOWNLOAD_KEY = 'luokuan-export-prefer-download';
 const EXPORT_PREFER_ZIP_KEY = 'luokuan-export-prefer-zip';
 const EXPORT_FALLBACK_REMINDER_KEY = 'luokuan-export-fallback-reminder';
@@ -6686,6 +6843,7 @@ async function exportCurrent() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
+  playShutterSound();
   const exportStartedAt = performance.now();
   let destination;
   try {
@@ -6768,6 +6926,7 @@ async function exportAll() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
+  playShutterSound();
   const exportStartedAt = performance.now();
   let destination;
   try {
@@ -7743,6 +7902,7 @@ function init() {
   initUserPresets();
   initConfigHistory();
   loadExportFallbackPreferences();
+  loadShutterSoundPreference();
   renderLandingSpecimens();
   restoreUserPhotos();
   scheduleHeaderFolderLayout();

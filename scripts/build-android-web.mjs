@@ -75,6 +75,19 @@ async function buildAndroidWeb() {
   await fs.rm(target, { recursive: true, force: true });
   await fs.mkdir(target, { recursive: true });
   await fs.rename(assetsDir, path.join(target, 'assets'));
+  // Vite copies public files that are not imported from JS to the build root.
+  // Preserve those (for example shutter.wav) alongside index.html so the
+  // WebView can load them with the same relative URLs as the web build.
+  for (const name of await fs.readdir(temp)) {
+    if (name === 'index.html' || name === 'assets') continue;
+    const source = path.join(temp, name);
+    const info = await fs.stat(source);
+    if (info.isDirectory()) {
+      await fs.cp(source, path.join(target, name), { recursive: true });
+    } else {
+      await fs.copyFile(source, path.join(target, name));
+    }
+  }
   await fs.rename(indexfile, path.join(target, 'index.html'));
   await fs.rm(temp, { recursive: true, force: true });
 

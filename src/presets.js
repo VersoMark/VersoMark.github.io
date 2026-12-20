@@ -15,7 +15,7 @@ const makeGroup = (overrides) => ({
   frameY: 50,
   scale: 100,
   orientation: 'horizontal',
-  direction: 'top',
+  rotation: 0,
   rotationMode: 'follow',
   align: 'left',
   collapsed: false,

@@ -2871,6 +2871,15 @@ a.brand:focus:not(:focus-visible),
   width: min(590px, 100%);
 }
 
+.modal-backdrop.is-closing {
+  pointer-events: none;
+  animation: fadeOut 0.18s ease forwards;
+}
+
+.modal-backdrop.is-closing .modal {
+  animation: modalOut 0.18s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
 .modal-backdrop.is-replacing,
 .modal-backdrop.is-replacing .modal {
   animation: none;
@@ -3378,6 +3387,15 @@ a.brand:focus:not(:focus-visible),
   }
 }
 
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes modalIn {
   from {
     opacity: 0;
@@ -3386,6 +3404,17 @@ a.brand:focus:not(:focus-visible),
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modalOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
   }
 }
 
@@ -6759,11 +6788,14 @@ body.is-token-dragging {
   margin: 9px 0 0;
 }
 
-.group-direction-row {
+.group-rotation-row {
   margin-top: 14px;
 }
-.group-direction-seg {
-  margin-top: 6px;
+.group-rotation-preset-seg {
+  margin-bottom: 8px;
+}
+.group-rotation-input {
+  margin: 0 0 2px;
 }
 
 .group-rotation-mode-row {
