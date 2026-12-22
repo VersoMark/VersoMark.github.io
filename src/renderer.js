@@ -662,7 +662,8 @@ export function getComposition(meta, config) {
         0,
         Math.round((S * nonNegative(config.frame.fullInfoWidth, 10)) / 100),
       );
-      const info = baseInfo;
+      const autoInfo = Number(config._frameAutoWidths?.info) || 0;
+      const info = autoInfo > 0 ? autoInfo : baseInfo;
       margins = { top: thin, right: thin, bottom: thin, left: thin };
       margins[zone] = info;
       referenceMargins = { top: thin, right: thin, bottom: thin, left: thin };
@@ -2658,9 +2659,6 @@ function makeMeasureContext() {
 export function resolveFrameAutoWidths(meta, config, logo) {
   if (!config || config.style !== 'frame' || config.frame?.kind !== 'full') return config;
   if (config._frameAutoWidthsResolved === true) return config;
-  // Weighted mode has two manually set widths. Content is scaled inside the
-  // chosen band instead of overriding those values.
-  if (config.frame.fullMode === 'weighted') return config;
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   if (!groups.length) return config;
   const ctx = makeMeasureContext();
@@ -2866,8 +2864,21 @@ function buildMultiLayerPlan(meta, layers) {
     const layer = list[index];
     const innerW = contentW;
     const innerH = contentH;
-    const comp = getComposition({ width: innerW, height: innerH }, layer);
-    entries.push({ layer, comp, innerW, innerH });
+    // Each layer must resolve its own auto-sized frame against the source it
+    // actually receives. Without this, the active multi-layout layer would
+    // fall back to the manual info width and side-upright content would spill
+    // or be forced to shrink.
+    // Geometry uses the inner composition size, but text fields still need
+    // the original photo metadata; otherwise auto-width measurement would
+    // omit field text and make the information border too narrow.
+    const layerMeta = { ...meta, width: innerW, height: innerH };
+    const resolvedLayer = resolveFrameAutoWidths(
+      layerMeta,
+      layer,
+      layer._logo || null,
+    );
+    const comp = getComposition(layerMeta, resolvedLayer);
+    entries.push({ layer: resolvedLayer, comp, innerW, innerH });
     contentW = comp.canvasW;
     contentH = comp.canvasH;
   }
