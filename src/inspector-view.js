@@ -3,17 +3,38 @@ import { brandById, resolveLogo } from './logos.js';
 import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
-import { PART_SEPARATOR_GLYPHS, normalizeGroupRotation } from './element-groups.js';
-import { boardEqualAllowed, normalizeBoardZone } from './board.js';
+import {
+  BASE_ELEMENT_KEYS,
+  PART_SEPARATOR_GLYPHS,
+  VERTICAL_FIELD_GLYPH,
+  normalizeGroupRotation,
+} from './element-groups.js';
+import { BOARD_RATIO_OPTIONS, boardEqualAllowed, normalizeBoardZone } from './board.js';
+import {
+  FRAME_FIT_RATIOS,
+  FRAME_FULL_INFO_MAX,
+  FRAME_FULL_INFO_MIN,
+  FRAME_FULL_THIN_MAX,
+  FRAME_FULL_THIN_MIN,
+  frameFitSpec,
+} from './frame-fit.js';
+import {
+  LAYOUT_LIMIT,
+  effectiveLayoutStack,
+  layoutStyleDescription,
+  layoutStyleName,
+} from './layout-workspace.js';
 import {
   ACCENT_FALLBACK_COLORS,
   BUILTIN_FONTS,
+  clamp,
   getComposition,
   PALETTES,
   TEXT_LOGO_FONTS,
   isLightColor,
   normalizeHex,
   resolveOverlayInk,
+  resolveFontFamilies,
   resolveLogoFontFamily,
 } from './renderer.js';
 import { escapeHtml as esc, formatFileSize, formatSettingValue } from './util.js';
@@ -41,17 +62,51 @@ function fieldStyleActive(config, key) {
   return Boolean(config.fieldStyles && config.fieldStyles[key]);
 }
 
-function fieldTileHtml(config, def) {
+function fieldTileHtml(config, def, disabled = false) {
   const customStyle = def.styleKey ? fieldStyleActive(config, def.styleKey) : false;
+  const title = disabled
+    ? '该字段已在其他版式中显示'
+    : `${def.active ? '隐藏' : '显示'}${def.label}`;
   return `
-    <div class="field-tile${def.active ? ' is-active' : ''}">
-      <button type="button" class="field-toggle" data-action="element" data-value="${def.key}" aria-pressed="${def.active}" title="${def.active ? '隐藏' : '显示'}${esc(def.label)}">
+    <div class="field-tile${def.active ? ' is-active' : ''}${disabled ? ' is-disabled' : ''}">
+      <button type="button" class="field-toggle" data-action="element" data-value="${def.key}" aria-pressed="${def.active}" title="${esc(title)}"${disabled ? ' disabled' : ''}>
         <span class="field-icon">${icon(def.icon, 15)}</span>
         <span class="field-label">${esc(def.label)}</span>
         <span class="field-check">${icon('check', 9)}</span>
       </button>
-      ${def.styleKey ? `<button type="button" class="field-aa${customStyle ? ' is-custom' : ''}" data-action="field-style" data-value="${def.styleKey}" aria-label="设置「${esc(def.label)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体">Aa</button>` : ''}
+      ${def.styleKey ? `<button type="button" class="field-aa${customStyle ? ' is-custom' : ''}" data-action="field-style" data-value="${def.styleKey}" aria-label="设置「${esc(def.label)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${disabled ? ' disabled' : ''}>Aa</button>` : ''}
     </div>`;
+}
+
+/** Fields already owned by another layer can only be shown in one layout. */
+function layoutFieldUsage(config) {
+  const usage = {
+    elements: new Set(),
+    logo: false,
+    customTexts: new Set(),
+    patterns: new Set(),
+    extraFields: new Set(),
+  };
+  if (config.layoutMode !== 'multi' || !config.activeLayoutId) return usage;
+  const others = effectiveLayoutStack(config).filter(
+    (layer) => layer.id !== config.activeLayoutId,
+  );
+  for (const layer of others) {
+    for (const key of BASE_ELEMENT_KEYS) {
+      if (layer.elements?.[key] === true) usage.elements.add(key);
+    }
+    if (layer.logo?.mode !== 'none') usage.logo = true;
+    for (const entry of Array.isArray(layer.customTexts) ? layer.customTexts : []) {
+      if (entry?.id && entry.enabled !== false) usage.customTexts.add(entry.id);
+    }
+    for (const entry of Array.isArray(layer.customPatterns) ? layer.customPatterns : []) {
+      if (entry?.id && entry.enabled !== false) usage.patterns.add(entry.id);
+    }
+    for (const field of Array.isArray(layer.extraFields) ? layer.extraFields : []) {
+      if (field?.id && field.enabled !== false) usage.extraFields.add(field.id);
+    }
+  }
+  return usage;
 }
 
 const ZONE_LABELS = { top: '上边', right: '右边', bottom: '下边', left: '左边' };
@@ -99,6 +154,11 @@ const STYLE_THUMBS = {
     </svg>`,
 };
 
+function colorSwatchButton({ id, target, color, label, disabled = false, extra = '' }) {
+  const hex = normalizeHex(color, '#000000').toUpperCase();
+  return `<button type="button"${id ? ` id="${id}"` : ''} class="color-input color-swatch" data-action="open-color-picker" data-color-target="${esc(target)}" data-color-current="${esc(hex)}" style="--swatch-color:${esc(hex)}" aria-label="${esc(label)}" title="${esc(label)}"${extra ? ` ${extra}` : ''}${disabled ? ' disabled' : ''}></button>`;
+}
+
 function styleCard(kind, active, description) {
   const title = kind === 'frame' ? '边框式' : kind === 'overlay' ? '附加式' : '背景板';
   return `
@@ -132,22 +192,239 @@ function zoneSeg(activeZone) {
   );
 }
 
+function frameLinerCheckbox(side, label, note, enabled) {
+  const id = side === 'inner' ? 'frameInnerLiner' : 'frameOuterLiner';
+  return `
+    <label class="meta-check frame-liner-check">
+      <input type="checkbox" id="${id}"${enabled ? ' checked' : ''}>
+      <span class="meta-check-box">${icon('check', 11)}</span>
+      <span class="meta-check-text"><b>${label}</b><em>${note}</em></span>
+    </label>`;
+}
+
+function frameLinerControls(config) {
+  const controls = ['inner', 'outer']
+    .map((side) => {
+      const title = side === 'inner' ? '内衬线' : '外衬线';
+      const idPrefix = side === 'inner' ? 'frameInnerLiner' : 'frameOuterLiner';
+      const enabled = config.frame[`${side}Liner`] === true;
+      const color = normalizeHex(config.frame[`${side}LinerColor`], '#000000');
+      const note =
+        side === 'inner' ? '加在照片与边框之间' : '加在整个边框外围，阴影落向边框';
+      const widthKey = side === 'inner' ? 'innerLinerWidth' : 'outerLinerWidth';
+      const widthPath = `frame.${widthKey}`;
+      const rawWidth = Number(config.frame[widthKey]);
+      const width = clamp(Number.isFinite(rawWidth) ? rawWidth : 1.2, 0.4, 4);
+      const shadowKey = side === 'inner' ? 'innerLinerShadow' : 'outerLinerShadow';
+      const strengthKey = side === 'inner' ? 'innerLinerShadowStrength' : 'outerLinerShadowStrength';
+      const shadow = config.frame[shadowKey] === true;
+      const rawStrength = Number(config.frame[strengthKey]);
+      const strength = clamp(Number.isFinite(rawStrength) ? rawStrength : 55, 0, 100);
+      const path = `frame.${strengthKey}`;
+      const shadowNote =
+        side === 'inner'
+          ? '与外衬线同向，向内落向照片表面'
+          : '只作用于衬线面向边框的一面';
+      const shadowControls = `
+        <label class="meta-check frame-liner-check frame-liner-shadow-check">
+          <input type="checkbox" id="${idPrefix}Shadow"${shadow ? ' checked' : ''}>
+          <span class="meta-check-box">${icon('check', 11)}</span>
+          <span class="meta-check-text"><b>阴影</b><em>${shadowNote}</em></span>
+        </label>
+        ${
+          shadow
+            ? `<div class="field-row">
+                <label>阴影强度</label>
+                <span class="value" data-value-for="${path}">${formatSettingValue('int', strength)}</span>
+              </div>
+              ${rangeInput(path, strength, 0, 100, 5, 'int', `${title}阴影强度`)}`
+            : ''
+        }`;
+      return `
+        ${frameLinerCheckbox(side, title, note, enabled)}
+        ${
+          enabled
+            ? `<div class="custom-color-row frame-liner-color-row">
+                ${colorSwatchButton({ id: `${idPrefix}Color`, target: side === 'inner' ? 'frame-inner' : 'frame-outer', color, label: `${title}颜色` })}
+                <div class="custom-color-info">
+                  <span>${title}颜色</span>
+                  <code>${esc(color)}</code>
+                </div>
+              </div>
+              <div class="field-row">
+                <label>${title}宽度</label>
+                <span class="value" data-value-for="${widthPath}">${formatSettingValue('percent1', width)}</span>
+              </div>
+              ${rangeInput(widthPath, width, 0.4, 4, 0.1, 'percent1', `${title}宽度`)}
+              ${shadowControls}`
+            : ''
+        }`;
+    })
+    .join('');
+  return `
+    <div class="frame-liner-group">
+      <div class="field-row frame-liner-heading">
+        <label>衬线</label>
+        <span class="value">${config.frame.innerLiner || config.frame.outerLiner ? '已启用' : '关闭'}</span>
+      </div>
+      ${controls}
+    </div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-layout list and mode switch                                   */
+/* ------------------------------------------------------------------ */
+
+function layoutModeSwitchHtml(config) {
+  const mode = config.layoutMode === 'multi' ? 'multi' : 'single';
+  return `
+    <div class="layout-mode-switch">
+      ${seg(
+        'two layout-mode-seg',
+        [
+          segButton('单版式', 'layout-mode', 'single', mode === 'single'),
+          segButton('多版式', 'layout-mode', 'multi', mode === 'multi'),
+        ].join(''),
+      )}
+    </div>`;
+}
+
+function multiLayoutListHtml(config) {
+  const layers = Array.isArray(config.multiLayouts) ? config.multiLayouts : [];
+  const displayLayers = layers.slice().reverse();
+  const rows = displayLayers
+    .map((layer, index) => {
+      const style = ['frame', 'overlay', 'board'].includes(layer.style)
+        ? layer.style
+        : 'frame';
+      return `
+        <div class="multi-layout-card" data-layout-card="${esc(layer.id)}">
+          <button type="button" class="layout-drag-handle" data-layout-drag-handle="${esc(layer.id)}" title="拖动调整版式顺序" aria-label="拖动调整版式顺序">${icon('dragHandle', 15)}</button>
+          <span class="layout-layer-thumb" aria-hidden="true">${STYLE_THUMBS[style] || STYLE_THUMBS.frame}</span>
+          <span class="layout-layer-info">
+            <b><i class="layout-layer-index">${String(index + 1).padStart(2, '0')}</i>${esc(layoutStyleName(layer))}</b>
+            <em>${esc(layoutStyleDescription(layer))}</em>
+          </span>
+          <button type="button" class="layout-enter-btn" data-action="layout-enter" data-value="${esc(layer.id)}">进入</button>
+          <button type="button" class="row-remove layout-delete-btn" data-action="layout-delete" data-value="${esc(layer.id)}" title="删除这个版式" aria-label="删除版式 ${esc(layoutStyleName(layer))}">${icon('trash', 14)}</button>
+        </div>`;
+    })
+    .join('');
+  return `
+    <div class="multi-layout-panel">
+      <div class="multi-layout-head">
+        <span class="multi-layout-title">版式叠层</span>
+        <span class="multi-layout-count">${layers.length ? `${layers.length} 层` : '空'}</span>
+      </div>
+      ${
+        layers.length
+          ? `<div class="multi-layout-order"><span>↑ 内层</span><span>外层 ↓</span></div>
+             <div class="multi-layout-list" data-layout-list>${rows}</div>
+             <p class="help">列表越靠上越在内层，越靠下越在外层。拖动左侧手柄调整顺序。</p>`
+          : `<div class="multi-layout-empty">
+               <span class="multi-layout-empty-icon">${icon('layers', 28)}</span>
+               <b>还没有版式</b>
+               <p>当前预览为原始照片。点击“添加版式”选择边框式、附加式或背景板。</p>
+             </div>`
+      }
+      <button type="button" class="mini-add multi-layout-add" data-action="open-add-layout"${layers.length >= LAYOUT_LIMIT ? ' disabled title="最多添加 12 个版式"' : ''}>${icon('plus', 13)}<span>添加版式</span></button>
+    </div>`;
+}
+
+
+function layoutChoiceCard(kind, description) {
+  const title = kind === 'frame' ? '边框式' : kind === 'overlay' ? '附加式' : '背景板';
+  return `
+    <button type="button" class="style-card" data-action="layout-add-style" data-value="${kind}">
+      <span class="style-visual">${STYLE_THUMBS[kind]}</span>
+      <span class="style-name">${title}</span>
+      <span class="style-desc">${esc(description)}</span>
+    </button>`;
+}
+
+export function buildDeleteLayoutModalHtml({ layer, index, count }) {
+  const name = layoutStyleName(layer);
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="deleteLayoutTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">DELETE LAYOUT</div>
+            <h2 id="deleteLayoutTitle">删除版式？</h2>
+            <p>“${esc(name)}”会从列表中移除。${count > 1 ? '它占用的字段会释放给其他版式使用，画布会重新合成。' : '删除后将回到“只有原照片”的多版式空状态。'}</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">删除后可以用撤销按钮恢复。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-accent" data-action="confirm-layout-delete" data-value="${esc(layer.id)}">删除版式</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function buildAddLayoutModalHtml() {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addLayoutModalTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">ADD LAYOUT</div>
+            <h2 id="addLayoutModalTitle">添加版式</h2>
+            <p>选择一种版式加入叠层。新添加的版式会放在最外层，可拖动改变顺序。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body add-layout-body">
+          <div class="style-options add-layout-options">
+            ${layoutChoiceCard('frame', '全边框 / 单边框')}
+            ${layoutChoiceCard('overlay', '直接叠加 · 不占画面')}
+            ${layoutChoiceCard('board', '画面居中 · 背景板')}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 /* ------------------------------------------------------------------ */
 /* 01 · Layout                                                         */
 /* ------------------------------------------------------------------ */
 
+function layoutNestedShadowControls(config) {
+  if (config.layoutMode !== 'multi' || !config.activeLayoutId) return '';
+  if (config.style !== 'frame' && config.style !== 'board') return '';
+  const layers = Array.isArray(config.multiLayouts) ? config.multiLayouts : [];
+  const activeIndex = layers.findIndex((layer) => layer.id === config.activeLayoutId);
+  if (activeIndex < 0 || activeIndex >= layers.length - 1) return '';
+  const enabled = config.nestedShadow === true;
+  const rawStrength = Number(config.nestedShadowStrength);
+  const strength = clamp(Number.isFinite(rawStrength) ? rawStrength : 55, 0, 100);
+  return `
+    <div class="layout-nested-shadow-group">
+      <label class="meta-check frame-liner-check layout-nested-shadow-check">
+        <input type="checkbox" id="layoutNestedShadow"${enabled ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text"><b>内部阴影</b><em>仅投向本层内部的版式，不影响最内层照片</em></span>
+      </label>
+      ${
+        enabled
+          ? `<div class="field-row">
+              <label>阴影强度</label>
+              <span class="value" data-value-for="nestedShadowStrength">${formatSettingValue('int', strength)}</span>
+            </div>
+            ${rangeInput('nestedShadowStrength', strength, 0, 100, 5, 'int', '版式嵌套内部阴影强度')}`
+          : ''
+      }
+    </div>`;
+}
+
 function layoutSection(config) {
+  const nestedShadowControls = layoutNestedShadowControls(config);
   if (config.style === 'board') {
-    const ratioOptions = [
-      ['original', '原始比例（默认）'],
-      ['1:1', '1:1 方形'],
-      ['4:5', '4:5 竖版'],
-      ['3:4', '3:4 竖版'],
-      ['2:3', '2:3 竖版'],
-      ['3:2', '3:2 横版'],
-      ['16:9', '16:9 宽幅'],
-      ['9:16', '9:16 竖屏'],
-    ];
+    const ratioOptions = BOARD_RATIO_OPTIONS;
     const currentRatio = ratioOptions.some(([value]) => value === config.board.ratio)
       ? config.board.ratio
       : 'original';
@@ -165,12 +442,6 @@ function layoutSection(config) {
     const hasLeftRightBand =
       sideMode === 'equal' || currentZone === 'left' || currentZone === 'right';
     const keepOriginalSize = config.board.keepOriginalSize === true;
-    const ratioSelect = ratioOptions
-      .map(
-        ([value, label]) =>
-          `<option value="${value}"${currentRatio === value ? ' selected' : ''}>${label}</option>`,
-      )
-      .join('');
     const cardControls = `
       <div class="field-row">
         <label>图片圆角</label>
@@ -185,6 +456,7 @@ function layoutSection(config) {
       <p class="help">圆角和阴影调到 0 即关闭。</p>`;
 
     return `
+      ${nestedShadowControls}
       <div class="field-row">
         <label for="boardKeepOriginalSwitch">保持主图原尺寸</label>
         <button
@@ -198,11 +470,13 @@ function layoutSection(config) {
         ><span class="setting-switch-knob"></span></button>
       </div>
       <p class="help">关闭时主图缩小居中。开启后主图保持原始像素，画布和背景板向外扩展来适配当前比例；选择竖版或四边/对边布局时，导出尺寸可能明显变大。视频导出超出设备编码器上限时，会自动降低输出分辨率并提示。</p>
-      <div class="field-row">
-        <label for="boardRatioInput">导出比例</label>
-        <span class="value">${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
+      <div class="field-row custom-select-row">
+        <label for="boardRatioTrigger">导出比例</label>
+        <button type="button" id="boardRatioTrigger" class="custom-select-trigger" data-action="board-ratio-menu" aria-haspopup="listbox" aria-expanded="false">
+          <span>${esc(ratioOptions.find(([value]) => value === currentRatio)?.[1] || '原始比例')}</span>
+          <span class="custom-select-caret">${icon('chevronDown', 14)}</span>
+        </button>
       </div>
-      <select id="boardRatioInput" class="select-input" aria-label="背景板导出比例">${ratioSelect}</select>
       <div class="field-row">
         <label>布局方式</label>
         <span class="value">${
@@ -266,6 +540,7 @@ function layoutSection(config) {
 
   if (config.style === 'overlay') {
     return `
+      ${nestedShadowControls}
       <div class="field-row">
         <label for="overlayInset">安全边距</label>
         <span class="value" data-value-for="overlay.inset">${formatSettingValue('percent1', config.overlay.inset)}</span>
@@ -286,6 +561,7 @@ function layoutSection(config) {
 
   if (isSingle) {
     return `
+      ${nestedShadowControls}
       <div class="field-row">
         <label>边框类型</label>
         <span class="value">单边框</span>
@@ -306,6 +582,7 @@ function layoutSection(config) {
         <span class="value" data-value-for="frame.singleWidth">${formatSettingValue('percent1', config.frame.singleWidth)}</span>
       </div>
       ${rangeInput('frame.singleWidth', config.frame.singleWidth, 6, 14, 0.5, 'percent1', '单边框宽度')}
+      ${frameLinerControls(config)}
       <p class="help">竖边上的水印会自动旋转。</p>`;
   }
 
@@ -345,7 +622,15 @@ function layoutSection(config) {
       : '';
 
   if (isWeighted) {
+    const rawInfoPercent = Number(config.frame.fullInfoWidth) || 10;
+    const infoPercent = clamp(rawInfoPercent, FRAME_FULL_INFO_MIN, FRAME_FULL_INFO_MAX);
+    const portrait = config.frame.zone === 'left' || config.frame.zone === 'right';
+    const ratioButtons = FRAME_FIT_RATIOS.map((entry) => {
+      const spec = frameFitSpec(entry.id, config.frame.zone);
+      return `<button type="button" class="seg-btn" data-action="frame-fit" data-value="${entry.id}" title="按 ${spec.label} 计算信息边框宽度">${spec.label}</button>`;
+    }).join('');
     return `
+      ${nestedShadowControls}
       <div class="field-row">
         <label>边框类型</label>
         <span class="value">全边框 · 信息侧加宽</span>
@@ -364,18 +649,28 @@ function layoutSection(config) {
       ${sideRotationControls}
       <div class="field-row">
         <label for="fullInfoWidth">信息边框宽度</label>
-        <span class="value" data-value-for="frame.fullInfoWidth">${formatSettingValue('percent1', config.frame.fullInfoWidth)}</span>
+        <span class="value" data-value-for="frame.fullInfoWidth">${formatSettingValue('percent1', infoPercent)}</span>
       </div>
-      ${rangeInput('frame.fullInfoWidth', config.frame.fullInfoWidth, 8, 18, 0.5, 'percent1', '信息边框宽度')}
+      ${rangeInput('frame.fullInfoWidth', infoPercent, FRAME_FULL_INFO_MIN, FRAME_FULL_INFO_MAX, 0.5, 'percent1', '信息边框宽度')}
       <div class="field-row">
         <label for="fullThinWidth">其余边框宽度</label>
         <span class="value" data-value-for="frame.fullThinWidth">${formatSettingValue('percent1', config.frame.fullThinWidth)}</span>
       </div>
-      ${rangeInput('frame.fullThinWidth', config.frame.fullThinWidth, 2.5, 5.5, 0.5, 'percent1', '其余边框宽度')}
-      <p class="help">有水印的一边更宽，切换位置时随之移动。边框宽度会按元素组在边框方向的原始尺寸自动适配，等比缩小不改变边框宽度。</p>`;
+      ${rangeInput('frame.fullThinWidth', config.frame.fullThinWidth, FRAME_FULL_THIN_MIN, FRAME_FULL_THIN_MAX, 0.1, 'percent1', '其余边框宽度')}
+      <p class="help">有水印的一边更宽，切换位置时随之移动。两侧宽度手动设置，水印会在边框范围内自动缩放。</p>
+      <div class="frame-fit-group">
+        <div class="field-row">
+          <label>按比例计算边框</label>
+          <span class="value">${portrait ? '竖版 · 比例已翻转' : '横版'}</span>
+        </div>
+        ${seg('five ratio-fit-seg', ratioButtons)}
+        <p class="help">点击比例会保持当前“其余边框宽度”，反算“信息边框宽度”。${portrait ? '当前为竖版，上述比例数字已翻转。' : '当前为横版。'}</p>
+      </div>
+      ${frameLinerControls(config)}`;
   }
 
   return `
+    ${nestedShadowControls}
     <div class="field-row">
       <label>边框类型</label>
       <span class="value">全边框 · 等宽</span>
@@ -397,7 +692,8 @@ function layoutSection(config) {
       <span class="value" data-value-for="frame.fullWidth">${formatSettingValue('percent1', config.frame.fullWidth)}</span>
     </div>
     ${rangeInput('frame.fullWidth', config.frame.fullWidth, 4, 11.5, 0.5, 'percent1', '边框宽度')}
-    <p class="help">水印可放在任意一边；竖边会自动旋转。边框宽度会按元素组在边框方向的原始尺寸自动适配，等比缩小不改变边框宽度。</p>`;
+    <p class="help">水印可放在任意一边；竖边会自动旋转。边框宽度会按元素组在边框方向的原始尺寸自动适配，等比缩小不改变边框宽度。</p>
+    ${frameLinerControls(config)}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -417,7 +713,7 @@ function logoLink(label, action) {
   return `<button type="button" class="link-btn" data-action="${action}">${esc(label)}${icon('chevronRight', 10)}</button>`;
 }
 
-function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk) {
+function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk, usedLogoElsewhere = false) {
   const mode = config.logo.mode;
   const overlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
@@ -478,7 +774,17 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     ['upload', '上传'],
     ['text', '文字'],
     ['none', '无'],
-  ].map(([value, label]) => segButton(label, 'logo-mode', value, mode === value));
+  ].map(([value, label]) =>
+    segButton(
+      label,
+      'logo-mode',
+      value,
+      mode === value,
+      usedLogoElsewhere && value !== 'none'
+        ? 'disabled title="品牌标识已在其他版式中显示"'
+        : '',
+    ),
+  );
 
   let body = '';
 
@@ -568,16 +874,6 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       ? fonts.find((font) => `user:${font.id}` === fontId)
       : null;
     const fontName = selectedBuiltin?.name || selectedUser?.name || '马善政毛笔楷书';
-    const builtinOptions = TEXT_LOGO_FONTS.map(
-      (font) =>
-        `<option value="${font.id}"${fontId === font.id ? ' selected' : ''}>${esc(font.name)} · ${esc(font.note)}</option>`,
-    ).join('');
-    const userOptions = fonts
-      .map((font) => {
-        const value = `user:${font.id}`;
-        return `<option value="${esc(value)}"${fontId === value ? ' selected' : ''}>${esc(font.name)}</option>`;
-      })
-      .join('');
     const previewChars = Array.from(logoText).length;
     const previewSize =
       previewChars > 8 ? 9 : previewChars > 4 ? 12 : previewChars > 3 ? 14 : previewChars > 2 ? 18 : 22;
@@ -601,14 +897,14 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(config.logo.text || '')}" placeholder="输入文字标识，例如：落•款 / Nikon" autocomplete="off" spellcheck="false">
       </div>
       <div class="field-row">
-        <label for="logoFontInput">标识字体</label>
+        <label>标识字体</label>
         <span class="value">${esc(fontName)}</span>
       </div>
       <div class="logo-font-row">
-        <select id="logoFontInput" class="select-input" aria-label="文字标识字体">
-          <optgroup label="内置书法字体">${builtinOptions}</optgroup>
-          ${userOptions ? `<optgroup label="我的字体">${userOptions}</optgroup>` : ''}
-        </select>
+        <button type="button" id="logoFontTrigger" class="font-picker-trigger" data-action="open-font-picker" data-value="logo" aria-label="选择文字标识字体">
+          <span class="font-picker-value" style="font-family:${esc(logoFontFamily)}">${esc(fontName)}</span>
+          <span class="font-picker-chevron">${icon('chevronRight', 15)}</span>
+        </button>
         <button type="button" class="link-btn logo-font-upload" data-action="upload-logo-font">${icon('upload', 12)}上传字体</button>
       </div>
 `;
@@ -621,7 +917,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
           <div class="logo-kicker">LOGO OFF</div>
           <div class="logo-name">不显示品牌标识</div>
           <div class="logo-note">文字元素仍会正常保留。</div>
-          ${logoLink('恢复显示', 'logo-restore')}
+          ${usedLogoElsewhere ? '' : logoLink('恢复显示', 'logo-restore')}
         </div>
       </div>`;
   }
@@ -654,7 +950,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       ${
         effectiveVariant === 'custom'
           ? `<div class="custom-color-row logo-color-row">
-        <input id="logoCustomColorInput" class="color-input" type="color" value="${customColor.toLowerCase()}" aria-label="自定义标识颜色" title="自定义标识颜色">
+        ${colorSwatchButton({ id: 'logoCustomColorInput', target: 'logo', color: customColor, label: '自定义标识颜色' })}
         <div class="custom-color-info">
           <span>自定义标识颜色</span>
           <code>${customColor}</code>
@@ -703,6 +999,11 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       ${body}
       ${variantControl}
       ${scaleControl}
+      ${
+        usedLogoElsewhere
+          ? '<p class="help">品牌标识已在其他版式中显示；当前版式只能关闭“无”。</p>'
+          : ''
+      }
       <p class="help">分组和顺序在“位置”页调整。</p>
     </div>`;
 }
@@ -711,7 +1012,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
 /* 03 · Elements                                                       */
 /* ------------------------------------------------------------------ */
 
-function elementsSection(config, meta, ready, customPatternAssets) {
+function elementsSection(config, meta, ready, customPatternAssets, usage = null) {
   const baseDefs = [
     {
       key: 'logo',
@@ -770,17 +1071,29 @@ function elementsSection(config, meta, ready, customPatternAssets) {
       styleKey: 'date',
     },
   ];
-  const baseTiles = baseDefs.map((def) => fieldTileHtml(config, def)).join('');
+  const used = usage || layoutFieldUsage(config);
+  const baseTiles = baseDefs
+    .map((def) =>
+      fieldTileHtml(
+        config,
+        def,
+        def.key === 'logo' ? used.logo : used.elements.has(def.key),
+      ),
+    )
+    .join('');
 
   const customTexts = Array.isArray(config.customTexts) ? config.customTexts : [];
   const customList = customTexts
     .map((entry, index) => {
       const styleKey = `custom:${entry.id}`;
+      const enabled = entry.enabled !== false;
+      const blocked = used.customTexts.has(entry.id);
       return `
-        <div class="custom-text-item">
-          <input type="text" class="text-input text-input-inline" maxlength="48" value="${esc(entry.text)}" data-custom-id="${esc(entry.id)}" aria-label="自定义文本 ${index + 1}" placeholder="输入署名或补充文字…" autocomplete="off" spellcheck="false">
-          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体">Aa</button>
-          <button type="button" class="row-remove" data-action="remove-custom-text" data-value="${esc(entry.id)}" aria-label="删除自定义文本 ${index + 1}" title="删除这段文本">${icon('x', 14)}</button>
+        <div class="custom-text-item${enabled ? '' : ' is-off'}${blocked ? ' is-disabled' : ''}">
+          <button type="button" class="custom-text-toggle" data-action="toggle-custom-text" data-value="${esc(entry.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这段自定义文本`}"${blocked ? ' disabled' : ''}><span class="field-check">${icon('check', 9)}</span></button>
+          <input type="text" class="text-input text-input-inline" maxlength="48" value="${esc(entry.text)}" data-custom-id="${esc(entry.id)}" aria-label="自定义文本 ${index + 1}" placeholder="输入署名或补充文字…" autocomplete="off" spellcheck="false"${blocked ? ' disabled' : ''}>
+          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${blocked ? ' disabled' : ''}>Aa</button>
+          <button type="button" class="row-remove" data-action="remove-custom-text" data-value="${esc(entry.id)}" aria-label="删除自定义文本 ${index + 1}" title="删除这段文本"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
         </div>`;
     })
     .join('');
@@ -792,20 +1105,23 @@ function elementsSection(config, meta, ready, customPatternAssets) {
     .map((entry, index) => {
       const asset = patternAssetMap.get(entry.id);
       const name = entry.name || `自定义图案 ${index + 1}`;
-      const scale = Math.min(2, Math.max(0.4, Number(entry.scale) || 1));
+      const scale = Number.isFinite(Number(entry.scale)) ? Math.max(0, Number(entry.scale)) : 1;
+      const enabled = entry.enabled !== false;
+      const blocked = used.patterns.has(entry.id);
       return `
-        <div class="custom-pattern-item">
+        <div class="custom-pattern-item${enabled ? '' : ' is-off'}${blocked ? ' is-disabled' : ''}">
+          <button type="button" class="custom-pattern-toggle" data-action="toggle-custom-pattern" data-value="${esc(entry.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这个图案`}"${blocked ? ' disabled' : ''}><span class="field-check">${icon('check', 9)}</span></button>
           <div class="custom-pattern-thumb">
             ${asset?.dataUrl ? `<img src="${esc(asset.dataUrl)}" alt="">` : `<span>${icon('image', 16)}</span>`}
           </div>
           <div class="custom-pattern-main">
             <div class="custom-pattern-head">
               <b>${esc(name)}</b>
-              <button type="button" class="row-remove" data-action="remove-custom-pattern" data-value="${esc(entry.id)}" aria-label="删除图案 ${esc(name)}" title="删除图案">${icon('x', 14)}</button>
+              <button type="button" class="row-remove" data-action="remove-custom-pattern" data-value="${esc(entry.id)}" aria-label="删除图案 ${esc(name)}" title="删除图案"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
             </div>
             <label class="custom-pattern-scale">
               <span>大小</span>
-              <input type="range" data-pattern-id="${esc(entry.id)}" data-pattern-prop="scale" min="0.4" max="2" step="0.05" value="${scale}" aria-label="图案大小">
+              <input type="range" data-pattern-id="${esc(entry.id)}" data-pattern-prop="scale" min="0.4" max="2" step="0.05" value="${scale}" aria-label="图案大小"${blocked ? ' disabled' : ''}>
               <em data-pattern-value="scale">${formatSettingValue('scale', scale)}</em>
             </label>
           </div>
@@ -819,17 +1135,18 @@ function elementsSection(config, meta, ready, customPatternAssets) {
       const styleKey = `exif:${field.id}`;
       const value = ready ? resolveExtraFieldValue(field, meta) : '';
       const enabled = field.enabled !== false;
+      const blocked = used.extraFields.has(field.id);
       return `
-        <div class="extra-item${enabled ? '' : ' is-off'}">
-          <button type="button" class="extra-toggle" data-action="toggle-extra" data-value="${esc(field.id)}" aria-pressed="${enabled}" title="${enabled ? '隐藏' : '显示'}这个字段">
+        <div class="extra-item${enabled ? '' : ' is-off'}${blocked ? ' is-disabled' : ''}">
+          <button type="button" class="extra-toggle" data-action="toggle-extra" data-value="${esc(field.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这个字段`}"${blocked ? ' disabled' : ''}>
             <span class="field-check">${icon('check', 9)}</span>
             <span class="extra-info">
               <b>${esc(field.label || field.key)}</b>
               <em>${value ? esc(value) : '当前素材无此字段 · 有则自动显示'}</em>
             </span>
           </button>
-          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置「${esc(field.label || field.key)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体">Aa</button>
-          <button type="button" class="row-remove" data-action="remove-extra-field" data-value="${esc(field.id)}" aria-label="删除字段 ${esc(field.label || field.key)}" title="删除字段">${icon('x', 14)}</button>
+          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置「${esc(field.label || field.key)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${blocked ? ' disabled' : ''}>Aa</button>
+          <button type="button" class="row-remove" data-action="remove-extra-field" data-value="${esc(field.id)}" aria-label="删除字段 ${esc(field.label || field.key)}" title="删除字段"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
         </div>`;
     })
     .join('');
@@ -855,6 +1172,11 @@ function elementsSection(config, meta, ready, customPatternAssets) {
         <span class="section-hint">可逐项调样式</span>
       </div>
       <div class="field-grid">${baseTiles}</div>
+      ${
+        config.layoutMode === 'multi' && config.activeLayoutId
+          ? '<p class="help">其他版式已使用的字段会置灰，同一字段只能在一个版式中显示。</p>'
+          : ''
+      }
 
       <div class="sub-head">
         <span class="sub-title">自定义文本</span>
@@ -918,7 +1240,7 @@ function groupPercent(value, fallback = 0) {
 
 function groupScalePercent(value, fallback = 100) {
   const number = Number(value);
-  const safe = Number.isFinite(number) ? Math.min(100, Math.max(20, number)) : fallback;
+  const safe = Number.isFinite(number) ? Math.max(0, number) : fallback;
   return String(Math.round(safe * 10) / 10);
 }
 
@@ -929,6 +1251,7 @@ function groupTokenHtml(config, group, token, catalog) {
         <span class="group-token-handle" data-token-handle title="拖动换行位置">${icon('dragHandle', 12)}</span>
         <span class="group-token-break-glyph" aria-hidden="true">↵</span>
         <span class="group-token-break-label">换行</span>
+        <button type="button" class="group-token-settings" data-action="edit-break-style" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" aria-label="设置换行行距" title="设置换行行距">${icon('gear', 12)}</button>
         <button type="button" class="group-token-remove" data-action="remove-break" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" aria-label="移除换行" title="移除换行">${icon('x', 11)}</button>
       </div>`;
   }
@@ -943,11 +1266,14 @@ function groupTokenHtml(config, group, token, catalog) {
         : '分隔：拆成并列部分，换行只影响所在部分'
       : glyph === ' '
         ? '空格分隔符：只分隔字段'
-        : '字段分隔符：只分隔字段';
+        : glyph === VERTICAL_FIELD_GLYPH
+          ? '竖线字段分隔：只分隔字段，不拆分内容'
+          : '字段分隔符：只分隔字段';
     return `
       <div class="group-token is-separator${isPart ? ' is-part-separator' : ''}${implicit ? ' is-implicit-separator' : ''}" data-group-id="${esc(group.id)}" data-token-id="${esc(token.id)}" title="拖动调整位置；点击符号切换（${kindLabel}）">
         <span class="group-token-handle" data-token-handle title="拖动">${icon('dragHandle', 12)}</span>
         <button type="button" class="group-token-glyph" data-action="cycle-separator" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" title="切换分隔符符号（${kindLabel}）">${esc(displayGlyph)}</button>
+        <button type="button" class="group-token-settings" data-action="edit-separator-style" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" aria-label="设置分隔符样式" title="设置分隔符样式">${icon('gear', 12)}</button>
         <button type="button" class="group-token-remove" data-action="remove-separator" data-group-id="${esc(group.id)}" data-value="${esc(token.id)}" aria-label="移除分隔符" title="移除分隔符">${icon('x', 11)}</button>
       </div>`;
   }
@@ -962,7 +1288,7 @@ function groupTokenHtml(config, group, token, catalog) {
       (entry) => `pattern:${entry.id}` === token.id,
     );
     label = pattern?.name || '自定义图案';
-    off = !pattern;
+    off = !pattern || pattern.enabled === false;
   } else {
     const item = catalog.get(token.id);
     label = item?.label || token.id;
@@ -982,6 +1308,7 @@ function positionSection(config, meta, groupLayouts) {
   const isOverlay = config.style === 'overlay';
   const isFrame = config.style === 'frame';
   const isBoard = config.style === 'board';
+  const multiEditing = config.layoutMode === 'multi' && Boolean(config.activeLayoutId);
   const canChooseFrameSide =
     isFrame && config.frame?.kind === 'full' && config.frame?.fullMode === 'equal';
   const boardRatio = config.board?.ratio || 'original';
@@ -1296,6 +1623,8 @@ function positionSection(config, meta, groupLayouts) {
             <div class="group-add-actions">
               <button type="button" class="group-add-separator group-add-part" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="|" title="添加竖线分隔，把组分成并排部分">| <span>分隔</span></button>
               <button type="button" class="group-add-separator group-add-part" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="|" data-implicit="true" title="添加隐式分隔符：与竖线分隔占位一致，但不显示竖线">▯ <span>隐式分隔</span></button>
+              <span class="group-add-divider" aria-hidden="true"></span>
+              <button type="button" class="group-add-separator" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="${VERTICAL_FIELD_GLYPH}" title="添加竖线字段分隔：只分隔字段，不拆分内容">${VERTICAL_FIELD_GLYPH} <span>竖线</span></button>
               <button type="button" class="group-add-separator" data-action="add-separator" data-value="${esc(group.id)}" data-glyph="·" title="添加圆点，分隔字段">• <span>圆点</span></button>
               <button type="button" class="group-add-separator" data-action="add-separator" data-value="${esc(group.id)}" data-glyph=" " title="添加空格分隔符">␣ <span>空格</span></button>
               <button type="button" class="group-add-separator group-add-break" data-action="add-break" data-value="${esc(group.id)}" title="在组内加入一个强制换行">↵ <span>换行</span></button>
@@ -1314,6 +1643,11 @@ function positionSection(config, meta, groupLayouts) {
         <h3>元素组与位置</h3>
         <span class="section-hint">${groups.length} 个组</span>
       </div>
+      ${
+        multiEditing
+          ? '<p class="help multi-inner-drag-hint">多版式中，元素组的画布解离范围限于当前版式及其内层版式，不会进入更外层版式。</p>'
+          : ''
+      }
       <div class="group-toolbar">
         <p class="help">${
           isFrame
@@ -1403,7 +1737,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
       <span class="upload-icon">${icon('upload', 18)}</span>
       <span>
         <span class="logo-upload-title">上传字体文件</span>
-        <span class="logo-upload-sub">TTF / OTF / WOFF / WOFF2 · 最大 50 MB · 仅保存在本机</span>
+        <span class="logo-upload-sub">TTF / OTF / WOFF / WOFF2 · 最大 50 MB</span>
       </span>
     </button>`;
 
@@ -1440,7 +1774,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
         ].join(''),
       )}
       <div class="custom-color-row font-color-row${tone === 'custom' ? ' is-active' : ''}">
-        <input id="fontColorInput" class="color-input" type="color" value="${ink.toLowerCase()}" aria-label="自定义字体颜色" title="自定义字体颜色">
+        ${colorSwatchButton({ id: 'fontColorInput', target: 'font', color: ink, label: '自定义字体颜色' })}
         <div class="custom-color-info">
           <span>自定义字体颜色</span>
           <code>${esc(ink)}</code>
@@ -1459,7 +1793,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
         <span class="value">${esc(ink)}</span>
       </div>
       <div class="custom-color-row font-color-row">
-        <input id="fontColorInput" class="color-input" type="color" value="${ink.toLowerCase()}" aria-label="自定义字体颜色" title="自定义字体颜色">
+        ${colorSwatchButton({ id: 'fontColorInput', target: 'font', color: ink, label: '自定义字体颜色' })}
         <div class="custom-color-info">
           <span>自定义文字颜色</span>
           <code>${esc(ink)}</code>
@@ -1539,7 +1873,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
             : ''
       }
       <div class="custom-color-row">
-        <input id="paperColorInput" class="color-input" type="color" value="${esc(config.paperColor.toLowerCase())}" aria-label="自定义纸张底色" title="自定义纸张底色">
+        ${colorSwatchButton({ id: 'paperColorInput', target: 'paper', color: config.paperColor, label: '自定义纸张底色' })}
         <div class="custom-color-info">
           <span>自定义纯色底 · 文字自动反色</span>
           <code>${esc(config.paperColor)}</code>
@@ -1693,10 +2027,6 @@ function outputSection(
         </div>
         ${maskOnlyOption(config)}
         ${videoBody}
-        <div class="privacy-note">
-          ${icon('shield', 15)}
-          <span>照片和视频只在本机处理。</span>
-        </div>
       </div>`;
   }
 
@@ -1766,10 +2096,6 @@ function outputSection(
       </div>
       ${maskOnlyOption(config)}
       ${imageBody}
-      <div class="privacy-note">
-        ${icon('shield', 15)}
-        <span>照片和视频只在本机处理。</span>
-      </div>
     </div>`;
 }
 
@@ -1803,6 +2129,11 @@ export function buildInspectorHtml({
   const isBoard = config.style === 'board';
   const isSingle = config.style === 'frame' && config.frame.kind === 'single';
   const isWeighted = config.style === 'frame' && config.frame.kind === 'full' && config.frame.fullMode === 'weighted';
+  const isMultiMode = config.layoutMode === 'multi';
+  const multiEditing = isMultiMode && Boolean(config.activeLayoutId);
+  const multiOverview = isMultiMode && !multiEditing;
+  const layoutCount = Array.isArray(config.multiLayouts) ? config.multiLayouts.length : 0;
+  const otherFieldUsage = layoutFieldUsage(config);
 
   const sourceFormat = formatKeyFromMime(meta?.mime || item?.file?.type, item?.name);
   const frameDescription = isSingle
@@ -1819,15 +2150,19 @@ export function buildInspectorHtml({
       ${styleCard('board', isBoard, isBoard ? '画面居中 · 背景板' : '画面居中 · 圆角 / 阴影')}
     </div>`;
 
-  const styleHint = isOverlay
-    ? '直接叠加'
-    : isBoard
-      ? '背景板'
-      : isSingle
-        ? '单边框'
-        : isWeighted
-          ? '全边框 · 信息侧加宽'
-          : '全边框 · 等宽';
+  const styleHint = multiOverview
+    ? `多版式 · ${layoutCount ? `${layoutCount} 层` : '空'}`
+    : multiEditing
+      ? `正在编辑 · ${layoutStyleName(config)}`
+      : isOverlay
+        ? '直接叠加'
+        : isBoard
+          ? '背景板'
+          : isSingle
+            ? '单边框'
+            : isWeighted
+              ? '全边框 · 信息侧加宽'
+              : '全边框 · 等宽';
 
   const mobileTabDefs = [
     ['layout', '版式', 'frame'],
@@ -1840,9 +2175,10 @@ export function buildInspectorHtml({
   const mobileTabsHtml = mobileTabDefs
     .map(
       ([value, label, iconName]) => {
-        const active = value === mobileTab;
+        const blocked = multiOverview && value !== 'layout';
+        const active = value === (multiOverview ? 'layout' : mobileTab);
         return `
-        <button type="button" class="mobile-tab${active ? ' is-active' : ''}" role="tab" data-action="mobile-tab" data-value="${value}" aria-selected="${active}">
+        <button type="button" class="mobile-tab${active ? ' is-active' : ''}${blocked ? ' is-disabled' : ''}" role="tab" data-action="mobile-tab" data-value="${value}" aria-selected="${active}"${blocked ? ' disabled' : ''}>
           ${icon(iconName, 15)}
           <span>${label}</span>
         </button>`;
@@ -1890,16 +2226,36 @@ export function buildInspectorHtml({
     </nav>
     <div class="inspector-scroll">
       <div class="panel-section" data-section="layout">
-        <div class="section-head">
-          <span class="section-num">01</span>
-          <h3>版式</h3>
-          <span class="section-hint">${esc(styleHint)}</span>
-        </div>
-        ${styleOptions}
-        ${layoutSection(config)}
+        ${
+          multiEditing
+            ? `<div class="section-head layout-edit-head">
+                 <button type="button" class="layout-edit-back" data-action="layout-back" title="返回版式列表" aria-label="返回版式列表">${icon('chevronLeft', 16)}</button>
+                 <span class="section-num">01</span>
+                 <div class="layout-edit-title">
+                   <h3>版式</h3>
+                   <span class="layout-edit-style">${esc(layoutStyleName(config))}</span>
+                 </div>
+                 <button type="button" class="row-remove layout-edit-delete" data-action="layout-delete" data-value="${esc(config.activeLayoutId)}" title="删除这个版式" aria-label="删除当前版式">${icon('trash', 14)}</button>
+               </div>`
+            : `<div class="section-head">
+                 <span class="section-num">01</span>
+                 <h3>版式</h3>
+                 <span class="section-hint">${esc(styleHint)}</span>
+               </div>`
+        }
+        ${
+          multiEditing
+            ? layoutSection(config)
+            : `${layoutModeSwitchHtml(config)}
+               ${
+                 multiOverview
+                   ? multiLayoutListHtml(config)
+                   : `${styleOptions}${layoutSection(config)}`
+               }`
+        }
       </div>
-      ${logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk)}
-      ${elementsSection(config, meta, ready, customPatternAssets)}
+      ${logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk, otherFieldUsage.logo)}
+      ${elementsSection(config, meta, ready, customPatternAssets, otherFieldUsage)}
       ${positionSection(config, meta, groupLayouts)}
       ${fontSection(config, userFonts, effectiveInk, accentColors, item?.kind === 'video')}
       ${outputSection(config, sourceFormat, ready, {
@@ -2004,6 +2360,148 @@ export function buildAddFieldModalHtml({ candidates, addedIds }) {
     </div>`;
 }
 
+export function fieldFontPreviewFamily(fontId, userFonts = []) {
+  if (typeof fontId === 'string' && fontId.startsWith('logo:')) {
+    return resolveLogoFontFamily(fontId.slice(5), userFonts);
+  }
+  return resolveFontFamilies(fontId, userFonts).sans;
+}
+
+function fontPickerOption(value, label, family, active) {
+  const stack = String(family || '').replace(/"/g, "'");
+  return `
+    <button type="button" class="font-picker-option${active ? ' is-active' : ''}" data-action="pick-font" data-value="${esc(value)}" aria-pressed="${active}" title="使用字体：${esc(label)}">
+      <span class="font-picker-option-name" style="font-family:${esc(stack)}">${esc(label)}</span>
+      <span class="font-picker-check">${icon('check', 12)}</span>
+    </button>`;
+}
+
+function fontPickerSection(title, content) {
+  if (!content) return '';
+  return `
+    <section class="font-picker-section">
+      <h3 class="font-picker-section-title">${esc(title)}</h3>
+      <div class="font-picker-list">${content}</div>
+    </section>`;
+}
+
+function fontPickerSeriesRows(fonts, isLogo, current) {
+  const series = new Map();
+  for (const font of fonts) {
+    if (!font.series) continue;
+    if (!series.has(font.series)) {
+      series.set(font.series, { label: font.seriesLabel || font.series, fonts: [] });
+    }
+    series.get(font.series).fonts.push(font);
+  }
+  return [...series.entries()]
+    .map(([seriesId, entry]) => {
+      const representative =
+        entry.fonts.find(
+          (font) =>
+            font.styleLabel === (seriesId.startsWith('ark') ? 'Monospaced' : 'Classic (Regular)'),
+        ) || entry.fonts[0];
+      const valueFor = (font) => (isLogo ? font.id : `logo:${font.id}`);
+      const activeFont = entry.fonts.find((font) => valueFor(font) === current);
+      const open = Boolean(activeFont);
+      const meta = activeFont ? activeFont.styleLabel : `${entry.fonts.length} 种样式`;
+      const styleOptions = entry.fonts
+        .map((font) =>
+          fontPickerOption(
+            valueFor(font),
+            font.styleLabel || font.name,
+            font.family,
+            valueFor(font) === current,
+          ),
+        )
+        .join('');
+      return `
+        <div class="font-series${activeFont ? ' has-active' : ''}">
+          <button type="button" class="font-series-toggle" data-action="toggle-font-series" data-value="${esc(seriesId)}" aria-expanded="${open}">
+            <span class="font-series-main">
+              <span class="font-series-name" style="font-family:${esc(representative.family.replace(/"/g, "'"))}">${esc(entry.label)}</span>
+              <span class="font-series-meta">${esc(meta)}</span>
+            </span>
+            <span class="font-series-chevron">${icon('chevronRight', 16)}</span>
+          </button>
+          <div class="font-series-options"${open ? '' : ' hidden'}>${styleOptions}</div>
+        </div>`;
+    })
+    .join('');
+}
+
+/**
+ * Custom font chooser shared by the text-logo panel and the field-style modal.
+ * Every option renders its own name in that font; grouped sections replace the
+ * browser-native select so names and previews are visible together.
+ */
+export function buildFontPickerModalHtml({ target = 'logo', current = '', userFonts = [] } = {}) {
+  const isLogo = target === 'logo';
+  const fonts = Array.isArray(userFonts) ? userFonts : [];
+  const sections = [];
+
+  if (!isLogo) {
+    sections.push(
+      fontPickerSection(
+        '基础字体',
+        BUILTIN_FONTS.map((font) =>
+          fontPickerOption(font.id, font.name, font.sans, current === font.id),
+        ).join(''),
+      ),
+    );
+  }
+
+  const logoGroups = [
+    ['chinese-calligraphy', '中文书法字体'],
+    ['english-calligraphy', '英文书法字体'],
+    ['hardware', '硬件仿真字体'],
+  ];
+  for (const [category, title] of logoGroups) {
+    const list = TEXT_LOGO_FONTS.filter((font) => font.category === category);
+    const content =
+      category === 'hardware'
+        ? fontPickerSeriesRows(list, isLogo, current)
+        : list
+            .map((font) => {
+              const value = isLogo ? font.id : `logo:${font.id}`;
+              return fontPickerOption(value, font.name, font.family, current === value);
+            })
+            .join('');
+    sections.push(fontPickerSection(title, content));
+  }
+
+  if (fonts.length) {
+    const content = fonts
+      .map((font) => {
+        const value = `user:${font.id}`;
+        const family = isLogo
+          ? resolveLogoFontFamily(value, fonts)
+          : resolveFontFamilies(value, fonts).sans;
+        return fontPickerOption(value, font.name, family, current === value);
+      })
+      .join('');
+    sections.push(fontPickerSection('本地上传字体', content));
+  }
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal font-picker-modal" role="dialog" aria-modal="true" aria-labelledby="fontPickerTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">FONT</div>
+            <h2 id="fontPickerTitle">${isLogo ? '选择标识字体' : '选择字体'}</h2>
+            <p>每个字体名称都会直接用对应字体显示，方便同时比较字形效果。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body font-picker-body">${sections.join('')}</div>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-quiet" data-action="close-modal">完成</button>
+        </div>
+      </div>
+    </div>`;
+}
+
 export function fieldFontName(fontId, userFonts = []) {
   if (typeof fontId !== 'string') return '默认搭配';
   if (fontId.startsWith('user:')) {
@@ -2052,24 +2550,18 @@ export function buildFieldStyleModalHtml({
   const fontFollow = style?.fontFollow !== false;
   const storedFont =
     typeof style?.font === 'string' &&
-    /^(?:mixed|sans|serif|mono|logo:(?:mashan|longcang|greatvibes|allura)|user:[A-Za-z0-9_-]{1,80})$/.test(
+    /^(?:mixed|sans|serif|mono|logo:[A-Za-z0-9_-]{1,80}|user:[A-Za-z0-9_-]{1,80})$/.test(
       style.font,
     )
       ? style.font
       : null;
   const selectedFont = fontFollow ? globalFontId || 'mixed' : storedFont || globalFontId || 'mixed';
   const availableFonts = Array.isArray(userFonts) ? userFonts : [];
-  const option = (value, label) =>
-    `<option value="${esc(value)}"${selectedFont === value ? ' selected' : ''}>${esc(label)}</option>`;
-  const userFontOptions = availableFonts
-    .map((font) => option(`user:${font.id}`, `${font.name}（本地字体）`))
-    .join('');
   const fontSelect = `
-    <select id="fieldFontInput" class="select-input field-font-select" aria-label="字段字体"${fontFollow ? ' disabled' : ''}>
-      <optgroup label="内置字体">${BUILTIN_FONTS.map((font) => option(font.id, font.name)).join('')}</optgroup>
-      <optgroup label="书法 / 手写">${TEXT_LOGO_FONTS.map((font) => option(`logo:${font.id}`, font.name)).join('')}</optgroup>
-      ${userFontOptions ? `<optgroup label="本地上传字体">${userFontOptions}</optgroup>` : ''}
-    </select>`;
+    <button type="button" id="fieldFontTrigger" class="font-picker-trigger field-font-trigger" data-action="open-font-picker" data-value="field" aria-label="选择字段字体"${fontFollow ? ' disabled' : ''}>
+      <span class="font-picker-value" data-field-font-name style="font-family:${esc(fieldFontPreviewFamily(selectedFont, availableFonts))}">${esc(fieldFontName(selectedFont, availableFonts))}</span>
+      <span class="font-picker-chevron">${icon('chevronRight', 15)}</span>
+    </button>`;
 
   return `
     <div class="modal-backdrop" data-modal-backdrop>
@@ -2098,8 +2590,8 @@ export function buildFieldStyleModalHtml({
               <span>字号</span>
               <span class="value" data-field-size-value>${sizePercent}%</span>
             </div>
-            <input id="fieldSizeInput" type="range" min="60" max="180" step="5" value="${sizePercent}" aria-label="字段字号比例" data-autofocus>
-            <div class="field-style-scale"><span>60%</span><span>100%</span><span>180%</span></div>
+            <input id="fieldSizeInput" type="range" min="20" max="500" step="5" value="${sizePercent}" aria-label="字段字号比例" data-autofocus>
+            <div class="field-style-scale"><span>20%</span><span>100%</span><span>500%</span></div>
           </div>
 
           <div class="field-style-block">
@@ -2116,7 +2608,7 @@ export function buildFieldStyleModalHtml({
               <span class="meta-check-text"><b>跟随全局字体颜色</b><em>取消勾选后可单独取色</em></span>
             </label>
             <div class="custom-color-row field-style-color-row${follow ? ' is-disabled' : ''}">
-              <input id="fieldColorInput" class="color-input" type="color" value="${ink.toLowerCase()}" aria-label="字段独立颜色"${follow ? ' disabled' : ''}>
+              ${colorSwatchButton({ id: 'fieldColorInput', target: 'field', color: ink, label: '字段独立颜色', disabled: follow })}
               <div class="custom-color-info">
                 <span>独立颜色</span>
                 <code data-field-color-code>${esc(ink)}</code>
@@ -2138,6 +2630,12 @@ export function buildFieldStyleModalHtml({
 /* ------------------------------------------------------------------ */
 
 function presetSummary(config) {
+  if (config.layoutMode === 'multi') {
+    const layers = Array.isArray(config.multiLayouts) ? config.multiLayouts : [];
+    if (!layers.length) return '多版式 · 空';
+    const names = layers.slice().reverse().slice(0, 3).map((layer) => layoutStyleName(layer)).join(' / ');
+    return `多版式 · ${layers.length} 层${names ? ` · ${names}${layers.length > 3 ? ' …' : ''}` : ''}`;
+  }
   const isOverlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
   let styleText;

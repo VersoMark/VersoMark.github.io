@@ -1,3 +1,14 @@
+export const BOARD_RATIO_OPTIONS = [
+  ['original', '原始比例（默认）'],
+  ['1:1', '1:1 方形'],
+  ['4:5', '4:5 竖版'],
+  ['3:4', '3:4 竖版'],
+  ['2:3', '2:3 竖版'],
+  ['3:2', '3:2 横版'],
+  ['16:9', '16:9 宽幅'],
+  ['9:16', '9:16 竖屏'],
+];
+
 export function boardEqualAllowed(ratio) {
   return ratio === 'original';
 }

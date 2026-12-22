@@ -1,4 +1,10 @@
 import { insertDefaultLineBreak, normalizeElementGroups } from './element-groups.js';
+import {
+  LAYOUT_LIMIT,
+  applyLayoutVisual,
+  snapshotLayoutVisual,
+} from './layout-workspace.js';
+import { HARDWARE_FONTS } from './hardware-fonts.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   BUILT_IN_PRESETS,
@@ -9,6 +15,10 @@ import {
 export const CONFIG_KEY = 'luokuan.config.v1';
 
 export const DEFAULT_CONFIG = {
+  layoutMode: 'single',
+  activeLayoutId: null,
+  singleLayout: null,
+  multiLayouts: [],
   style: 'frame',
   board: {
     ratio: 'original',
@@ -25,11 +35,21 @@ export const DEFAULT_CONFIG = {
     side: 'bottom',
     fullMode: 'equal',
     fullWidth: 6,
-    fullThinWidth: 3.8,
+    fullThinWidth: 4,
     fullInfoWidth: 10,
     singleWidth: 8.5,
     zone: 'bottom',
     sideRotation: 'rotate',
+    innerLiner: false,
+    innerLinerColor: '#000000',
+    innerLinerWidth: 1.2,
+    outerLiner: false,
+    outerLinerColor: '#000000',
+    outerLinerWidth: 1.2,
+    outerLinerShadow: false,
+    outerLinerShadowStrength: 55,
+    innerLinerShadow: false,
+    innerLinerShadowStrength: 55,
   },
   overlay: {
     inset: 4.5,
@@ -46,6 +66,8 @@ export const DEFAULT_CONFIG = {
   paperBlur: 50,
   paperColor: '#F3EEE4',
   inkColor: '#26231F',
+  nestedShadow: false,
+  nestedShadowStrength: 55,
   logo: {
     mode: 'auto',
     brand: null,
@@ -121,12 +143,23 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const HEX = /^#[0-9a-f]{6}$/i;
 const LOGO_MODES = new Set(['auto', 'library', 'upload', 'text', 'none']);
 const BOARD_RATIOS = ['original', '1:1', '4:5', '3:4', '2:3', '3:2', '16:9', '9:16'];
-const LOGO_FONT_IDS = ['mashan', 'longcang', 'greatvibes', 'allura'];
+const LOGO_FONT_IDS = [
+  'mashan',
+  'longcang',
+  'greatvibes',
+  'allura',
+  ...HARDWARE_FONTS.map((font) => font.id),
+];
 
 function clampNumber(value, min, max, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.min(max, Math.max(min, number));
+}
+
+function nonNegativeNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number) : fallback;
 }
 
 function pick(value, valid, fallback) {
@@ -150,7 +183,7 @@ const EXTRA_FIELD_LIMIT = 24;
 const FIELD_WEIGHTS = [300, 400, 500, 600, 700];
 const FIELD_STYLE_KEY = /^(?:model|lens|focal|aperture|shutter|iso|date|custom:[A-Za-z0-9_-]{1,60}|exif:(?:exif|makerNotes|system):[^\u0000-\u001f]{1,200})$/;
 const FIELD_FONT_VALUES = ['mixed', 'sans', 'serif', 'mono'];
-const FIELD_FONT_LOGO_IDS = ['mashan', 'longcang', 'greatvibes', 'allura'];
+const FIELD_FONT_LOGO_IDS = LOGO_FONT_IDS;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -168,7 +201,7 @@ export function sanitizeCustomTexts(list) {
     while (seen.has(id)) id = `${id}-${result.length + 1}`;
     seen.add(id);
     const text = typeof source.text === 'string' ? source.text.replace(/\s+/g, ' ').slice(0, 48) : '';
-    result.push({ id, text });
+    result.push({ id, text, enabled: source.enabled !== false });
   }
   return result;
 }
@@ -191,7 +224,8 @@ export function sanitizeCustomPatterns(list) {
     result.push({
       id,
       name,
-      scale: clampNumber(entry.scale, 0.4, 2, 1),
+      scale: nonNegativeNumber(entry.scale, 1),
+      enabled: entry.enabled !== false,
     });
   }
   return result;
@@ -226,7 +260,7 @@ export function sanitizeFieldStyles(raw) {
     if (!FIELD_STYLE_KEY.test(key) || !isPlainObject(style)) continue;
     const next = {};
     if (style.size !== undefined) {
-      next.size = clampNumber(style.size, 0.5, 2, 1);
+      next.size = clampNumber(style.size, 0.2, 5, 1);
     }
     if (style.weight !== undefined) {
       const weight = Number(style.weight);
@@ -256,6 +290,43 @@ export function sanitizeFieldStyles(raw) {
   return result;
 }
 
+/** A field/logo can only be visible in one layer. Outermost wins on import. */
+function enforceLayoutFieldUniqueness(layers) {
+  const usedElements = new Set();
+  const usedTexts = new Set();
+  const usedPatterns = new Set();
+  const usedExtras = new Set();
+  let usedLogo = false;
+  for (const layer of Array.isArray(layers) ? layers : []) {
+    if (!layer || typeof layer !== 'object') continue;
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+      if (layer.elements?.[key] === true) {
+        if (usedElements.has(key)) layer.elements[key] = false;
+        else usedElements.add(key);
+      }
+    }
+    if (layer.logo?.mode && layer.logo.mode !== 'none') {
+      if (usedLogo) layer.logo.mode = 'none';
+      else usedLogo = true;
+    }
+    for (const entry of Array.isArray(layer.customTexts) ? layer.customTexts : []) {
+      if (!entry?.id || entry.enabled === false) continue;
+      if (usedTexts.has(entry.id)) entry.enabled = false;
+      else usedTexts.add(entry.id);
+    }
+    for (const entry of Array.isArray(layer.customPatterns) ? layer.customPatterns : []) {
+      if (!entry?.id || entry.enabled === false) continue;
+      if (usedPatterns.has(entry.id)) entry.enabled = false;
+      else usedPatterns.add(entry.id);
+    }
+    for (const field of Array.isArray(layer.extraFields) ? layer.extraFields : []) {
+      if (!field?.id || field.enabled === false) continue;
+      if (usedExtras.has(field.id)) field.enabled = false;
+      else usedExtras.add(field.id);
+    }
+  }
+}
+
 export function mergeConfig(raw) {
   const base = clone(DEFAULT_CONFIG);
   if (!raw || typeof raw !== 'object') return base;
@@ -279,14 +350,47 @@ export function mergeConfig(raw) {
       base.frame.sideRotation,
     );
     base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'weighted'], base.frame.fullMode);
-    base.frame.fullWidth = clampNumber(raw.frame.fullWidth, 4, 11.5, base.frame.fullWidth);
-    base.frame.fullThinWidth = clampNumber(raw.frame.fullThinWidth, 2.5, 5.5, base.frame.fullThinWidth);
-    base.frame.fullInfoWidth = clampNumber(raw.frame.fullInfoWidth, 8, 18, base.frame.fullInfoWidth);
-    base.frame.singleWidth = clampNumber(raw.frame.singleWidth, 6, 14, base.frame.singleWidth);
+    base.frame.fullWidth = nonNegativeNumber(raw.frame.fullWidth, base.frame.fullWidth);
+    base.frame.fullThinWidth = nonNegativeNumber(raw.frame.fullThinWidth, base.frame.fullThinWidth);
+    base.frame.fullInfoWidth = nonNegativeNumber(raw.frame.fullInfoWidth, base.frame.fullInfoWidth);
+    base.frame.singleWidth = nonNegativeNumber(raw.frame.singleWidth, base.frame.singleWidth);
+    for (const side of ['inner', 'outer']) {
+      base.frame[`${side}Liner`] = raw.frame[`${side}Liner`] === true;
+      const rawColor = raw.frame[`${side}LinerColor`];
+      if (typeof rawColor === 'string' && HEX.test(rawColor)) {
+        base.frame[`${side}LinerColor`] = rawColor.toUpperCase();
+      }
+      base.frame[`${side}LinerWidth`] = nonNegativeNumber(
+        raw.frame[`${side}LinerWidth`],
+        base.frame[`${side}LinerWidth`],
+      );
+    }
+    base.frame.outerLinerShadow = raw.frame.outerLinerShadow === true;
+    base.frame.outerLinerShadowStrength = clampNumber(
+      raw.frame.outerLinerShadowStrength,
+      0,
+      100,
+      base.frame.outerLinerShadowStrength,
+    );
+    base.frame.innerLinerShadow = raw.frame.innerLinerShadow === true;
+    base.frame.innerLinerShadowStrength = clampNumber(
+      raw.frame.innerLinerShadowStrength,
+      0,
+      100,
+      base.frame.innerLinerShadowStrength,
+    );
   }
 
+  base.nestedShadow = raw.nestedShadow === true;
+  base.nestedShadowStrength = clampNumber(
+    raw.nestedShadowStrength,
+    0,
+    100,
+    base.nestedShadowStrength,
+  );
+
   if (raw.overlay && typeof raw.overlay === 'object') {
-    base.overlay.inset = clampNumber(raw.overlay.inset, 2.5, 9, base.overlay.inset);
+    base.overlay.inset = nonNegativeNumber(raw.overlay.inset, base.overlay.inset);
     base.overlay.tone = pick(raw.overlay.tone, ['auto', 'light', 'dark', 'custom'], base.overlay.tone);
   }
 
@@ -308,8 +412,8 @@ export function mergeConfig(raw) {
       base.board.sideMode = 'opposite';
     }
     base.board.zone = normalizeBoardZone(base.board.zone, base.board.ratio);
-    base.board.padding = clampNumber(raw.board.padding, 2, 14, base.board.padding);
-    base.board.radius = clampNumber(raw.board.radius, 0, 12, base.board.radius);
+    base.board.padding = nonNegativeNumber(raw.board.padding, base.board.padding);
+    base.board.radius = nonNegativeNumber(raw.board.radius, base.board.radius);
     base.board.shadow = clampNumber(raw.board.shadow, 0, 100, base.board.shadow);
     base.board.keepOriginalSize = raw.board.keepOriginalSize === true;
   }
@@ -362,7 +466,7 @@ export function mergeConfig(raw) {
     if (typeof raw.logo.customColor === 'string' && HEX.test(raw.logo.customColor)) {
       base.logo.customColor = raw.logo.customColor.toUpperCase();
     }
-    base.logo.scale = clampNumber(raw.logo.scale, 0.5, 2, base.logo.scale);
+    base.logo.scale = nonNegativeNumber(raw.logo.scale, base.logo.scale);
     base.logo.text =
       typeof raw.logo.text === 'string'
         ? raw.logo.text.replace(/\s+/g, ' ').slice(0, 40)
@@ -462,6 +566,62 @@ export function mergeConfig(raw) {
   // version travels with the configuration.
   if (rawHasGroups && !(Number(raw.elementGroupsVersion) >= 2)) {
     insertDefaultLineBreak(base.elementGroups[0]);
+  }
+
+  const topLevelVisual = snapshotLayoutVisual(base);
+  const layoutMode = raw.layoutMode === 'multi' ? 'multi' : 'single';
+  const parseLayoutVisual = (source) => {
+    if (!source || typeof source !== 'object') return null;
+    const merged = mergeConfig(source);
+    return snapshotLayoutVisual(merged);
+  };
+  const singleLayout =
+    parseLayoutVisual(raw.singleLayout) || topLevelVisual;
+  const multiLayouts = [];
+  const seenLayoutIds = new Set();
+  for (const rawLayout of Array.isArray(raw.multiLayouts) ? raw.multiLayouts : []) {
+    if (multiLayouts.length >= LAYOUT_LIMIT) break;
+    if (!rawLayout || typeof rawLayout !== 'object') continue;
+    const rawId = typeof rawLayout.id === 'string' ? rawLayout.id : '';
+    let id = /^[A-Za-z0-9_-]{3,80}$/.test(rawId)
+      ? rawId
+      : `layout-${multiLayouts.length + 1}`;
+    while (seenLayoutIds.has(id)) id = `${id}-${multiLayouts.length + 1}`;
+    const visual = parseLayoutVisual(rawLayout);
+    if (!visual) continue;
+    seenLayoutIds.add(id);
+    multiLayouts.push({ id, ...visual });
+  }
+  let activeLayoutId =
+    typeof raw.activeLayoutId === 'string' && seenLayoutIds.has(raw.activeLayoutId)
+      ? raw.activeLayoutId
+      : null;
+  base.layoutMode = layoutMode;
+  base.singleLayout = singleLayout;
+  base.multiLayouts = multiLayouts;
+  base.activeLayoutId = activeLayoutId;
+  if (layoutMode === 'multi') {
+    if (activeLayoutId) {
+      const activeLayer = multiLayouts.find((layer) => layer.id === activeLayoutId);
+      if (activeLayer) {
+        // The live top-level design wins while a layer is being edited.
+        applyLayoutVisual(activeLayer, base);
+      } else {
+        base.activeLayoutId = null;
+        activeLayoutId = null;
+      }
+    }
+    enforceLayoutFieldUniqueness(multiLayouts);
+    if (activeLayoutId) {
+      const activeLayer = multiLayouts.find((layer) => layer.id === activeLayoutId);
+      if (activeLayer) applyLayoutVisual(base, activeLayer);
+      else applyLayoutVisual(base, singleLayout);
+    } else {
+      applyLayoutVisual(base, singleLayout);
+    }
+  } else {
+    base.activeLayoutId = null;
+    base.singleLayout = snapshotLayoutVisual(base);
   }
 
   return base;

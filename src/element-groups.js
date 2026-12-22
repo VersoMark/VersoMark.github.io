@@ -13,7 +13,8 @@
 
 export const MAIN_GROUP_ID = 'main';
 export const MAIN_GROUP_NAME = '主元素组';
-export const SEPARATOR_GLYPHS = ['·', ' ', '/', '—', '•', '|'];
+export const VERTICAL_FIELD_GLYPH = '│';
+export const SEPARATOR_GLYPHS = ['·', ' ', '/', '—', '•', '|', VERTICAL_FIELD_GLYPH];
 export const PART_SEPARATOR_GLYPHS = ['|'];
 export const BASE_ELEMENT_KEYS = ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date'];
 export const BASE_ELEMENT_LABELS = {
@@ -75,6 +76,60 @@ export function cycleSeparatorGlyph(glyph) {
   return SEPARATOR_GLYPHS[(index + 1) % SEPARATOR_GLYPHS.length];
 }
 
+export function normalizeBreakStyle(style) {
+  if (!style || typeof style !== 'object') return null;
+  const lineGap = readStyleNumber(style.lineGap, 0, 4);
+  return lineGap == null ? null : { lineGap };
+}
+
+export function separatorStyleKind(glyph, implicit = false) {
+  if (PART_SEPARATOR_GLYPHS.includes(glyph)) return implicit ? 'implicit' : 'part-line';
+  if (glyph === VERTICAL_FIELD_GLYPH) return 'field-line';
+  if (glyph === ' ') return 'space';
+  return 'glyph';
+}
+
+function readStyleNumber(value, min, max) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : null;
+}
+
+export function normalizeSeparatorStyle(style, glyph, implicit = false) {
+  if (!style || typeof style !== 'object') return null;
+  const kind = separatorStyleKind(glyph, implicit);
+  const result = {};
+  if (kind === 'part-line' || kind === 'field-line') {
+    const length = readStyleNumber(style.length, 0.05, 1.5);
+    const thickness = readStyleNumber(style.thickness, 0.2, 5);
+    const gap = readStyleNumber(style.gap, 0, 4);
+    if (length != null) result.length = length;
+    if (thickness != null) result.thickness = thickness;
+    if (gap != null) result.gap = gap;
+    if (typeof style.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(style.color)) {
+      result.color = style.color.toUpperCase();
+    }
+  } else if (kind === 'implicit') {
+    const gap = readStyleNumber(style.gap, 0, 4);
+    if (gap != null) result.gap = gap;
+  } else if (kind === 'space') {
+    const size = readStyleNumber(style.size, 0.2, 3);
+    const gap = readStyleNumber(style.gap, 0, 4);
+    if (size != null) result.size = size;
+    if (gap != null) result.gap = gap;
+  } else {
+    const size = readStyleNumber(style.size, 0.2, 3);
+    const weight = readStyleNumber(style.weight, 100, 900);
+    const gap = readStyleNumber(style.gap, 0, 4);
+    if (size != null) result.size = size;
+    if (weight != null) result.weight = weight;
+    if (gap != null) result.gap = gap;
+    if (typeof style.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(style.color)) {
+      result.color = style.color.toUpperCase();
+    }
+  }
+  return Object.keys(result).length ? result : null;
+}
+
 export function makeBreakToken() {
   return { type: 'break', id: newTokenId('break') };
 }
@@ -115,10 +170,10 @@ export function activeElementTokenIds(config) {
     if (elements[key] === true) ids.add(key);
   }
   for (const entry of Array.isArray(config.customTexts) ? config.customTexts : []) {
-    if (entry?.id) ids.add(`custom:${entry.id}`);
+    if (entry?.id && entry.enabled !== false) ids.add(`custom:${entry.id}`);
   }
   for (const entry of Array.isArray(config.customPatterns) ? config.customPatterns : []) {
-    if (entry?.id) ids.add(`pattern:${entry.id}`);
+    if (entry?.id && entry.enabled !== false) ids.add(`pattern:${entry.id}`);
   }
   for (const field of Array.isArray(config.extraFields) ? config.extraFields : []) {
     if (field?.id && field.enabled !== false) ids.add(`exif:${field.id}`);
@@ -314,7 +369,7 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       x: clampPercent(entry.x, isMain ? mainFallback.x : 50),
       y: clampPercent(entry.y, isMain ? mainFallback.y : 50),
       frameY: clampPercent(entry.frameY, 50),
-      scale: Math.min(100, Math.max(20, clampPercent(entry.scale, 100))),
+      scale: Number.isFinite(Number(entry.scale)) ? Math.max(0, Number(entry.scale)) : 100,
       orientation: entry.orientation === 'vertical' ? 'vertical' : 'horizontal',
       rotation: normalizeGroupRotation(
         entry.rotation,
@@ -347,17 +402,28 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
         while (usedTokenIds.has(idSep)) idSep = newTokenId('sep');
         usedTokenIds.add(idSep);
         const tokenGlyph = cleanGlyph(rawToken.glyph);
+        const style = normalizeSeparatorStyle(
+          rawToken.style,
+          tokenGlyph,
+          tokenGlyph === '|' && rawToken.implicit === true,
+        );
         group.tokens.push({
           type: 'separator',
           id: idSep,
           glyph: tokenGlyph,
           ...(tokenGlyph === '|' && rawToken.implicit === true ? { implicit: true } : {}),
+          ...(style ? { style } : {}),
         });
       } else if (rawToken.type === 'break') {
         let idBreak = cleanId(rawToken.id, newGroupId());
         while (usedTokenIds.has(idBreak)) idBreak = newTokenId('break');
         usedTokenIds.add(idBreak);
-        group.tokens.push({ type: 'break', id: idBreak });
+        const style = normalizeBreakStyle(rawToken.style);
+        group.tokens.push({
+          type: 'break',
+          id: idBreak,
+          ...(style ? { style } : {}),
+        });
       } else if (rawToken.type === 'element') {
         const idEl = String(rawToken.id || '');
         if (!known.has(idEl) || usedElements.has(idEl)) continue;

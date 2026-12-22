@@ -1,10 +1,12 @@
 import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
 import {
   PART_SEPARATOR_GLYPHS,
+  VERTICAL_FIELD_GLYPH,
   groupRotationFromDirection,
   normalizeGroupRotation,
 } from './element-groups.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
+import { HARDWARE_FONTS } from './hardware-fonts.js';
 
 /* ------------------------------------------------------------------ */
 /* 落•款 · canvas watermark renderer                                    */
@@ -65,6 +67,7 @@ export const TEXT_LOGO_FONTS = [
     id: 'mashan',
     name: '马善政毛笔楷书',
     note: '中文毛笔楷书',
+    category: 'chinese-calligraphy',
     family: '"Ma Shan Zheng", "STKaiti", "KaiTi", serif',
     loadFamily: 'Ma Shan Zheng',
   },
@@ -72,6 +75,7 @@ export const TEXT_LOGO_FONTS = [
     id: 'longcang',
     name: '龙藏行书',
     note: '中文行草',
+    category: 'chinese-calligraphy',
     family: '"Long Cang", "Ma Shan Zheng", "STKaiti", cursive',
     loadFamily: 'Long Cang',
   },
@@ -79,6 +83,7 @@ export const TEXT_LOGO_FONTS = [
     id: 'greatvibes',
     name: 'Great Vibes',
     note: '英文花体',
+    category: 'english-calligraphy',
     family: '"Great Vibes", "Snell Roundhand", cursive',
     loadFamily: 'Great Vibes',
   },
@@ -86,9 +91,11 @@ export const TEXT_LOGO_FONTS = [
     id: 'allura',
     name: 'Allura',
     note: '英文手写',
+    category: 'english-calligraphy',
     family: '"Allura", "Snell Roundhand", cursive',
     loadFamily: 'Allura',
   },
+  ...HARDWARE_FONTS,
 ];
 
 /**
@@ -162,6 +169,27 @@ export const PALETTES = [
 
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function nonNegative(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number) : fallback;
+}
+
+function styleFactor(value, fallback, min, max) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+}
+
+function styleColor(value) {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value.toUpperCase()
+    : '';
+}
+
+function separatorBoundaryGap(previous, next, baseGap) {
+  const factor = Number(next?.gapFactor ?? previous?.gapFactor ?? 1);
+  return baseGap * (Number.isFinite(factor) ? Math.max(0, factor) : 1);
 }
 
 export function normalizeHex(value, fallback = '#000000') {
@@ -348,7 +376,7 @@ export function getComposition(meta, config) {
 
     const metricsFor = (canvasW, canvasH) => {
       const shortSide = Math.min(canvasW, canvasH);
-      const padding = Math.round(shortSide * (clamp(Number(board.padding) || 6, 2, 14) / 100));
+      const padding = Math.max(0, Math.round(shortSide * (nonNegative(board.padding, 6) / 100)));
       const minPadding = Math.round(shortSide * 0.02);
       const bandHeight = Math.max(64, Math.round(canvasH * 0.16));
       const bandWidth = Math.max(64, Math.round(canvasW * 0.16));
@@ -566,7 +594,7 @@ export function getComposition(meta, config) {
     // Rounded corners and shadow are independent user controls: 0 means off,
     // regardless of whether the background is solid or blurred.
     const radius = Math.round(
-      Math.min(photoW, photoH) * (clamp(Number(board.radius) || 0, 0, 12) / 100),
+      Math.min(photoW, photoH) * (nonNegative(board.radius, 0) / 100),
     );
     const shadow = clamp(Number(board.shadow) || 0, 0, 100);
     return {
@@ -593,6 +621,22 @@ export function getComposition(meta, config) {
     };
   }
 
+  const frameLineWidth = (value) =>
+    Math.max(0, Math.round(S * (nonNegative(value, 1.2) / 100)));
+  const innerLinerWidth = config.frame.innerLiner === true ? frameLineWidth(config.frame.innerLinerWidth) : 0;
+  const outerLinerWidth = config.frame.outerLiner === true ? frameLineWidth(config.frame.outerLinerWidth) : 0;
+  const linerInset = innerLinerWidth + outerLinerWidth;
+  const frameLines = {
+    innerWidth: innerLinerWidth,
+    outerWidth: outerLinerWidth,
+    innerColor: normalizeHex(config.frame.innerLinerColor, '#000000'),
+    outerColor: normalizeHex(config.frame.outerLinerColor, '#000000'),
+    outerShadow: outerLinerWidth > 0 && config.frame.outerLinerShadow === true,
+    outerShadowStrength: clamp(Number(config.frame.outerLinerShadowStrength) || 0, 0, 100),
+    innerShadow: innerLinerWidth > 0 && config.frame.innerLinerShadow === true,
+    innerShadowStrength: clamp(Number(config.frame.innerLinerShadowStrength) || 0, 0, 100),
+  };
+
   if (config.frame.kind === 'full') {
     const zone = ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
       ? config.frame.zone
@@ -601,54 +645,64 @@ export function getComposition(meta, config) {
     let margins;
     let referenceMargins;
     if (fullMode === 'equal') {
-      const baseMargin = Math.max(18, Math.round((S * clamp(config.frame.fullWidth, 4, 12)) / 100));
+      const baseMargin = Math.max(
+        0,
+        Math.round((S * nonNegative(config.frame.fullWidth, 6)) / 100),
+      );
       const autoMargin = Number(config._frameAutoWidths?.full) || 0;
       const margin = autoMargin > 0 ? autoMargin : baseMargin;
       margins = { top: margin, right: margin, bottom: margin, left: margin };
       referenceMargins = { top: baseMargin, right: baseMargin, bottom: baseMargin, left: baseMargin };
     } else {
-      const thin = Math.max(10, Math.round((S * clamp(config.frame.fullThinWidth, 2, 10)) / 100));
-      const baseInfo = Math.max(
-        thin + Math.max(12, Math.round(S * 0.025)),
-        Math.round((S * clamp(config.frame.fullInfoWidth, 5, 22)) / 100),
+      const thin = Math.max(
+        0,
+        Math.round((S * nonNegative(config.frame.fullThinWidth, 4)) / 100),
       );
-      const autoInfo = Number(config._frameAutoWidths?.info) || 0;
-      const info = autoInfo > 0 ? autoInfo : baseInfo;
+      const baseInfo = Math.max(
+        0,
+        Math.round((S * nonNegative(config.frame.fullInfoWidth, 10)) / 100),
+      );
+      const info = baseInfo;
       margins = { top: thin, right: thin, bottom: thin, left: thin };
       margins[zone] = info;
       referenceMargins = { top: thin, right: thin, bottom: thin, left: thin };
       referenceMargins[zone] = baseInfo;
     }
     const { top, right, bottom, left } = margins;
-    const canvasW = W + left + right;
-    const canvasH = H + top + bottom;
-    const photo = { x: left, y: top, w: W, h: H };
+    const canvasW = W + left + right + linerInset * 2;
+    const canvasH = H + top + bottom + linerInset * 2;
+    const photo = {
+      x: outerLinerWidth + left + innerLinerWidth,
+      y: outerLinerWidth + top + innerLinerWidth,
+      w: W,
+      h: H,
+    };
     // Every side is a separately addressable band. In equal-width mode a
     // non-main group may use one of these instead of the configured frame zone.
     const bands = {
       top: {
-        band: { x: 0, y: 0, w: canvasW, h: top },
+        band: { x: 0, y: outerLinerWidth, w: canvasW, h: top },
         localW: canvasW,
         localH: top,
         layoutLocalH: referenceMargins.top,
         rotation: 'none',
       },
       right: {
-        band: { x: left + W, y: 0, w: right, h: canvasH },
+        band: { x: canvasW - outerLinerWidth - right, y: 0, w: right, h: canvasH },
         localW: canvasH,
         localH: right,
         layoutLocalH: referenceMargins.right,
         rotation: 'right',
       },
       bottom: {
-        band: { x: 0, y: top + H, w: canvasW, h: bottom },
+        band: { x: 0, y: canvasH - outerLinerWidth - bottom, w: canvasW, h: bottom },
         localW: canvasW,
         localH: bottom,
         layoutLocalH: referenceMargins.bottom,
         rotation: 'none',
       },
       left: {
-        band: { x: 0, y: 0, w: left, h: canvasH },
+        band: { x: outerLinerWidth, y: 0, w: left, h: canvasH },
         localW: canvasH,
         localH: left,
         layoutLocalH: referenceMargins.left,
@@ -671,80 +725,63 @@ export function getComposition(meta, config) {
       layoutLocalH: selectedBand.layoutLocalH,
       rotation: selectedBand.rotation,
       bands,
+      frameLines,
       S,
       sourceW: W,
       sourceH: H,
     };
   }
 
-  const thickness = Math.max(48, Math.round((S * clamp(config.frame.singleWidth, 5, 16)) / 100));
-  const side = config.frame.side || 'bottom';
+  const thickness = Math.max(
+    0,
+    Math.round((S * nonNegative(config.frame.singleWidth, 8.5)) / 100),
+  );
+  const side = ['top', 'right', 'bottom', 'left'].includes(config.frame.side)
+    ? config.frame.side
+    : 'bottom';
+  const borderMargins = { top: 0, right: 0, bottom: 0, left: 0 };
+  borderMargins[side] = thickness;
+  const canvasW = W + borderMargins.left + borderMargins.right + linerInset * 2;
+  const canvasH = H + borderMargins.top + borderMargins.bottom + linerInset * 2;
+  const photo = {
+    x: outerLinerWidth + borderMargins.left + innerLinerWidth,
+    y: outerLinerWidth + borderMargins.top + innerLinerWidth,
+    w: W,
+    h: H,
+  };
+  let band;
+  let localW;
+  let rotation;
   if (side === 'top') {
-    return {
-      type: 'frame-single',
-      style: 'frame',
-      frameKind: 'single',
-      side,
-      canvasW: W,
-      canvasH: H + thickness,
-      photo: { x: 0, y: thickness, w: W, h: H },
-      band: { x: 0, y: 0, w: W, h: thickness },
-      localW: W,
-      localH: thickness,
-      rotation: 'none',
-      S,
-      sourceW: W,
-      sourceH: H,
-    };
-  }
-  if (side === 'left') {
-    return {
-      type: 'frame-single',
-      style: 'frame',
-      frameKind: 'single',
-      side,
-      canvasW: W + thickness,
-      canvasH: H,
-      photo: { x: thickness, y: 0, w: W, h: H },
-      band: { x: 0, y: 0, w: thickness, h: H },
-      localW: H,
-      localH: thickness,
-      rotation: 'left',
-      S,
-      sourceW: W,
-      sourceH: H,
-    };
-  }
-  if (side === 'right') {
-    return {
-      type: 'frame-single',
-      style: 'frame',
-      frameKind: 'single',
-      side,
-      canvasW: W + thickness,
-      canvasH: H,
-      photo: { x: 0, y: 0, w: W, h: H },
-      band: { x: W, y: 0, w: thickness, h: H },
-      localW: H,
-      localH: thickness,
-      rotation: 'right',
-      S,
-      sourceW: W,
-      sourceH: H,
-    };
+    band = { x: 0, y: outerLinerWidth, w: canvasW, h: thickness };
+    localW = canvasW;
+    rotation = 'none';
+  } else if (side === 'left') {
+    band = { x: outerLinerWidth, y: 0, w: thickness, h: canvasH };
+    localW = canvasH;
+    rotation = 'left';
+  } else if (side === 'right') {
+    band = { x: canvasW - outerLinerWidth - thickness, y: 0, w: thickness, h: canvasH };
+    localW = canvasH;
+    rotation = 'right';
+  } else {
+    band = { x: 0, y: canvasH - outerLinerWidth - thickness, w: canvasW, h: thickness };
+    localW = canvasW;
+    rotation = 'none';
   }
   return {
     type: 'frame-single',
     style: 'frame',
     frameKind: 'single',
-    side: 'bottom',
-    canvasW: W,
-    canvasH: H + thickness,
-    photo: { x: 0, y: 0, w: W, h: H },
-    band: { x: 0, y: H, w: W, h: thickness },
-    localW: W,
+    side,
+    canvasW,
+    canvasH,
+    photo,
+    band,
+    localW,
     localH: thickness,
-    rotation: 'none',
+    rotation,
+    frameLines,
     S,
     sourceW: W,
     sourceH: H,
@@ -753,10 +790,10 @@ export function getComposition(meta, config) {
 
 function getPads(comp, config) {
   if (comp.type === 'overlay') {
-    const inset = clamp(Number(config.overlay?.inset) || 4.5, 2, 12) / 100;
+    const inset = nonNegative(config.overlay?.inset, 4.5) / 100;
     return {
-      u: Math.max(16, comp.sourceW * inset),
-      v: Math.max(14, comp.sourceH * inset),
+      u: Math.max(0, comp.sourceW * inset),
+      v: Math.max(0, comp.sourceH * inset),
     };
   }
   if (comp.type === 'board') {
@@ -784,7 +821,7 @@ export function getBandLayoutMetrics(comp, config) {
 
 function getBaseSizes(comp, config) {
   const S = comp.S;
-  const logoScale = clamp(Number(config.logo?.scale) || 1, 0.4, 2);
+  const logoScale = nonNegative(config.logo?.scale, 1);
   if (comp.type === 'overlay') {
     return { logo: S * 0.036 * logoScale, primary: S * 0.019, secondary: S * 0.0115 };
   }
@@ -866,7 +903,7 @@ function ellipsize(ctx, font, text, maxWidth) {
 /* ------------------------------------------------------------------ */
 
 const FIELD_FONT_CHOICE =
-  /^(?:mixed|sans|serif|mono|logo:(?:mashan|longcang|greatvibes|allura)|user:[A-Za-z0-9_-]{1,80})$/;
+  /^(?:mixed|sans|serif|mono|logo:[A-Za-z0-9_-]{1,80}|user:[A-Za-z0-9_-]{1,80})$/;
 
 /** Reads a per-field override. Missing/invalid values fall back to defaults. */
 function readFieldStyle(config, key) {
@@ -874,7 +911,7 @@ function readFieldStyle(config, key) {
     ? config.fieldStyles[key]
     : {};
   const sizeNumber = Number(source.size);
-  const size = Number.isFinite(sizeNumber) && sizeNumber > 0 ? clamp(sizeNumber, 0.5, 2) : 1;
+  const size = Number.isFinite(sizeNumber) && sizeNumber > 0 ? clamp(sizeNumber, 0.2, 5) : 1;
   const weightNumber = Number(source.weight);
   const weight = [300, 400, 500, 600, 700].includes(weightNumber) ? weightNumber : 'auto';
   const colorFollow = source.colorFollow !== false;
@@ -938,7 +975,9 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
   const itemMap = buildTextItemMap(meta, config);
   const patternMap = new Map(
-    (Array.isArray(config.customPatterns) ? config.customPatterns : []).map((entry) => [entry.id, entry]),
+    (Array.isArray(config.customPatterns) ? config.customPatterns : [])
+      .filter((entry) => entry && entry.enabled !== false)
+      .map((entry) => [entry.id, entry]),
   );
   const patternImages =
     config._patternImages instanceof Map ? config._patternImages : new Map();
@@ -972,11 +1011,16 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
           index,
           isPart: partGlyphs.has(glyph),
           implicit: token.implicit === true && partGlyphs.has(glyph),
+          style: token.style && typeof token.style === 'object' ? token.style : null,
         });
         return;
       }
       if (token.type === 'break') {
-        raw.push({ type: 'break', index });
+        raw.push({
+          type: 'break',
+          index,
+          style: token.style && typeof token.style === 'object' ? token.style : null,
+        });
         return;
       }
       if (token.type !== 'element') return;
@@ -1048,14 +1092,32 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
   const segmentFor = (entry, fit) => {
     if (entry.type === 'separator') {
-      const size = base.secondary * fit * 0.95;
-      const font = { family: fontFamilies.sans, weight: 400, size, tracking: 0 };
+      const style = entry.style || {};
+      if (entry.glyph === VERTICAL_FIELD_GLYPH) {
+        const lengthFactor = styleFactor(style.length, 0.34, 0.05, 1.5);
+        const thicknessFactor = styleFactor(style.thickness, 1, 0.2, 5);
+        const height = Math.max(1, base.primary * fit * lengthFactor);
+        return {
+          kind: 'field-divider',
+          width: Math.max(1.2, height * 0.19 * thicknessFactor),
+          height,
+          lengthFactor,
+          thicknessFactor,
+          gapFactor: styleFactor(style.gap, 1, 0, 4),
+          color: styleColor(style.color),
+        };
+      }
+      const size = base.secondary * fit * 0.95 * styleFactor(style.size, 1, 0.2, 3);
+      const weight = Math.round(styleFactor(style.weight, 400, 100, 900) / 100) * 100;
+      const font = { family: fontFamilies.sans, weight, size, tracking: 0 };
       return {
         kind: 'separator',
         text: entry.glyph,
         font,
         width: measureWidth(ctx, font, entry.glyph),
         height: size * 1.15,
+        gapFactor: styleFactor(style.gap, 1, 0, 4),
+        color: styleColor(style.color),
       };
     }
     if (entry.logo) {
@@ -1069,7 +1131,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       return { kind: 'logo', width, height };
     }
     if (entry.pattern) {
-      const scale = clamp(Number(entry.pattern.scale) || 1, 0.4, 2);
+      const scale = nonNegative(entry.pattern.scale, 1);
       const aspect = clamp(Number(entry.patternImage?.aspect) || 1, 0.05, 20);
       let height = base.logo * fit * scale;
       let width = height * aspect;
@@ -1126,6 +1188,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
         if (currentAtom) {
           currentAtom.separators = [];
           currentAtom.breakAfter = true;
+          currentAtom.breakStyle = entry.style || null;
           atoms.push(currentAtom);
           currentAtom = null;
         }
@@ -1138,26 +1201,44 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
     // Decide line breaks at fit=1, then keep that grouping as the group scales.
     const gapAtOne = base.secondary * 0.44;
+    const segmentWidth = (segments) => {
+      let width = 0;
+      for (let index = 0; index < segments.length; index += 1) {
+        if (index > 0) {
+          width += separatorBoundaryGap(segments[index - 1], segments[index], gapAtOne);
+        }
+        width += segments[index].width;
+      }
+      return width;
+    };
+    const preparedAtoms = atoms.map((atom) => {
+      const segments = segmentListForAtom(atom, 1);
+      return { atom, segments, width: segmentWidth(segments) };
+    });
     const lineAtoms = [];
     let currentLine = [];
     let currentWidth = 0;
-    for (const atom of atoms) {
-      const segments = segmentListForAtom(atom, 1);
-      const width =
-        segments.reduce((sum, segment) => sum + segment.width, 0) +
-        Math.max(0, segments.length - 1) * gapAtOne;
-      const extra = currentLine.length ? gapAtOne : 0;
-      if (currentLine.length && currentWidth + extra + width > availU) {
+    let lastSegment = null;
+    for (const prepared of preparedAtoms) {
+      const firstSegment = prepared.segments[0];
+      const boundary =
+        currentLine.length && lastSegment
+          ? separatorBoundaryGap(lastSegment, firstSegment, gapAtOne)
+          : 0;
+      if (currentLine.length && currentWidth + boundary + prepared.width > availU) {
         lineAtoms.push(currentLine);
         currentLine = [];
         currentWidth = 0;
+        lastSegment = null;
       }
-      currentWidth += (currentLine.length ? gapAtOne : 0) + width;
-      currentLine.push(atom);
-      if (atom.breakAfter) {
+      currentWidth += (currentLine.length ? boundary : 0) + prepared.width;
+      currentLine.push(prepared.atom);
+      lastSegment = prepared.segments[prepared.segments.length - 1] || lastSegment;
+      if (prepared.atom.breakAfter) {
         lineAtoms.push(currentLine);
         currentLine = [];
         currentWidth = 0;
+        lastSegment = null;
       }
     }
     if (currentLine.length) lineAtoms.push(currentLine);
@@ -1169,19 +1250,53 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     const lineGap = base.secondary * fit * 0.7;
     const lines = part.lineAtoms.map((atomList) => {
       const segments = atomList.flatMap((atom) => segmentListForAtom(atom, fit));
-      const width =
-        segments.reduce((sum, segment) => sum + segment.width, 0) +
-        Math.max(0, segments.length - 1) * gap;
+      // A field divider is a vertical rule, not a text glyph. Give it a height
+      // relative to the actual nearby text / logo so it stays visually aligned
+      // with enlarged fields instead of staying at the base secondary size.
+      const contentHeight = segments.reduce(
+        (max, segment) =>
+          segment.kind === 'field-divider' ? max : Math.max(max, segment.height),
+        0,
+      );
+      if (contentHeight > 0) {
+        for (const segment of segments) {
+          if (segment.kind !== 'field-divider') continue;
+          segment.height = contentHeight * (segment.lengthFactor ?? 0.34);
+          segment.width = Math.max(
+            1.2,
+            segment.height * 0.19 * (segment.thicknessFactor ?? 1),
+          );
+        }
+      }
+      let width = 0;
+      for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+        if (segmentIndex > 0) {
+          width += separatorBoundaryGap(
+            segments[segmentIndex - 1],
+            segments[segmentIndex],
+            gap,
+          );
+        }
+        width += segments[segmentIndex].width;
+      }
       const height = segments.reduce(
         (max, segment) => Math.max(max, segment.height),
         0,
       );
-      return { segments, width, height };
+      const lastAtom = atomList[atomList.length - 1];
+      const gapAfterFactor =
+        lastAtom?.breakAfter && lastAtom.breakStyle
+          ? styleFactor(lastAtom.breakStyle.lineGap, 1, 0, 4)
+          : 1;
+      return { segments, width, height, gapAfterFactor };
     });
     const width = lines.reduce((max, line) => Math.max(max, line.width), 0);
     const height =
       lines.reduce((sum, line) => sum + line.height, 0) +
-      Math.max(0, lines.length - 1) * lineGap;
+      lines.slice(0, -1).reduce(
+        (sum, line) => sum + lineGap * (line.gapAfterFactor ?? 1),
+        0,
+      );
     return { lines, gap, lineGap, width, height };
   };
 
@@ -1195,16 +1310,24 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
     // `|` is the vertical divider that splits a group into side-by-side parts.
     // Every other separator and every break stays inside its own part.
-    const chunks = [{ entries: [], implicit: false }];
+    const chunks = [{ entries: [], implicit: false, style: null }];
     for (const entry of raw) {
       if (entry.type === 'separator' && entry.isPart) {
-        chunks.push({ entries: [], implicit: entry.implicit === true });
+        chunks.push({
+          entries: [],
+          implicit: entry.implicit === true,
+          style: entry.style || null,
+        });
       } else {
         chunks[chunks.length - 1].entries.push(entry);
       }
     }
     const preparedParts = chunks
-      .map((chunk) => ({ layout: preparePart(chunk.entries), implicit: chunk.implicit }))
+      .map((chunk) => ({
+        layout: preparePart(chunk.entries),
+        implicit: chunk.implicit,
+        style: chunk.style,
+      }))
       .filter((entry) => entry.layout);
     const parts = preparedParts.map((entry) => entry.layout);
     if (!parts.length) return null;
@@ -1214,16 +1337,40 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
     const partGapAtOne = base.secondary * 0.8;
     const separatorAtOne = Math.max(1, base.secondary * 0.08);
+    const separatorMetricsAt = (fit) =>
+      parts.map((_, index) => {
+        if (index === 0) return null;
+        const style = preparedParts[index]?.style || {};
+        return {
+          implicit: preparedParts[index]?.implicit === true,
+          thickness: Math.max(
+            1,
+            separatorAtOne * styleFactor(style.thickness, 1, 0.2, 5) * fit,
+          ),
+          gap: partGapAtOne * fit * styleFactor(style.gap, 1, 0, 4),
+          lengthFactor: styleFactor(style.length, 0.9, 0.05, 1.5),
+          color: styleColor(style.color),
+        };
+      });
+    const naturalMetrics = separatorMetricsAt(1);
     const naturalParts = parts.map((part) => measurePart(part, 1));
+    const boundarySpan = (metrics, index) =>
+      metrics[index] ? metrics[index].thickness + metrics[index].gap * 2 : 0;
     const naturalWidth =
       orientation === 'vertical'
         ? naturalParts.reduce((max, part) => Math.max(max, part.width), 0)
         : naturalParts.reduce((sum, part) => sum + part.width, 0) +
-          Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2);
+          naturalMetrics.reduce(
+            (sum, _, index) => sum + boundarySpan(naturalMetrics, index),
+            0,
+          );
     const naturalHeight =
       orientation === 'vertical'
         ? naturalParts.reduce((sum, part) => sum + part.height, 0) +
-          Math.max(0, parts.length - 1) * (separatorAtOne + partGapAtOne * 2)
+          naturalMetrics.reduce(
+            (sum, _, index) => sum + boundarySpan(naturalMetrics, index),
+            0,
+          )
         : naturalParts.reduce((max, part) => Math.max(max, part.height), 0);
     // When the group is counter-rotated to upright, both its visual width
     // and its visual height travel along the band's long axis. Using the
@@ -1254,26 +1401,34 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       ),
     );
     // Each group can be proportionally reduced without changing other groups.
-    const groupScale = clamp(Number(group.scale) || 100, 20, 100) / 100;
+    const groupScale = nonNegative(group.scale, 100) / 100;
     const fit = Math.max(0.05, baseFit * groupScale);
     const partGap = base.secondary * fit * 0.8;
     const separatorWidth = Math.max(1, base.secondary * fit * 0.08);
+    const separatorMetrics = separatorMetricsAt(fit);
     const measuredParts = parts.map((part) => measurePart(part, fit));
     const contentW =
       orientation === 'vertical'
         ? measuredParts.reduce((max, part) => Math.max(max, part.width), 0)
         : measuredParts.reduce((sum, part) => sum + part.width, 0) +
-          Math.max(0, measuredParts.length - 1) * (separatorWidth + partGap * 2);
+          separatorMetrics.reduce(
+            (sum, _, index) => sum + boundarySpan(separatorMetrics, index),
+            0,
+          );
     const contentH =
       orientation === 'vertical'
         ? measuredParts.reduce((sum, part) => sum + part.height, 0) +
-          Math.max(0, measuredParts.length - 1) * (separatorWidth + partGap * 2)
+          separatorMetrics.reduce(
+            (sum, _, index) => sum + boundarySpan(separatorMetrics, index),
+            0,
+          )
         : measuredParts.reduce((max, part) => Math.max(max, part.height), 0);
     return {
       orientation,
       align: groupAlign,
       parts: measuredParts,
       separatorImplicit,
+      separatorMetrics,
       partGap,
       separatorWidth,
       contentW,
@@ -1322,7 +1477,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
 
   for (const entry of groupsWithLayout) {
     const { group, layout } = entry;
-    const groupScale = clamp(Number(group.scale) || 100, 20, 100);
+    const groupScale = nonNegative(group.scale, 100);
     const useDirection = detachedPlacement || overlay;
     const upright = entry.uprightMode === true;
     let rotationAngle = 0;
@@ -1367,10 +1522,16 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     let slackU;
     let slackV;
     if (detachedPlacement) {
-      slackU = Math.max(0, comp.canvasW - visualW);
-      slackV = Math.max(0, comp.canvasH - visualH);
-      visualX = xPct * slackU;
-      visualY = yPct * slackV;
+      const detachBounds = comp._detachBounds || {
+        x: 0,
+        y: 0,
+        w: comp.canvasW,
+        h: comp.canvasH,
+      };
+      slackU = Math.max(0, detachBounds.w - visualW);
+      slackV = Math.max(0, detachBounds.h - visualH);
+      visualX = detachBounds.x + xPct * slackU;
+      visualY = detachBounds.y + yPct * slackV;
     } else if (overlay) {
       slackU = Math.max(0, availU - visualW);
       slackV = Math.max(0, availV - visualH);
@@ -1506,17 +1667,19 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     context.textAlign = 'left';
 
     const vertical = layout.orientation === 'vertical';
-    const drawSeparator = (x, y, wide) => {
+    const drawSeparator = (x, y, wide, metric) => {
       context.save();
       context.shadowColor = 'transparent';
       context.shadowBlur = 0;
       context.shadowOffsetX = 0;
       context.shadowOffsetY = 0;
-      context.fillStyle = withAlpha(ink, overlay ? 0.36 : 0.3);
+      context.fillStyle = metric?.color || withAlpha(ink, overlay ? 0.36 : 0.3);
+      const thickness = metric?.thickness ?? layout.separatorWidth;
+      const lengthFactor = metric?.lengthFactor ?? 0.9;
       if (wide) {
-        context.fillRect(x, y, layout.separatorWidth, layout.contentH * 0.9);
+        context.fillRect(x, y, thickness, layout.contentH * lengthFactor);
       } else {
-        context.fillRect(x, y, layout.contentW * 0.9, layout.separatorWidth);
+        context.fillRect(x, y, layout.contentW * lengthFactor, thickness);
       }
       context.restore();
     };
@@ -1530,8 +1693,12 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
               ? part.width - line.width
               : 0;
         let lineCursor = left + offset;
+        let previousSegment = null;
         const lineCenterY = lineTop + line.height / 2;
         for (const segment of line.segments) {
+          if (previousSegment) {
+            lineCursor += separatorBoundaryGap(previousSegment, segment, part.gap);
+          }
           if (segment.kind === 'logo') {
             if (logoIsText) {
               useFont(context, {
@@ -1575,8 +1742,19 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
             context.restore();
           } else if (segment.kind === 'separator') {
             useFont(context, segment.font);
-            context.fillStyle = withAlpha(ink, 0.45);
+            context.fillStyle = segment.color || withAlpha(ink, 0.45);
             context.fillText(segment.text, lineCursor, lineCenterY);
+          } else if (segment.kind === 'field-divider') {
+            context.fillStyle = segment.color || withAlpha(ink, 0.45);
+            roundedRectPath(
+              context,
+              lineCursor,
+              lineCenterY - segment.height / 2,
+              segment.width,
+              segment.height,
+              Math.min(segment.width * 0.25, segment.height * 0.06),
+            );
+            context.fill();
           } else {
             const identity = segment.role === 'model' || segment.role === 'custom';
             const alpha = segment.color ? 1 : identity ? 1 : overlay ? 0.8 : 0.68;
@@ -1584,9 +1762,10 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
             context.fillStyle = segment.color || withAlpha(ink, alpha);
             context.fillText(segment.text, lineCursor, lineCenterY);
           }
-          lineCursor += segment.width + part.gap;
+          lineCursor += segment.width;
+          previousSegment = segment;
         }
-        lineTop += line.height + part.lineGap;
+        lineTop += line.height + part.lineGap * (line.gapAfterFactor ?? 1);
       }
     };
 
@@ -1594,15 +1773,21 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       let top = box.y;
       layout.parts.forEach((part, partIndex) => {
         if (partIndex > 0) {
-          top += layout.partGap;
+          const metric = layout.separatorMetrics?.[partIndex];
+          const gap = metric?.gap ?? layout.partGap;
+          const thickness = metric?.thickness ?? layout.separatorWidth;
+          const lengthFactor = metric?.lengthFactor ?? 0.9;
+          top += gap;
           if (!layout.separatorImplicit?.[partIndex]) {
+            const lineWidth = layout.contentW * lengthFactor;
             drawSeparator(
-              box.x + layout.contentW * 0.05,
+              box.x + (layout.contentW - lineWidth) / 2,
               top,
               false,
+              metric,
             );
           }
-          top += layout.separatorWidth + layout.partGap;
+          top += thickness + gap;
         }
         const offset =
           layout.align === 'center'
@@ -1616,18 +1801,22 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     } else {
       let cursor = box.x;
       const centerY = box.y + layout.contentH / 2;
-      const lineHeight = Math.max(1, layout.contentH * 0.9);
       layout.parts.forEach((part, partIndex) => {
         if (partIndex > 0) {
-          cursor += layout.partGap;
+          const metric = layout.separatorMetrics?.[partIndex];
+          const gap = metric?.gap ?? layout.partGap;
+          const thickness = metric?.thickness ?? layout.separatorWidth;
+          const lineHeight = Math.max(1, layout.contentH * (metric?.lengthFactor ?? 0.9));
+          cursor += gap;
           if (!layout.separatorImplicit?.[partIndex]) {
             drawSeparator(
               cursor,
               centerY - lineHeight / 2,
               true,
+              metric,
             );
           }
-          cursor += layout.separatorWidth + layout.partGap;
+          cursor += thickness + gap;
         }
         drawPart(part, cursor, box.y + (layout.contentH - part.height) / 2);
         cursor += part.width;
@@ -1876,11 +2065,9 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-function paintBoardShadow(ctx, comp) {
-  const { photo, boardRadius, boardShadow } = comp;
-  const shadow = boardShadow;
-  if (shadow <= 0) return;
-  const minSide = Math.min(photo.w, photo.h);
+function paintPhotoShadowRect(ctx, rect, radius, shadow) {
+  if (!rect || shadow <= 0) return;
+  const minSide = Math.min(rect.w, rect.h);
   const strength = shadow / 100;
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -1890,10 +2077,15 @@ function paintBoardShadow(ctx, comp) {
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = Math.max(1, minSide * 0.028 * strength);
   ctx.fillStyle = '#1E1D1A';
-  roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, boardRadius);
+  roundedRectPath(ctx, rect.x, rect.y, rect.w, rect.h, radius);
   ctx.fill();
   ctx.restore();
 }
+
+function paintBoardShadow(ctx, comp) {
+  paintPhotoShadowRect(ctx, comp.photo, comp.boardRadius, comp.boardShadow);
+}
+
 
 function paintBoardPhoto(ctx, image, comp) {
   if (!image) return;
@@ -1908,6 +2100,207 @@ function paintBoardPhoto(ctx, image, comp) {
   }
   ctx.drawImage(image, photo.x, photo.y, photo.w, photo.h);
   ctx.restore();
+}
+
+function fillFrameRing(ctx, outer, inner, color) {
+  if (outer.w <= 0 || outer.h <= 0 || inner.w <= 0 || inner.h <= 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(outer.x, outer.y, outer.w, outer.h);
+  ctx.rect(inner.x, inner.y, inner.w, inner.h);
+  ctx.fillStyle = color;
+  ctx.fill('evenodd');
+  ctx.restore();
+}
+
+/**
+ * Adds the two optional frame lines. Only the outer line casts its shadow
+ * inward. The lines live outside the white border (never on top of it), so the
+ * border widths and the photo geometry remain untouched; the shadow is clipped
+ * to the actual border ring and is therefore visible only on the border side.
+ */
+function paintInsetLinerShadow(ctx, edge, thickness, lineWidth, shortSide, alpha) {
+  const drawGradient = (x, y, width, height, x0, y0, x1, y1) => {
+    if (width <= 0 || height <= 0 || alpha <= 0) return;
+    const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
+    gradient.addColorStop(0, `rgba(0, 0, 0, ${alpha})`);
+    gradient.addColorStop(0.32, `rgba(0, 0, 0, ${alpha * 0.58})`);
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x, y, width, height);
+  };
+  const depth = Math.max(lineWidth * 2.4, (Number(shortSide) || 0) * 0.035, 6);
+  const top = Math.min(thickness.top, depth);
+  const right = Math.min(thickness.right, depth);
+  const bottom = Math.min(thickness.bottom, depth);
+  const left = Math.min(thickness.left, depth);
+  const edgeX = edge.x + edge.w;
+  const edgeY = edge.y + edge.h;
+  if (top > 0) {
+    drawGradient(
+      edge.x,
+      edge.y,
+      edge.w,
+      top,
+      edge.x,
+      edge.y,
+      edge.x,
+      edge.y + top,
+    );
+  }
+  if (bottom > 0) {
+    drawGradient(
+      edge.x,
+      edgeY - bottom,
+      edge.w,
+      bottom,
+      edge.x,
+      edgeY,
+      edge.x,
+      edgeY - bottom,
+    );
+  }
+  if (left > 0) {
+    drawGradient(
+      edge.x,
+      edge.y,
+      left,
+      edge.h,
+      edge.x,
+      edge.y,
+      edge.x + left,
+      edge.y,
+    );
+  }
+  if (right > 0) {
+    drawGradient(
+      edgeX - right,
+      edge.y,
+      right,
+      edge.h,
+      edgeX,
+      edge.y,
+      edgeX - right,
+      edge.y,
+    );
+  }
+}
+
+function paintInnerLinerShadow(ctx, comp) {
+  const lines = comp.frameLines;
+  const innerLine = Number(lines?.innerWidth) || 0;
+  if (!innerLine || !lines.innerShadow) return;
+  const { photo } = comp;
+  if (!photo || photo.w <= 0 || photo.h <= 0) return;
+  const alpha = Math.min(0.85, (Number(lines.innerShadowStrength) / 100) * 1.05);
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(photo.x, photo.y, photo.w, photo.h);
+  ctx.clip();
+  paintInsetLinerShadow(
+    ctx,
+    photo,
+    { top: photo.h, right: photo.w, bottom: photo.h, left: photo.w },
+    innerLine,
+    comp.S,
+    alpha,
+  );
+  ctx.restore();
+}
+
+function paintNestedShadow(ctx, comp, config, nested) {
+  if (!nested || config?.nestedShadow !== true) return;
+  if (comp.style !== 'frame' && comp.style !== 'board') return;
+  const { photo } = comp;
+  if (!photo || photo.w <= 0 || photo.h <= 0) return;
+  const alpha = Math.min(0.85, (Number(config.nestedShadowStrength) / 100) * 1.05);
+  if (alpha <= 0) return;
+  ctx.save();
+  if (comp.style === 'board' && comp.boardRadius > 0) {
+    roundedRectPath(ctx, photo.x, photo.y, photo.w, photo.h, comp.boardRadius);
+  } else {
+    ctx.beginPath();
+    ctx.rect(photo.x, photo.y, photo.w, photo.h);
+  }
+  ctx.clip();
+  // Same inset language as the liner shadows, but this one belongs to the
+  // outer layout and falls on the nested layout, never on the raw photo.
+  const edgeUnit = Math.max(1, (Number(comp.S) || 0) * 0.02);
+  paintInsetLinerShadow(
+    ctx,
+    photo,
+    { top: photo.h, right: photo.w, bottom: photo.h, left: photo.w },
+    edgeUnit,
+    comp.S,
+    alpha,
+  );
+  ctx.restore();
+}
+
+function paintFrameDecorations(ctx, comp) {
+  const lines = comp.frameLines;
+  if (!lines) return;
+  const outerLine = Number(lines.outerWidth) || 0;
+  const innerLine = Number(lines.innerWidth) || 0;
+  if (!outerLine && !innerLine) return;
+  const { photo } = comp;
+  const canvasW = Number(comp.canvasW) || 0;
+  const canvasH = Number(comp.canvasH) || 0;
+  const borderOuter = {
+    x: outerLine,
+    y: outerLine,
+    w: Math.max(0, canvasW - outerLine * 2),
+    h: Math.max(0, canvasH - outerLine * 2),
+  };
+  const borderInner = {
+    x: photo.x - innerLine,
+    y: photo.y - innerLine,
+    w: photo.w + innerLine * 2,
+    h: photo.h + innerLine * 2,
+  };
+  const thickness = {
+    top: Math.max(0, borderInner.y - borderOuter.y),
+    right: Math.max(0, borderOuter.x + borderOuter.w - (borderInner.x + borderInner.w)),
+    bottom: Math.max(0, borderOuter.y + borderOuter.h - (borderInner.y + borderInner.h)),
+    left: Math.max(0, borderInner.x - borderOuter.x),
+  };
+  if (!Object.values(thickness).some((value) => value > 0.5)) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(borderOuter.x, borderOuter.y, borderOuter.w, borderOuter.h);
+  ctx.rect(borderInner.x, borderInner.y, borderInner.w, borderInner.h);
+  ctx.clip('evenodd');
+
+  if (outerLine && lines.outerShadow) {
+    const alpha = Math.min(0.85, (Number(lines.outerShadowStrength) / 100) * 1.05);
+    paintInsetLinerShadow(ctx, borderOuter, thickness, outerLine, comp.S, alpha);
+  }
+
+  ctx.restore();
+
+  if (outerLine > 0) {
+    fillFrameRing(
+      ctx,
+      { x: 0, y: 0, w: canvasW, h: canvasH },
+      { x: outerLine, y: outerLine, w: canvasW - outerLine * 2, h: canvasH - outerLine * 2 },
+      lines.outerColor,
+    );
+  }
+  if (innerLine > 0) {
+    fillFrameRing(
+      ctx,
+      borderInner,
+      {
+        x: borderInner.x + innerLine,
+        y: borderInner.y + innerLine,
+        w: borderInner.w - innerLine * 2,
+        h: borderInner.h - innerLine * 2,
+      },
+      lines.innerColor,
+    );
+  }
 }
 
 function drawComposedGroups(ctx, comp, config, meta, logo) {
@@ -2123,14 +2516,14 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
  * context. The context is expected to be in composition coordinates unless a
  * `scale` is supplied.
  */
-export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1) {
+export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1, nested = false) {
   ctx.save();
   ctx.scale(scale, scale);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   const accentInfo = paintPaper(ctx, image, comp, config);
-
+  paintFrameDecorations(ctx, comp);
   if (image) {
     try {
       if (comp.style === 'board') {
@@ -2144,6 +2537,8 @@ export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1
       throw error;
     }
   }
+  paintInnerLinerShadow(ctx, comp);
+  paintNestedShadow(ctx, comp, config, nested);
 
   let layout = null;
   layout = drawComposedGroups(ctx, comp, config, meta, logo);
@@ -2178,7 +2573,7 @@ function clearPhotoRegion(ctx, comp) {
  * the shadow and rounded aperture survive as mask elements. Overlay mode starts
  * from a transparent canvas and draws only the watermark groups.
  */
-export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale = 1) {
+export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale = 1, nested = false) {
   ctx.save();
   ctx.scale(scale, scale);
   ctx.imageSmoothingEnabled = true;
@@ -2190,8 +2585,11 @@ export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale
     // Auto/blur paper still needs the source image to reproduce the exact
     // background tint or blur, but the image itself is never drawn.
     accentInfo = paintPaper(ctx, image, comp, config);
+    paintFrameDecorations(ctx, comp);
     if (comp.style === 'board') paintBoardShadow(ctx, comp);
     clearPhotoRegion(ctx, comp);
+    paintInnerLinerShadow(ctx, comp);
+    paintNestedShadow(ctx, comp, config, nested);
   }
 
   const layout = drawComposedGroups(ctx, comp, config, meta, logo);
@@ -2260,6 +2658,9 @@ function makeMeasureContext() {
 export function resolveFrameAutoWidths(meta, config, logo) {
   if (!config || config.style !== 'frame' || config.frame?.kind !== 'full') return config;
   if (config._frameAutoWidthsResolved === true) return config;
+  // Weighted mode has two manually set widths. Content is scaled inside the
+  // chosen band instead of overriding those values.
+  if (config.frame.fullMode === 'weighted') return config;
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   if (!groups.length) return config;
   const ctx = makeMeasureContext();
@@ -2420,5 +2821,360 @@ export function renderPreviewCanvas(canvas, image, meta, config, logo, options =
     layout: result.layout,
     accentColors: result.accentColors,
     original: false,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-layout composition                                            */
+/* ------------------------------------------------------------------ */
+
+function buildMultiLayerPlan(meta, layers) {
+  const W = Math.max(1, Math.round(Number(meta?.width) || 1));
+  const H = Math.max(1, Math.round(Number(meta?.height) || 1));
+  const list = Array.isArray(layers) ? layers.filter((layer) => layer && typeof layer === 'object') : [];
+  if (!list.length) {
+    const identity = {
+      type: 'multi-empty',
+      style: 'overlay',
+      canvasW: W,
+      canvasH: H,
+      photo: { x: 0, y: 0, w: W, h: H },
+      band: { x: 0, y: 0, w: W, h: H },
+      localW: W,
+      localH: H,
+      rotation: 'none',
+      S: Math.min(W, H),
+      sourceW: W,
+      sourceH: H,
+    };
+    return {
+      entries: [],
+      canvasW: W,
+      canvasH: H,
+      outerComp: identity,
+      outerLayout: null,
+      activeEntry: null,
+      innerSourceW: W,
+      innerSourceH: H,
+    };
+  }
+  let contentW = W;
+  let contentH = H;
+  const entries = [];
+  // The list is outer -> inner. Compose from the innermost layer outwards.
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const layer = list[index];
+    const innerW = contentW;
+    const innerH = contentH;
+    const comp = getComposition({ width: innerW, height: innerH }, layer);
+    entries.push({ layer, comp, innerW, innerH });
+    contentW = comp.canvasW;
+    contentH = comp.canvasH;
+  }
+  const outer = entries[entries.length - 1];
+  return {
+    entries,
+    canvasW: contentW,
+    canvasH: contentH,
+    outerComp: outer?.comp || null,
+    outerLayout: null,
+    activeEntry: null,
+    innerSourceW: W,
+    innerSourceH: H,
+  };
+}
+
+function renderMultiLayerStack(canvas, image, meta, layers, options = {}) {
+  const stack = buildMultiLayerPlan(meta, layers);
+  const scale = Math.max(0.01, Number(options.scale) || 1);
+  const activeLayoutId = options.activeLayoutId || null;
+  canvas.width = Math.max(1, Math.round(stack.canvasW * scale));
+  canvas.height = Math.max(1, Math.round(stack.canvasH * scale));
+  const target = canvas.getContext('2d');
+  if (!target) {
+    return { ...stack, comp: stack.outerComp, layout: null, outputComp: stack.outerComp };
+  }
+  target.setTransform(1, 0, 0, 1, 0, 0);
+  target.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (!stack.entries.length) {
+    target.fillStyle = '#D8D2C7';
+    target.fillRect(0, 0, canvas.width, canvas.height);
+    target.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return {
+      ...stack,
+      comp: stack.outerComp,
+      layout: null,
+      outputComp: stack.outerComp,
+      activeLayout: null,
+      accentColors: null,
+      accentIndex: null,
+    };
+  }
+
+  let previous = null;
+  let previousIsTemporary = false;
+  let activeEntry = null;
+  let outerLayout = null;
+  let outerComp = stack.outerComp;
+  let activeAccent = null;
+  let outerAccent = null;
+  for (const entry of stack.entries) {
+    const source = previous || image;
+    const isFinal = entry === stack.entries[stack.entries.length - 1];
+    const layerCanvas = document.createElement('canvas');
+    layerCanvas.width = Math.max(1, Math.round(entry.comp.canvasW * scale));
+    layerCanvas.height = Math.max(1, Math.round(entry.comp.canvasH * scale));
+    const layerCtx = layerCanvas.getContext('2d');
+    layerCtx.setTransform(1, 0, 0, 1, 0, 0);
+    const info = paintComposition(
+      layerCtx,
+      source,
+      entry.comp,
+      entry.layer,
+      meta,
+      entry.layer._logo || null,
+      scale,
+      Boolean(previous),
+    );
+    if (entry.layer.id === activeLayoutId) {
+      activeEntry = {
+        comp: entry.comp,
+        layout: info.layout ? { ...info.layout, comp: entry.comp } : null,
+        index: stack.entries.indexOf(entry),
+      };
+      activeAccent = info;
+    }
+    if (isFinal) {
+      outerComp = entry.comp;
+      outerLayout = info.layout ? { ...info.layout, comp: entry.comp } : null;
+      outerAccent = info;
+    }
+    if (previousIsTemporary && previous) {
+      previous.width = 0;
+      previous.height = 0;
+    }
+    previous = layerCanvas;
+    previousIsTemporary = true;
+  }
+
+  if (previous) {
+    target.drawImage(previous, 0, 0, canvas.width, canvas.height);
+    previous.width = 0;
+    previous.height = 0;
+  }
+  return {
+    ...stack,
+    canvasW: stack.canvasW,
+    canvasH: stack.canvasH,
+    comp: activeEntry?.comp || outerComp,
+    layout: activeEntry?.layout || outerLayout,
+    outputComp: outerComp,
+    outerLayout,
+    activeLayout: activeEntry?.layout || null,
+    activeComp: activeEntry?.comp || null,
+    activeIndex: activeEntry?.index ?? -1,
+    entriesCount: stack.entries.length,
+    outerToActive: activeEntry
+      ? stack.entries
+          .slice(activeEntry.index + 1)
+          .reverse()
+          .map((entry) => ({
+            style: entry.layer.style,
+            photo: { ...entry.comp.photo },
+            innerW: entry.innerW,
+            innerH: entry.innerH,
+          }))
+      : [],
+    accentColors: (activeAccent || outerAccent)?.accentColors || null,
+    accentIndex: (activeAccent || outerAccent)?.accentIndex ?? null,
+  };
+}
+
+/**
+ * Preview a full multi-layout stack. The canvas contains the complete nested
+ * composition while `comp`/`layout` still describe the layer being edited.
+ */
+export function renderMultiPreviewCanvas(canvas, image, meta, layers, options = {}) {
+  const stack = buildMultiLayerPlan(meta, layers);
+  const maxEdge = options.maxEdge || PREVIEW_MAX_EDGE;
+  const maxSide = Math.max(stack.canvasW, stack.canvasH, 1);
+  const scale = Math.max(0.01, Math.min(6, maxEdge / maxSide));
+  const info = renderMultiLayerStack(canvas, image, meta, layers, {
+    scale,
+    activeLayoutId: options.activeLayoutId || null,
+  });
+  const layersList = Array.isArray(layers) ? layers.filter(Boolean) : [];
+  const activeIndex = layersList.findIndex((layer) => layer.id === options.activeLayoutId);
+  return {
+    canvasW: stack.canvasW,
+    canvasH: stack.canvasH,
+    scale,
+    comp: info.comp,
+    layout: info.layout,
+    outputComp: info.outputComp,
+    activeLayoutId: options.activeLayoutId || null,
+    activeComp: info.activeComp || null,
+    activeLayout: info.activeLayout || null,
+    dragEnabled: Boolean(options.activeLayoutId),
+    outerToActive: info.outerToActive || [],
+    accentColors: info.accentColors || null,
+    accentIndex: info.accentIndex ?? null,
+    isMulti: true,
+    original: false,
+  };
+}
+
+/** Full-resolution multi-layout export into the supplied canvas. */
+export function paintMultiToCanvas(canvas, image, meta, layers, scale = 1, options = {}) {
+  const outputScale = Math.max(1, Number(scale) || 1);
+  const info = renderMultiLayerStack(canvas, image, meta, layers, {
+    scale: outputScale,
+    activeLayoutId: options.activeLayoutId || null,
+  });
+  return {
+    comp: info.comp,
+    layout: info.layout,
+    outputComp: info.outputComp,
+    scale: outputScale,
+    width: canvas.width,
+    height: canvas.height,
+    canvasW: info.canvasW,
+    canvasH: info.canvasH,
+    isMulti: true,
+  };
+}
+
+export function getMultiComposition(meta, layers) {
+  const stack = buildMultiLayerPlan(meta, layers);
+  return {
+    canvasW: stack.canvasW,
+    canvasH: stack.canvasH,
+    comp: stack.outerComp,
+    entries: stack.entries,
+    isMulti: true,
+  };
+}
+
+function renderMultiMaskStack(canvas, image, meta, layers, options = {}) {
+  const stack = buildMultiLayerPlan(meta, layers);
+  const scale = Math.max(0.01, Number(options.scale) || 1);
+  canvas.width = Math.max(1, Math.round(stack.canvasW * scale));
+  canvas.height = Math.max(1, Math.round(stack.canvasH * scale));
+  const target = canvas.getContext('2d');
+  if (!target) return { ...stack, layout: null, outputComp: stack.outerComp };
+  target.setTransform(1, 0, 0, 1, 0, 0);
+  target.clearRect(0, 0, canvas.width, canvas.height);
+  if (!stack.entries.length) {
+    return {
+      ...stack,
+      comp: stack.outerComp,
+      layout: null,
+      outputComp: stack.outerComp,
+      activeLayout: null,
+    };
+  }
+  let previous = null;
+  let outerComp = stack.outerComp;
+  let outerLayout = null;
+  let activeLayout = null;
+  let activeComp = null;
+  for (const entry of stack.entries) {
+    const layerCanvas = document.createElement('canvas');
+    layerCanvas.width = Math.max(1, Math.round(entry.comp.canvasW * scale));
+    layerCanvas.height = Math.max(1, Math.round(entry.comp.canvasH * scale));
+    const ctx = layerCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const comp = entry.comp;
+    if (entry.layer.style === 'overlay') {
+      ctx.clearRect(0, 0, comp.canvasW, comp.canvasH);
+      if (previous) {
+        ctx.drawImage(previous, 0, 0, comp.canvasW, comp.canvasH);
+      }
+    } else {
+      paintPaper(ctx, image, comp, entry.layer);
+      paintFrameDecorations(ctx, comp);
+      if (comp.style === 'board') paintBoardShadow(ctx, comp);
+      clearPhotoRegion(ctx, comp);
+      if (previous) {
+        ctx.save();
+        if (comp.style === 'board' && comp.boardRadius > 0) {
+          roundedRectPath(
+            ctx,
+            comp.photo.x,
+            comp.photo.y,
+            comp.photo.w,
+            comp.photo.h,
+            comp.boardRadius,
+          );
+          ctx.clip();
+        }
+        ctx.drawImage(
+          previous,
+          comp.photo.x,
+          comp.photo.y,
+          comp.photo.w,
+          comp.photo.h,
+        );
+        ctx.restore();
+      }
+    }
+    paintInnerLinerShadow(ctx, comp);
+    paintNestedShadow(ctx, comp, entry.layer, Boolean(previous));
+    const layout = drawComposedGroups(
+      ctx,
+      comp,
+      entry.layer,
+      meta,
+      entry.layer._logo || null,
+    );
+    if (entry.layer.id === options.activeLayoutId) {
+      activeLayout = layout ? { ...layout, comp } : null;
+      activeComp = comp;
+    }
+    if (entry === stack.entries[stack.entries.length - 1]) {
+      outerComp = comp;
+      outerLayout = layout ? { ...layout, comp } : null;
+    }
+    ctx.restore();
+    if (previous) {
+      previous.width = 0;
+      previous.height = 0;
+    }
+    previous = layerCanvas;
+  }
+  if (previous) {
+    target.drawImage(previous, 0, 0, canvas.width, canvas.height);
+    previous.width = 0;
+    previous.height = 0;
+  }
+  return {
+    ...stack,
+    comp: activeComp || outerComp,
+    layout: activeLayout || outerLayout,
+    outputComp: outerComp,
+    activeLayout,
+    activeComp,
+  };
+}
+
+/** Full-resolution masked export for a multi-layout composition. */
+export function paintMultiMaskToCanvas(canvas, image, meta, layers, scale = 1) {
+  const outputScale = Math.max(1, Number(scale) || 1);
+  const info = renderMultiMaskStack(canvas, image, meta, layers, { scale: outputScale });
+  return {
+    comp: info.comp,
+    layout: info.layout,
+    outputComp: info.outputComp,
+    scale: outputScale,
+    width: canvas.width,
+    height: canvas.height,
+    canvasW: info.canvasW,
+    canvasH: info.canvasH,
+    isMulti: true,
   };
 }

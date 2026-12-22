@@ -45,8 +45,8 @@ export function buildTextCatalog(meta, config) {
       label: `自定义文本 ${index + 1}`,
       role: 'custom',
       text,
-      enabled: true,
-      available: Boolean(text),
+      enabled: entry.enabled !== false,
+      available: entry.enabled !== false && Boolean(text),
     });
   }
   add('lens', FIELD_LABELS.lens, 'detail', elements.lens === true, meta?.lens);

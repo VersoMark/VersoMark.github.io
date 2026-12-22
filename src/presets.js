@@ -117,7 +117,7 @@ const FOREST_DOUBLE_CONFIG = {
     "side": "bottom",
     "fullMode": "equal",
     "fullWidth": 8.5,
-    "fullThinWidth": 3.8,
+    "fullThinWidth": 4,
     "fullInfoWidth": 10,
     "singleWidth": 12,
     "zone": "bottom",

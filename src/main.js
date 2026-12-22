@@ -1,6 +1,26 @@
 import './styles.css';
 import { icon, hydrateIcons } from './icons.js';
-import { boardEqualAllowed, normalizeBoardZone } from './board.js';
+import { BOARD_RATIO_OPTIONS, boardEqualAllowed, normalizeBoardZone } from './board.js';
+import {
+  FRAME_FULL_INFO_MAX,
+  FRAME_FULL_THIN_MAX,
+  FRAME_FULL_THIN_MIN,
+  frameFitSpec,
+  solveFrameFitInfo,
+} from './frame-fit.js';
+import {
+  clearLayoutFields,
+  effectiveLayoutStack,
+  findActiveLayout,
+  layoutStyleDescription,
+  layoutStyleName,
+  leaveLayoutEdit,
+  newLayoutId,
+  prepareLayoutEdit,
+  snapshotLayoutVisual,
+  switchLayoutMode,
+  syncLayoutWorkspace,
+} from './layout-workspace.js';
 import { SAMPLES } from './samples.js';
 import { BRANDS, LOGO_GROUPS, brandById, brandLogo, resolveLogo } from './logos.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
@@ -23,6 +43,7 @@ import {
   normalizeElementGroups,
   removeElementTokenFromGroups,
   normalizeGroupRotation,
+  separatorStyleKind,
 } from './element-groups.js';
 import {
   PALETTES,
@@ -37,7 +58,10 @@ import {
   normalizeHex,
   deriveAccentPalette,
   paintMaskToCanvas,
+  paintMultiMaskToCanvas,
+  paintMultiToCanvas,
   paintToCanvas,
+  renderMultiPreviewCanvas,
   readableInk,
   renderPreviewCanvas,
   resolveFrameAutoWidths,
@@ -69,12 +93,18 @@ import {
 } from './storage.js';
 import {
   buildAddFieldModalHtml,
+  buildAddLayoutModalHtml,
+  buildDeleteLayoutModalHtml,
   buildFieldStyleModalHtml,
+  buildFontPickerModalHtml,
   buildInspectorHtml,
   buildPresetsModalHtml,
   fieldFontName,
+  fieldFontPreviewFamily,
 } from './inspector-view.js';
 import { makeZipFromBlobs } from './zip.js';
+import { buildColorPickerModalHtml, mountColorPicker } from './color-picker.js';
+import { rgbToHex } from './color-models.js';
 import {
   decodeVideoPreview,
   detectHevcEncoderSupport,
@@ -102,6 +132,21 @@ const CALLIGRAPHY_FONT_URLS = {
   greatvibes: new URL('./assets/logo-fonts/GreatVibes-Regular.ttf', import.meta.url).href,
   allura: new URL('./assets/logo-fonts/Allura-Regular.ttf', import.meta.url).href,
 };
+const BUILTIN_FONT_FILE_URLS = Object.fromEntries(
+  Object.entries(
+    import.meta.glob('./assets/logo-fonts/*.woff2', {
+      eager: true,
+      query: '?url',
+      import: 'default',
+    }),
+  ).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1), url]),
+);
+for (const font of TEXT_LOGO_FONTS) {
+  if (font.file && BUILTIN_FONT_FILE_URLS[font.file]) {
+    CALLIGRAPHY_FONT_URLS[font.id] = BUILTIN_FONT_FILE_URLS[font.file];
+  }
+}
+const BUILTIN_FONT_FACES = new Map();
 const MAX_LOGO_BYTES = 4 * 1024 * 1024;
 const MAX_FONT_BYTES = 50 * 1024 * 1024;
 const MAX_USER_FONTS = 8;
@@ -135,7 +180,7 @@ const SPECIMEN_FOREST_CONFIG = mergeConfig({
   frame: {
     kind: 'full',
     fullMode: 'weighted',
-    fullThinWidth: 3.2,
+    fullThinWidth: 4,
     fullInfoWidth: 9,
     zone: 'bottom',
   },
@@ -239,6 +284,8 @@ const state = {
   },
   previewRaf: 0,
   previewToken: 0,
+  previewRangeDragging: false,
+  previewSliderRefreshDeferred: false,
   configVersion: 0,
   zoom: 1,
   compare: false,
@@ -250,6 +297,12 @@ const state = {
   fontUploadTarget: 'typography',
   boardSwitchBackup: null,
   tokenDrag: null,
+  layoutDrag: null,
+  colorPicker: null,
+  colorPickerModel: 'hex',
+  colorPickerSession: null,
+  canvasColorPick: null,
+  customMenu: null,
   photoPersistWarned: false,
   exporting: false,
   exportFolder: null,
@@ -283,6 +336,7 @@ const exportKeepAlive = {
 };
 let dragDepth = 0;
 let stageScaleRaf = 0;
+let layoutTransitionTimer = 0;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -327,6 +381,8 @@ function invalidatePreview() {
     cancelAnimationFrame(state.previewRaf);
     state.previewRaf = 0;
   }
+  state.previewRangeDragging = false;
+  state.previewSliderRefreshDeferred = false;
 }
 
 function imageDecodeErrorMessage(file) {
@@ -349,6 +405,7 @@ function formatDuration(seconds) {
 }
 
 function saveConfigSoon() {
+  syncLayoutWorkspace(state.config);
   if (Array.isArray(state.history)) {
     state.historyPending = true;
     updateHistoryUi();
@@ -356,6 +413,7 @@ function saveConfigSoon() {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     saveTimer = 0;
+    syncLayoutWorkspace(state.config);
     normalizeElementGroups(state.config);
     recordConfigSnapshot();
     saveConfig(state.config);
@@ -365,12 +423,14 @@ function saveConfigSoon() {
 function saveConfigNow() {
   window.clearTimeout(saveTimer);
   saveTimer = 0;
+  syncLayoutWorkspace(state.config);
   normalizeElementGroups(state.config);
   recordConfigSnapshot();
   saveConfig(state.config);
 }
 
 function configSnapshot() {
+  syncLayoutWorkspace(state.config);
   normalizeElementGroups(state.config);
   return JSON.stringify(state.config);
 }
@@ -486,6 +546,295 @@ function setConfigPath(target, path, value) {
     cursor = cursor[parts[index]];
   }
   cursor[parts[parts.length - 1]] = value;
+}
+
+function getConfigPathValue(target, path) {
+  let cursor = target;
+  for (const part of String(path).split('.')) {
+    if (!cursor || typeof cursor !== 'object') return undefined;
+    cursor = cursor[part];
+  }
+  return cursor;
+}
+
+const PERCENT_SLIDER_FORMATS = new Set(['percent1', 'scale']);
+const percentLabelTapTimes = new WeakMap();
+let lastGraySliderTap = { slider: null, time: 0 };
+
+function percentControlFromSlider(slider) {
+  if (!slider || slider.disabled) return null;
+  if (slider.dataset.groupProp === 'scale' && slider.dataset.groupId) {
+    return {
+      kind: 'group',
+      groupId: slider.dataset.groupId,
+      slider,
+      mode: 'percent',
+    };
+  }
+  if (slider.dataset.patternProp === 'scale' && slider.dataset.patternId) {
+    return {
+      kind: 'pattern',
+      patternId: slider.dataset.patternId,
+      slider,
+      mode: 'factor',
+    };
+  }
+  const path = slider.dataset.config;
+  if (path && PERCENT_SLIDER_FORMATS.has(slider.dataset.format)) {
+    return {
+      kind: 'config',
+      path,
+      slider,
+      mode: slider.dataset.format === 'percent1' ? 'percent' : 'factor',
+    };
+  }
+  return null;
+}
+
+function percentControlFromLabel(label) {
+  if (!label || label.dataset.editing === 'true') return null;
+  if (!String(label.textContent || '').includes('%')) return null;
+  const path = label.dataset.valueFor;
+  if (path) {
+    const section =
+      label.closest('.panel-section') || label.closest('.modal') || dom.inspectorContent;
+    const slider = section
+      ? Array.from(section.querySelectorAll('input[type="range"][data-config]')).find(
+          (input) => input.dataset.config === path,
+        )
+      : null;
+    const control = percentControlFromSlider(slider);
+    return control?.kind === 'config' ? control : null;
+  }
+  if (label.dataset.groupScaleValue) {
+    const card = label.closest('.group-card') || dom.inspectorContent;
+    const slider = card?.querySelector('input[type="range"][data-group-prop="scale"]');
+    const control = percentControlFromSlider(slider);
+    return control?.kind === 'group' ? control : null;
+  }
+  if (label.dataset.patternValue === 'scale') {
+    const item = label.closest('.custom-pattern-item') || dom.inspectorContent;
+    const slider = item?.querySelector('input[type="range"][data-pattern-prop="scale"]');
+    const control = percentControlFromSlider(slider);
+    return control?.kind === 'pattern' ? control : null;
+  }
+  return null;
+}
+
+function percentControlStoredValue(control) {
+  if (!control) return NaN;
+  if (control.kind === 'config') {
+    return Number(getConfigPathValue(state.config, control.path));
+  }
+  if (control.kind === 'group') {
+    return Number(
+      (state.config.elementGroups || []).find((group) => group.id === control.groupId)?.scale,
+    );
+  }
+  if (control.kind === 'pattern') {
+    return Number(
+      (state.config.customPatterns || []).find((entry) => entry.id === control.patternId)?.scale,
+    );
+  }
+  return NaN;
+}
+
+function percentControlDisplayNumber(control, stored) {
+  return control?.mode === 'factor' ? Number(stored) * 100 : Number(stored);
+}
+
+function percentControlStoredNumber(control, display) {
+  return control?.mode === 'factor' ? Number(display) / 100 : Number(display);
+}
+
+function setPercentControlValue(control, stored) {
+  if (!control || state.exporting) return false;
+  const value = Math.max(0, Number(stored));
+  if (!Number.isFinite(value)) return false;
+  return mutateConfig(
+    (config) => {
+      if (control.kind === 'config') {
+        setConfigPath(config, control.path, value);
+      } else if (control.kind === 'group') {
+        const group = (config.elementGroups || []).find((entry) => entry.id === control.groupId);
+        if (group) group.scale = value;
+      } else if (control.kind === 'pattern') {
+        const entry = (config.customPatterns || []).find(
+          (candidate) => candidate.id === control.patternId,
+        );
+        if (entry) entry.scale = value;
+      }
+    },
+    { rerender: true },
+  );
+}
+
+function syncPercentSliderStates() {
+  if (!dom.inspectorContent) return;
+  const labels = dom.inspectorContent.querySelectorAll(
+    '[data-value-for], [data-group-scale-value], [data-pattern-value="scale"]',
+  );
+  labels.forEach((label) => {
+    const control = percentControlFromLabel(label);
+    if (!control) return;
+    const stored = percentControlStoredValue(control);
+    if (!Number.isFinite(stored)) return;
+    const min = Number(control.slider.min);
+    const max = Number(control.slider.max);
+    const outOfRange = stored < min || stored > max;
+    control.slider.classList.toggle('is-out-of-range', outOfRange);
+    control.slider.setAttribute('aria-invalid', String(outOfRange));
+    control.slider.title = outOfRange ? '当前值超出滑块范围，双击恢复' : '';
+    control.slider.value = String(Math.min(max, Math.max(min, stored)));
+    control.slider.dataset.lockedValue = outOfRange
+      ? String(Math.min(max, Math.max(min, stored)))
+      : '';
+    label.classList.add('is-percent-editable');
+    label.setAttribute('title', '双击输入自定义数值');
+  });
+}
+
+function formatEditablePercent(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '';
+  return String(Math.round(number * 1000) / 1000);
+}
+
+function handleLockedPercentSliderInput(event) {
+  const slider = event.target.closest?.('input[type="range"].is-out-of-range');
+  if (!slider) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const locked = Number(slider.dataset.lockedValue);
+  if (Number.isFinite(locked)) slider.value = String(locked);
+}
+
+function handleLockedPercentSliderKeydown(event) {
+  const slider = event.target.closest?.('input[type="range"].is-out-of-range');
+  if (!slider || event.key === 'Tab') return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+function beginPercentLabelEdit(label) {
+  if (!label || label.dataset.editing === 'true' || state.exporting) return;
+  const control = percentControlFromLabel(label);
+  if (!control) return;
+  const stored = percentControlStoredValue(control);
+  if (!Number.isFinite(stored)) return;
+  const display = percentControlDisplayNumber(control, stored);
+  const previousHtml = label.innerHTML;
+  label.dataset.editing = 'true';
+  label.classList.add('is-editing-percent');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'percent-edit-input';
+  input.inputMode = 'decimal';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.value = formatEditablePercent(display);
+  input.setAttribute('aria-label', '自定义百分比数值');
+  const unit = document.createElement('span');
+  unit.className = 'percent-edit-unit';
+  unit.textContent = '%';
+  label.replaceChildren(input, unit);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (!commit) {
+      label.innerHTML = previousHtml;
+      delete label.dataset.editing;
+      label.classList.remove('is-editing-percent');
+      return;
+    }
+    const typed = input.value.trim().replace(/%/g, '').replace(/,/g, '.');
+    const number = typed === '' ? NaN : Number(typed);
+    if (!Number.isFinite(number)) {
+      label.innerHTML = previousHtml;
+      delete label.dataset.editing;
+      label.classList.remove('is-editing-percent');
+      return;
+    }
+    setPercentControlValue(control, percentControlStoredNumber(control, Math.max(0, number)));
+  };
+
+  input.addEventListener('input', (event) => event.stopPropagation());
+  input.addEventListener('click', (event) => event.stopPropagation());
+  input.addEventListener('pointerdown', (event) => event.stopPropagation());
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+function handlePercentLabelClick(event) {
+  if (state.exporting) return;
+  const label = event.target.closest?.('.is-percent-editable');
+  if (!label || label.dataset.editing === 'true') return;
+  const now = performance.now();
+  const last = percentLabelTapTimes.get(label) || 0;
+  if (now - last < 450) {
+    percentLabelTapTimes.delete(label);
+    event.preventDefault();
+    beginPercentLabelEdit(label);
+    return;
+  }
+  percentLabelTapTimes.set(label, now);
+}
+
+function lockedPercentSliderAt(event) {
+  const direct = event.target.closest?.('input[type="range"].is-out-of-range');
+  if (direct) return direct;
+  if (!dom.inspectorContent || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) {
+    return null;
+  }
+  for (const slider of dom.inspectorContent.querySelectorAll(
+    'input[type="range"].is-out-of-range',
+  )) {
+    const rect = slider.getBoundingClientRect();
+    if (
+      event.clientX >= rect.left &&
+      event.clientX <= rect.right &&
+      event.clientY >= rect.top &&
+      event.clientY <= rect.bottom
+    ) {
+      return slider;
+    }
+  }
+  return null;
+}
+
+function handleGrayPercentSliderPointerDown(event) {
+  const slider = lockedPercentSliderAt(event);
+  if (!slider) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const now = performance.now();
+  if (lastGraySliderTap.slider === slider && now - lastGraySliderTap.time < 450) {
+    lastGraySliderTap = { slider: null, time: 0 };
+    const control = percentControlFromSlider(slider);
+    if (!control) return;
+    const stored = percentControlStoredValue(control);
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const next = stored < min ? min : stored > max ? max : stored;
+    if (Number.isFinite(next) && next !== stored) {
+      setPercentControlValue(control, next);
+    }
+    return;
+  }
+  lastGraySliderTap = { slider, time: now };
 }
 
 function touchConfig({ rerender = false, preview = true } = {}) {
@@ -641,8 +990,35 @@ function resolveLogoRef(meta, config) {
  * Loads the image element for the resolved logo. Returns null when no logo
  * applies (no brand, mode "none", or a failed image load).
  */
+function ensureBuiltinFontFace(fontId) {
+  const definition = TEXT_LOGO_FONTS.find((font) => font.id === fontId);
+  if (!definition?.file) return Promise.resolve(null);
+  if (BUILTIN_FONT_FACES.has(fontId)) return BUILTIN_FONT_FACES.get(fontId);
+  const url = CALLIGRAPHY_FONT_URLS[fontId];
+  if (!url || typeof FontFace !== 'function' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const promise = new FontFace(definition.loadFamily, `url("${url}")`, {
+    style: 'normal',
+    weight: '400',
+  })
+    .load()
+    .then((face) => {
+      if (document.fonts) document.fonts.add(face);
+      return face;
+    })
+    .catch((error) => {
+      console.warn('内置字体加载失败', definition.name, error);
+      return null;
+    });
+  BUILTIN_FONT_FACES.set(fontId, promise);
+  return promise;
+}
+
 async function ensureLogoFontLoaded(fontId, sampleText = '') {
   if (typeof document === 'undefined' || !document.fonts) return;
+  const definition = TEXT_LOGO_FONTS.find((font) => font.id === fontId);
+  if (definition?.file) await ensureBuiltinFontFace(fontId);
   const family = logoFontLoadFamily(fontId, state.userFonts);
   if (!family) return;
   try {
@@ -670,6 +1046,27 @@ async function loadLogoAsset(meta, config) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve every layout layer's fonts, logo and pattern assets for a multi
+ * composition. Layers are returned in list order (outermost first).
+ */
+async function prepareMultiRenderLayers(image, meta, config) {
+  const stack = effectiveLayoutStack(config);
+  const layers = [];
+  for (const layer of stack) {
+    let renderConfig = effectiveConfigForImage(image, meta, layer);
+    await ensureFieldFontsLoaded(renderConfig);
+    const logo = await loadLogoAsset(meta, renderConfig);
+    renderConfig = {
+      ...renderConfig,
+      _patternImages: await loadPatternImages(renderConfig),
+      _logo: logo,
+    };
+    layers.push({ ...renderConfig, id: layer.id });
+  }
+  return layers;
 }
 
 /** Resolve uploaded custom patterns into images the canvas renderer can draw. */
@@ -1397,7 +1794,10 @@ function currentVideoOutputResolution() {
   const item = getSelected();
   if (!item || item.kind !== 'video' || !item.meta) return null;
   try {
-    const previewComp = state.preview?.itemId === item.id ? state.preview.comp : null;
+    const previewComp =
+      state.preview?.itemId === item.id
+        ? state.preview.outputComp || state.preview.comp
+        : null;
     const comp = previewComp || getComposition(item.meta, state.config);
     return {
       width: comp.canvasW + (comp.canvasW % 2),
@@ -1415,7 +1815,10 @@ function updateVideoOutputResolution() {
     const item = getSelected();
     if (!item?.meta) return;
     try {
-      const previewComp = state.preview?.itemId === item.id ? state.preview.comp : null;
+      const previewComp =
+        state.preview?.itemId === item.id
+          ? state.preview.outputComp || state.preview.comp
+          : null;
       const comp = previewComp || getComposition(item.meta, state.config);
       node.textContent = `${comp.canvasW} × ${comp.canvasH}`;
     } catch {
@@ -1572,6 +1975,11 @@ function ensureHevcSupportDetected() {
 }
 
 function renderInspector() {
+  if (state.previewRangeDragging) {
+    state.previewSliderRefreshDeferred = true;
+    return;
+  }
+  if (state.customMenu) closeCustomMenu();
   const item = getSelected();
   if (item?.kind === 'video') {
     ensureHevcSupportDetected();
@@ -1589,12 +1997,20 @@ function renderInspector() {
     state.groupLockSignature = '';
     return;
   }
+  const multiMode = state.config.layoutMode === 'multi';
+  const multiEditing = multiMode && Boolean(state.config.activeLayoutId);
+  const multiOverview = multiMode && !multiEditing;
+  const layoutUiKey = multiOverview ? 'overview' : multiEditing ? 'edit' : 'single';
+  const previousLayoutUiKey = state.inspectorLayoutUiKey || null;
+  if (multiOverview) state.mobileTab = 'layout';
   const previousScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   const scrollTop = previousScroller ? previousScroller.scrollTop : 0;
   const effectiveInk = displayOverlayInk();
   const previewGroupLayouts = currentPreviewGroupLayouts();
   const previewComp =
-    state.preview?.itemId === item.id && state.preview.comp ? state.preview.comp : null;
+    state.preview?.itemId === item.id
+      ? state.preview.outputComp || state.preview.comp || null
+      : null;
   state.inspectorInk = effectiveInk;
   state.groupLockSignature = frameGroupLockSignature(previewGroupLayouts);
   dom.inspectorContent.innerHTML = buildInspectorHtml({
@@ -1614,6 +2030,17 @@ function renderInspector() {
     previewComp,
     mobileTab: state.mobileTab,
   });
+  syncPercentSliderStates();
+  dom.inspectorContent.classList.toggle('is-layout-overview', multiOverview);
+  dom.inspectorContent.classList.toggle('is-layout-editing', multiEditing);
+  state.inspectorLayoutUiKey = layoutUiKey;
+  if (previousLayoutUiKey && previousLayoutUiKey !== layoutUiKey) {
+    dom.inspectorContent.classList.add('is-layout-transition');
+    window.clearTimeout(layoutTransitionTimer);
+    layoutTransitionTimer = window.setTimeout(() => {
+      dom.inspectorContent?.classList.remove('is-layout-transition');
+    }, 260);
+  }
   state.inspectorRefreshDeferred = false;
   const nextScroller = dom.inspectorContent.querySelector('.inspector-scroll');
   applyMobileTab();
@@ -1687,6 +2114,23 @@ function schedulePreviewIfReady() {
   });
 }
 
+function handlePreviewRangePointerDown(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== 'range') return;
+  state.previewRangeDragging = true;
+}
+
+function finishPreviewInteraction() {
+  if (!state.previewRangeDragging) return;
+  state.previewRangeDragging = false;
+  if (state.previewSliderRefreshDeferred) {
+    state.previewSliderRefreshDeferred = false;
+    window.requestAnimationFrame(() => {
+      if (!state.previewRangeDragging) renderInspector();
+    });
+  }
+}
+
 async function renderPreviewNow() {
   const item = getSelected();
   if (!item || item.status !== 'ready') return;
@@ -1715,13 +2159,23 @@ async function renderPreviewNow() {
 
   let logo = null;
   let renderConfig = state.config;
+  let multiLayers = null;
   if (!compare) {
-    renderConfig = effectiveConfigForImage(decoded.drawable, item.meta, state.config);
-    await ensureFieldFontsLoaded(renderConfig);
-    logo = await loadLogoAsset(item.meta, renderConfig);
-    const patternImages = await loadPatternImages(renderConfig);
-    if (!isCurrent()) return;
-    renderConfig = { ...renderConfig, _patternImages: patternImages };
+    if (state.config.layoutMode === 'multi') {
+      multiLayers = await prepareMultiRenderLayers(
+        decoded.drawable,
+        item.meta,
+        state.config,
+      );
+      if (!isCurrent()) return;
+    } else {
+      renderConfig = effectiveConfigForImage(decoded.drawable, item.meta, state.config);
+      await ensureFieldFontsLoaded(renderConfig);
+      logo = await loadLogoAsset(item.meta, renderConfig);
+      const patternImages = await loadPatternImages(renderConfig);
+      if (!isCurrent()) return;
+      renderConfig = { ...renderConfig, _patternImages: patternImages };
+    }
   }
 
   if (state.compare !== compare || state.configVersion !== configVersion) {
@@ -1730,14 +2184,22 @@ async function renderPreviewNow() {
   }
 
   try {
-    const info = renderPreviewCanvas(
-      dom.previewCanvas,
-      decoded.drawable,
-      item.meta,
-      renderConfig,
-      logo,
-      { original: compare },
-    );
+    const info = multiLayers
+      ? renderMultiPreviewCanvas(
+          dom.previewCanvas,
+          decoded.drawable,
+          item.meta,
+          multiLayers,
+          { activeLayoutId: state.config.activeLayoutId },
+        )
+      : renderPreviewCanvas(
+          dom.previewCanvas,
+          decoded.drawable,
+          item.meta,
+          renderConfig,
+          logo,
+          { original: compare },
+        );
     if (!isCurrent()) return;
     const nextAccentColors =
       Array.isArray(info.accentColors) && info.accentColors.length ? info.accentColors : null;
@@ -1875,7 +2337,7 @@ async function persistUserPhoto(item) {
   if (!state.photoPersistWarned) {
     state.photoPersistWarned = true;
     showToast(
-      '素材已载入，但本机存储空间不足或不可用；重新打开后这个文件可能需要重新选择。',
+      '素材已载入，但存储空间不足或不可用；重新打开后这个文件可能需要重新选择。',
       'info',
       5200,
     );
@@ -2095,6 +2557,70 @@ function removeImage(id) {
 /* Inspector events                                                    */
 /* ------------------------------------------------------------------ */
 
+function addDefinitionToOtherLayouts(key, entry) {
+  if (!isEditingMultiLayout()) return;
+  const activeId = state.config.activeLayoutId;
+  for (const layer of state.config.multiLayouts) {
+    if (!layer || layer.id === activeId) continue;
+    const list = Array.isArray(layer[key]) ? layer[key] : [];
+    if (list.some((item) => item?.id === entry.id)) continue;
+    layer[key] = [...list, { ...entry, enabled: false }];
+  }
+}
+
+function updateDefinitionTextInLayouts(id, text) {
+  const apply = (target) => {
+    const entry = (Array.isArray(target?.customTexts) ? target.customTexts : []).find(
+      (item) => item.id === id,
+    );
+    if (entry) entry.text = text;
+  };
+  apply(state.config);
+  if (!isEditingMultiLayout()) return;
+  for (const layer of state.config.multiLayouts) apply(layer);
+}
+
+function isEditingMultiLayout() {
+  return state.config.layoutMode === 'multi' && Boolean(state.config.activeLayoutId);
+}
+
+function otherLayoutLayers(config = state.config) {
+  if (config.layoutMode !== 'multi' || !config.activeLayoutId) return [];
+  return effectiveLayoutStack(config).filter((layer) => layer.id !== config.activeLayoutId);
+}
+
+function isBaseElementUsedElsewhere(key, config = state.config) {
+  return otherLayoutLayers(config).some((layer) => layer.elements?.[key] === true);
+}
+
+function isLogoUsedElsewhere(config = state.config) {
+  return otherLayoutLayers(config).some((layer) => layer.logo?.mode !== 'none');
+}
+
+function isExtraFieldUsedElsewhere(id, config = state.config) {
+  return otherLayoutLayers(config).some((layer) =>
+    (Array.isArray(layer.extraFields) ? layer.extraFields : []).some(
+      (field) => field.id === id && field.enabled !== false,
+    ),
+  );
+}
+
+function isCustomTextUsedElsewhere(id, config = state.config) {
+  return otherLayoutLayers(config).some((layer) =>
+    (Array.isArray(layer.customTexts) ? layer.customTexts : []).some(
+      (entry) => entry.id === id && entry.enabled !== false,
+    ),
+  );
+}
+
+function isCustomPatternUsedElsewhere(id, config = state.config) {
+  return otherLayoutLayers(config).some((layer) =>
+    (Array.isArray(layer.customPatterns) ? layer.customPatterns : []).some(
+      (entry) => entry.id === id && entry.enabled !== false,
+    ),
+  );
+}
+
 function ensureLibraryBrand(config) {
   if (config.logo.mode === 'library' && (!config.logo.brand || !brandById(config.logo.brand))) {
     config.logo.brand = getSelected()?.meta?.brandId || 'canon';
@@ -2103,6 +2629,10 @@ function ensureLibraryBrand(config) {
 
 function changeLogoMode(mode) {
   if (state.exporting) return;
+  if (mode !== 'none' && isLogoUsedElsewhere()) {
+    showToast('品牌标识已在其他版式中显示', 'info', 2600);
+    return;
+  }
   if (mode === 'upload' && !state.userLogo) {
     dom.logoInput.click();
     return;
@@ -2134,6 +2664,10 @@ function changeLogoMode(mode) {
 }
 
 function restoreLogo() {
+  if (isLogoUsedElsewhere()) {
+    showToast('品牌标识已在其他版式中显示', 'info', 2600);
+    return;
+  }
   mutateConfig(
     (config) => {
       let mode = config.logo.prevMode || 'auto';
@@ -2158,6 +2692,10 @@ function toggleLogoElement() {
       { rerender: true },
     );
   } else {
+    if (isLogoUsedElsewhere()) {
+      showToast('品牌标识已在其他版式中显示', 'info', 2600);
+      return;
+    }
     restoreLogo();
   }
 }
@@ -2210,20 +2748,22 @@ function styleValueForModal(key) {
   };
 }
 
-function openFieldStyleModal(key) {
+function openFieldStyleModal(key, { replace = false } = {}) {
   if (state.exporting) return;
   if (!fieldStyleKeyIsValid(key)) return;
   const { style, globalInk, globalFontId } = styleValueForModal(key);
-  openModal(
-    buildFieldStyleModalHtml({
-      title: fieldStyleTitle(key),
-      style,
-      globalInk,
-      globalFontId,
-      userFonts: state.userFonts,
-    }),
-    { type: 'field-style', key },
-  );
+  const html = buildFieldStyleModalHtml({
+    title: fieldStyleTitle(key),
+    style,
+    globalInk,
+    globalFontId,
+    userFonts: state.userFonts,
+  });
+  if (replace && state.modal?.type === 'field-style') {
+    replaceTopModal(html, { type: 'field-style', key });
+  } else {
+    openModal(html, { type: 'field-style', key });
+  }
 }
 
 function setFieldStyleValue(key, patch) {
@@ -2253,28 +2793,710 @@ function syncFieldFollowUi() {
   const label = dom.modalRoot.querySelector('[data-field-color-mode]');
   if (!follow || !colorInput) return;
   const checked = follow.checked;
+  const colorValue = colorInput.dataset.colorCurrent || '#26231F';
   colorInput.disabled = checked;
   if (row) row.classList.toggle('is-disabled', checked);
-  if (label) label.textContent = checked ? '跟随全局' : colorInput.value.toUpperCase();
+  if (label) label.textContent = checked ? '跟随全局' : colorValue.toUpperCase();
+}
+
+function currentFieldFontValue(key) {
+  const globalFont = state.config.typography?.fontId || 'mixed';
+  const style = key ? state.config.fieldStyles?.[key] : null;
+  return style && style.fontFollow === false && style.font ? style.font : globalFont;
 }
 
 function syncFieldFontUi() {
   const follow = dom.modalRoot.querySelector('#fieldFontFollow');
-  const select = dom.modalRoot.querySelector('#fieldFontInput');
+  const trigger = dom.modalRoot.querySelector('#fieldFontTrigger');
   const label = dom.modalRoot.querySelector('[data-field-font-mode]');
-  if (!follow || !select) return;
+  if (!follow || !trigger) return;
   const checked = follow.checked;
-  select.disabled = checked;
+  const globalFont = state.config.typography?.fontId || 'mixed';
+  const value = currentFieldFontValue(state.modal?.key);
+  trigger.disabled = checked;
+  const nameNode = trigger.querySelector('[data-field-font-name]');
+  if (nameNode) {
+    nameNode.textContent = fieldFontName(value, state.userFonts);
+    nameNode.style.fontFamily = fieldFontPreviewFamily(value, state.userFonts);
+  }
   if (label) {
     label.textContent = checked
-      ? `跟随全局（${fieldFontName(state.config.typography?.fontId || 'mixed', state.userFonts)}）`
-      : fieldFontName(select.value, state.userFonts);
+      ? `跟随全局（${fieldFontName(globalFont, state.userFonts)}）`
+      : fieldFontName(value, state.userFonts);
   }
 }
 
 async function loadCurrentFieldFont() {
   await ensureFieldFontsLoaded(state.config);
   schedulePreviewIfReady();
+}
+
+function closeCustomMenu() {
+  const active = state.customMenu;
+  if (!active) return;
+  active.abort.abort();
+  active.element.remove();
+  active.trigger.classList.remove('is-open');
+  active.trigger.setAttribute('aria-expanded', 'false');
+  state.customMenu = null;
+}
+
+function applyBoardRatio(nextRatio) {
+  if (!BOARD_RATIO_OPTIONS.some(([value]) => value === nextRatio)) return;
+  const board = state.config.board;
+  const previousZone = normalizeBoardZone(board.zone, board.ratio);
+  board.ratio = nextRatio;
+  if (board.sideMode === 'equal' && !boardEqualAllowed(nextRatio)) {
+    board.sideMode = 'opposite';
+    remapBoardGroupsForOppositeMode(state.config);
+  }
+  const nextZone = normalizeBoardZone(previousZone, nextRatio);
+  if (nextZone !== previousZone) {
+    board.zone = nextZone;
+    remapBoardGroupsAfterZoneChange(state.config, previousZone, nextZone);
+  }
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+}
+
+function openBoardRatioMenu(trigger) {
+  if (state.exporting) return;
+  if (state.customMenu?.trigger === trigger) {
+    closeCustomMenu();
+    return;
+  }
+  closeCustomMenu();
+  const board = state.config.board;
+  const current = BOARD_RATIO_OPTIONS.some(([value]) => value === board.ratio)
+    ? board.ratio
+    : 'original';
+  const menu = document.createElement('div');
+  menu.className = 'custom-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', '画面比例');
+  menu.innerHTML = BOARD_RATIO_OPTIONS.map(
+    ([value, label]) => `
+      <button type="button" class="custom-select-option${value === current ? ' is-selected' : ''}" role="option" aria-selected="${value === current}" data-ratio="${esc(value)}">
+        <span>${esc(label)}</span>
+        ${value === current ? icon('check', 12) : ''}
+      </button>`,
+  ).join('');
+  document.body.appendChild(menu);
+  const abort = new AbortController();
+  const signal = abort.signal;
+  const position = () => {
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.max(rect.width, 210);
+    menu.style.width = `${width}px`;
+    const height = menu.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    let top = rect.bottom + 6;
+    if (top + height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - height - 6);
+    }
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  };
+  position();
+  trigger.classList.add('is-open');
+  trigger.setAttribute('aria-expanded', 'true');
+  state.customMenu = { element: menu, trigger, abort };
+  menu.addEventListener(
+    'click',
+    (event) => {
+      const option = event.target.closest('[data-ratio]');
+      if (!option) return;
+      const value = option.dataset.ratio;
+      closeCustomMenu();
+      applyBoardRatio(value);
+    },
+    { signal },
+  );
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (menu.contains(event.target) || trigger.contains(event.target)) return;
+      closeCustomMenu();
+    },
+    { capture: true, signal },
+  );
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeCustomMenu();
+      trigger.focus();
+    }
+  }, { signal });
+  window.addEventListener('scroll', () => closeCustomMenu(), { capture: true, signal });
+  window.addEventListener('resize', () => closeCustomMenu(), { signal });
+}
+
+const COLOR_PICKER_LABELS = {
+  paper: '纸张底色',
+  font: '字体颜色',
+  logo: '自定义标识颜色',
+  'frame-inner': '内衬线颜色',
+  'frame-outer': '外衬线颜色',
+  field: '字段颜色',
+  separator: '分隔符颜色',
+};
+
+function updateColorSwatchButton(button, color) {
+  if (!button) return;
+  const hex = normalizeHex(color, '#000000').toUpperCase();
+  button.dataset.colorCurrent = hex;
+  button.style.setProperty('--swatch-color', hex);
+}
+
+function applyColorTarget(target, key, color, opener) {
+  const hex = normalizeHex(color, '#000000').toUpperCase();
+  if (target === 'separator') {
+    const groupId = opener?.dataset.colorGroupId || '';
+    const tokenId = opener?.dataset.colorTokenId || '';
+    const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+    const token = group?.tokens?.find(
+      (entry) => entry.type === 'separator' && entry.id === tokenId,
+    );
+    if (!token) return;
+    token.style = { ...(token.style || {}), color: hex };
+    updateColorSwatchButton(opener, hex);
+    touchConfig({ rerender: false });
+    syncSeparatorColorUi();
+    return;
+  }
+  if (target === 'field') {
+    if (!key) return;
+    setFieldStyleValue(key, { color: hex, colorFollow: false });
+    updateColorSwatchButton(opener, hex);
+    const fieldButton = opener?.isConnected ? opener : dom.modalRoot.querySelector('#fieldColorInput');
+    updateColorSwatchButton(fieldButton, hex);
+    const code = dom.modalRoot.querySelector('[data-field-color-code]');
+    if (code) code.textContent = hex;
+    syncFieldFollowUi();
+    return;
+  }
+  const config = state.config;
+  if (target === 'paper') {
+    const { paper, ink } = inkForPaper(hex);
+    config.paperPreset = 'custom';
+    config.paperColor = paper;
+    config.inkColor = ink;
+  } else if (target === 'font') {
+    config.inkColor = hex;
+    if (config.style === 'overlay') config.overlay.tone = 'custom';
+  } else if (target === 'logo') {
+    config.logo.customColor = hex;
+  } else if (target === 'frame-inner') {
+    config.frame.innerLinerColor = hex;
+  } else if (target === 'frame-outer') {
+    config.frame.outerLinerColor = hex;
+  } else {
+    return;
+  }
+  updateColorSwatchButton(opener, hex);
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+}
+
+function openColorPickerForButton(button) {
+  if (!button || state.exporting) return;
+  const target = button.dataset.colorTarget || 'paper';
+  const key = target === 'field' ? state.modal?.key || button.dataset.colorKey || null : null;
+  if (target === 'field' && !key) return;
+  const initial = normalizeHex(button.dataset.colorCurrent, '#26231F');
+  const label = COLOR_PICKER_LABELS[target] || '颜色';
+  const model = state.colorPickerModel || 'hex';
+  state.colorPickerSession = {
+    config: JSON.parse(JSON.stringify(state.config)),
+    history: Array.isArray(state.history) ? state.history.slice() : null,
+    historyIndex: state.historyIndex,
+    historyPending: state.historyPending,
+    target,
+  };
+  let controller = null;
+  openModal(
+    buildColorPickerModalHtml({ color: initial, model, label }),
+    {
+      type: 'color-picker',
+      key: target,
+      onClose: () => {
+        if (state.canvasColorPick) cancelCanvasColorPick();
+        controller?.destroy();
+        if (state.colorPicker === controller) state.colorPicker = null;
+        if (target === 'field') {
+          syncFieldFollowUi();
+        } else if (target === 'separator') {
+          syncSeparatorColorUi();
+        } else {
+          renderInspector();
+        }
+      },
+    },
+  );
+  const root = state.modal?.element;
+  controller = mountColorPicker({
+    root,
+    initialColor: initial,
+    model,
+    label,
+    onChange: (hex) => applyColorTarget(target, key, hex, button),
+    onModelChange: (nextModel) => {
+      state.colorPickerModel = nextModel;
+    },
+    onRequestPick: (picker) => startCanvasColorPick(picker),
+  });
+  if (controller) {
+    state.colorPicker = controller;
+  } else {
+    closeModal();
+  }
+}
+
+function separatorStyleTargetFromModal() {
+  if (state.modal?.type !== 'separator-style') return null;
+  const key = String(state.modal.key || '');
+  const split = key.indexOf('::');
+  if (split < 0) return null;
+  const groupId = key.slice(0, split);
+  const tokenId = key.slice(split + 2);
+  const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+  const token = group?.tokens?.find(
+    (entry) => entry.type === 'separator' && entry.id === tokenId,
+  );
+  if (!group || !token) return null;
+  return { group, token, groupId, tokenId };
+}
+
+function separatorStyleNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function placeholderSeparatorPercent(value) {
+  return String(Math.round(Number(value) * 1000) / 10);
+}
+
+function separatorStyleRow(label, prop, value, suffix, min, max, step) {
+  return `<label class="token-style-row">
+    <span>${esc(label)}</span>
+    <input type="number" data-separator-prop="${prop}" value="${value}" min="${min}" max="${max}" step="${step}" inputmode="decimal">
+    <em>${esc(suffix || '')}</em>
+  </label>`;
+}
+
+function buildSeparatorStyleModalHtml(group, token) {
+  const glyph = token.glyph || '·';
+  const implicit = token.implicit === true;
+  const kind = separatorStyleKind(glyph, implicit);
+  const style = token.style || {};
+  const displayGlyph = implicit ? '▯' : glyph === ' ' ? '␣' : glyph;
+  const autoColor = normalizeHex(state.inspectorInk || state.config.inkColor, '#26231F');
+  const customColor = typeof style.color === 'string' ? style.color : '';
+  const currentColor = customColor || autoColor;
+  const kindLabel = {
+    'part-line': '拆分布局 · 竖线',
+    implicit: '拆分布局 · 隐式',
+    'field-line': '字段分隔 · 竖线',
+    glyph: '字段分隔 · 符号',
+    space: '字段分隔 · 空格',
+  }[kind];
+  const help = {
+    'part-line': '长度按所在组的内容高度计算；粗细与留白会改变拆分布局之间的占比。',
+    implicit: '隐式拆分不显示线条，只能调整两侧留白。',
+    'field-line': '竖线只分隔字段，不拆分内容；长度按所在行的高度计算。',
+    glyph: '大小与字重只作用于这个符号，不会改变其他字段。',
+    space: '空格只提供间距，不会显示出来。',
+  }[kind];
+  const rows = [];
+  if (kind === 'part-line' || kind === 'field-line') {
+    const defaultLength = kind === 'field-line' ? 0.34 : 0.9;
+    rows.push(
+      separatorStyleRow(
+        '长度',
+        'length',
+        placeholderSeparatorPercent(separatorStyleNumber(style.length, defaultLength)),
+        '%',
+        5,
+        150,
+        1,
+      ),
+    );
+    rows.push(
+      separatorStyleRow(
+        '粗细',
+        'thickness',
+        placeholderSeparatorPercent(separatorStyleNumber(style.thickness, 1)),
+        '%',
+        20,
+        500,
+        5,
+      ),
+    );
+  }
+  if (kind === 'glyph') {
+    rows.push(
+      separatorStyleRow(
+        '大小',
+        'size',
+        placeholderSeparatorPercent(separatorStyleNumber(style.size, 1)),
+        '%',
+        20,
+        300,
+        5,
+      ),
+    );
+    rows.push(
+      separatorStyleRow(
+        '粗细',
+        'weight',
+        String(Math.round(separatorStyleNumber(style.weight, 400))),
+        '',
+        100,
+        900,
+        100,
+      ),
+    );
+  }
+  if (kind === 'space') {
+    rows.push(
+      separatorStyleRow(
+        '宽度',
+        'size',
+        placeholderSeparatorPercent(separatorStyleNumber(style.size, 1)),
+        '%',
+        20,
+        300,
+        5,
+      ),
+    );
+  }
+  rows.push(
+    separatorStyleRow(
+      '留白',
+      'gap',
+      placeholderSeparatorPercent(separatorStyleNumber(style.gap, 1)),
+      '%',
+      0,
+      400,
+      5,
+    ),
+  );
+  const colorRow =
+    kind === 'part-line' || kind === 'field-line' || kind === 'glyph'
+      ? `<div class="token-style-color-row">
+          <span>颜色</span>
+          <button type="button" class="color-input color-swatch" data-action="open-color-picker" data-color-target="separator" data-separator-color data-color-current="${currentColor}" data-color-group-id="${esc(group.id)}" data-color-token-id="${esc(token.id)}" style="--swatch-color:${currentColor}" aria-label="分隔符颜色" title="分隔符颜色"></button>
+          <code data-separator-color-code>${customColor || '跟随文字'}</code>
+          <button type="button" class="link-btn" data-action="separator-color-auto">跟随文字</button>
+        </div>`
+      : '';
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow separator-style-modal" role="dialog" aria-modal="true" aria-labelledby="separatorStyleTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">SEPARATOR STYLE</div>
+            <h2 id="separatorStyleTitle">分隔符样式 <span class="separator-style-glyph">${esc(displayGlyph)}</span></h2>
+            <p>${esc(kindLabel)}。${esc(help)}</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body token-style-body">
+          <div class="token-style-rows">${rows.join('')}</div>
+          ${colorRow}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-quiet" data-action="separator-style-reset">恢复默认</button>
+          <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openSeparatorStyleModal(groupId, tokenId, { replace = false } = {}) {
+  if (state.exporting) return;
+  const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+  const token = group?.tokens?.find(
+    (entry) => entry.type === 'separator' && entry.id === tokenId,
+  );
+  if (!group || !token) return;
+  const html = buildSeparatorStyleModalHtml(group, token);
+  const key = `${groupId}::${tokenId}`;
+  if (replace && state.modal?.type === 'separator-style') {
+    replaceTopModal(html, { type: 'separator-style', key });
+  } else {
+    openModal(html, { type: 'separator-style', key });
+  }
+}
+
+function syncSeparatorColorUi() {
+  const target = separatorStyleTargetFromModal();
+  if (!target) return;
+  const style = target.token.style || {};
+  const color = typeof style.color === 'string' ? style.color : '';
+  const autoColor = normalizeHex(state.inspectorInk || state.config.inkColor, '#26231F');
+  const swatch = state.modal?.element?.querySelector('[data-separator-color]');
+  if (swatch) updateColorSwatchButton(swatch, color || autoColor);
+  const code = state.modal?.element?.querySelector('[data-separator-color-code]');
+  if (code) code.textContent = color || '跟随文字';
+}
+
+function handleSeparatorStyleInput(input) {
+  if (state.modal?.type !== 'separator-style') return;
+  const target = separatorStyleTargetFromModal();
+  if (!target) return;
+  const prop = input.dataset.separatorProp;
+  if (!prop) return;
+  const kind = separatorStyleKind(target.token.glyph || '·', target.token.implicit === true);
+  const allowed = {
+    'part-line': ['length', 'thickness', 'gap'],
+    'field-line': ['length', 'thickness', 'gap'],
+    glyph: ['size', 'weight', 'gap'],
+    space: ['size', 'gap'],
+    implicit: ['gap'],
+  }[kind] || [];
+  if (!allowed.includes(prop)) return;
+  const raw = Number(input.value);
+  if (!Number.isFinite(raw)) return;
+  const value = prop === 'weight' ? raw : raw / 100;
+  target.token.style = { ...(target.token.style || {}), [prop]: value };
+  touchConfig({ rerender: false });
+}
+
+function resetSeparatorStyle() {
+  const target = separatorStyleTargetFromModal();
+  if (!target) return;
+  delete target.token.style;
+  touchConfig({ rerender: false });
+  openSeparatorStyleModal(target.groupId, target.tokenId, { replace: true });
+}
+
+function breakStyleTargetFromModal() {
+  if (state.modal?.type !== 'break-style') return null;
+  const key = String(state.modal.key || '');
+  const split = key.indexOf('::');
+  if (split < 0) return null;
+  const groupId = key.slice(0, split);
+  const tokenId = key.slice(split + 2);
+  const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+  const token = group?.tokens?.find(
+    (entry) => entry.type === 'break' && entry.id === tokenId,
+  );
+  if (!group || !token) return null;
+  return { group, token, groupId, tokenId };
+}
+
+function buildBreakStyleModalHtml(group, token) {
+  const lineGap = separatorStyleNumber(token.style?.lineGap, 1);
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow separator-style-modal" role="dialog" aria-modal="true" aria-labelledby="breakStyleTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">LINE BREAK</div>
+            <h2 id="breakStyleTitle">换行样式 <span class="separator-style-glyph">↵</span></h2>
+            <p>只调整这个换行之后的真实行距。默认 100% 为原有间距，不会影响其他换行。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body token-style-body">
+          <div class="token-style-rows">
+            <label class="token-style-row">
+              <span>行距</span>
+              <input type="number" data-break-prop="lineGap" value="${placeholderSeparatorPercent(lineGap)}" min="0" max="400" step="5" inputmode="decimal">
+              <em>%</em>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-quiet" data-action="break-style-reset">恢复默认</button>
+          <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openBreakStyleModal(groupId, tokenId, { replace = false } = {}) {
+  if (state.exporting) return;
+  const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+  const token = group?.tokens?.find(
+    (entry) => entry.type === 'break' && entry.id === tokenId,
+  );
+  if (!group || !token) return;
+  const html = buildBreakStyleModalHtml(group, token);
+  const key = `${groupId}::${tokenId}`;
+  if (replace && state.modal?.type === 'break-style') {
+    replaceTopModal(html, { type: 'break-style', key });
+  } else {
+    openModal(html, { type: 'break-style', key });
+  }
+}
+
+function handleBreakStyleInput(input) {
+  const target = breakStyleTargetFromModal();
+  if (!target) return;
+  const raw = Number(input.value);
+  if (!Number.isFinite(raw)) return;
+  target.token.style = {
+    ...(target.token.style || {}),
+    lineGap: raw / 100,
+  };
+  touchConfig({ rerender: false });
+}
+
+function resetBreakStyle() {
+  const target = breakStyleTargetFromModal();
+  if (!target) return;
+  delete target.token.style;
+  touchConfig({ rerender: false });
+  openBreakStyleModal(target.groupId, target.tokenId, { replace: true });
+}
+
+function resetSeparatorColor() {
+  const target = separatorStyleTargetFromModal();
+  if (!target) return;
+  if (target.token.style) {
+    delete target.token.style.color;
+    if (!Object.keys(target.token.style).length) delete target.token.style;
+  }
+  touchConfig({ rerender: false });
+  syncSeparatorColorUi();
+}
+
+function confirmColorPicker() {
+  if (state.modal?.type !== 'color-picker') return;
+  state.colorPickerSession = null;
+  saveConfigNow();
+  closeModal();
+}
+
+function cancelColorPicker() {
+  const session = state.colorPickerSession;
+  if (!session) {
+    closeModal();
+    return;
+  }
+  if (state.canvasColorPick) cancelCanvasColorPick();
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  state.config = mergeConfig(JSON.parse(JSON.stringify(session.config)));
+  if (Array.isArray(session.history)) {
+    state.history = session.history.slice();
+    state.historyIndex = session.historyIndex;
+    state.historyPending = session.historyPending;
+  }
+  state.configVersion += 1;
+  state.drag = null;
+  state.boardSwitchBackup = null;
+  state.historyRestoring = true;
+  try {
+    saveConfigNow();
+  } finally {
+    state.historyRestoring = false;
+  }
+  updateHistoryUi();
+  state.colorPickerSession = null;
+  closeModal();
+  schedulePreviewIfReady();
+}
+
+function samplePreviewColorAt(clientX, clientY) {
+  const canvas = dom.previewCanvas;
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  if (
+    clientX < rect.left ||
+    clientX > rect.right ||
+    clientY < rect.top ||
+    clientY > rect.bottom
+  ) {
+    return null;
+  }
+  const x = Math.min(canvas.width - 1, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * canvas.width)));
+  const y = Math.min(canvas.height - 1, Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * canvas.height)));
+  try {
+    const context = canvas.getContext('2d');
+    const data = context.getImageData(x, y, 1, 1).data;
+    return { hex: rgbToHex({ r: data[0], g: data[1], b: data[2] }) };
+  } catch (error) {
+    console.warn('无法读取预览画布颜色', error);
+    return { error: true };
+  }
+}
+
+function stopCanvasColorPick() {
+  const active = state.canvasColorPick;
+  if (!active) return;
+  active.abort.abort();
+  active.shade.remove();
+  document.body.classList.remove('is-canvas-color-picking');
+  state.canvasColorPick = null;
+}
+
+function cancelCanvasColorPick() {
+  stopCanvasColorPick();
+}
+
+function startCanvasColorPick(controller) {
+  if (!controller || state.canvasColorPick) return;
+  const item = getSelected();
+  const preview = state.preview;
+  if (!item || !preview || preview.itemId !== item.id || !dom.previewCanvas.width) {
+    showToast('预览完成后才能在画布上取色', 'info', 2600);
+    return;
+  }
+  const shade = document.createElement('div');
+  shade.className = 'canvas-pick-shade';
+  shade.innerHTML = `
+    <div class="canvas-pick-banner" role="note">
+      <span class="canvas-pick-icon">${icon('eyedropper', 16)}</span>
+      <span class="canvas-pick-copy"><b>在预览画布上取色</b><em>点击任意位置，可选取照片、边框、衬线、背景板和附加元素</em></span>
+      <button type="button" class="canvas-pick-cancel" data-canvas-pick-cancel>取消</button>
+    </div>`;
+  document.body.appendChild(shade);
+  document.body.classList.add('is-canvas-color-picking');
+  const abort = new AbortController();
+  const signal = abort.signal;
+  state.canvasColorPick = { shade, abort, controller };
+  const finish = (apply, hex) => {
+    stopCanvasColorPick();
+    if (apply && hex && state.colorPicker === controller) controller.setColor(hex);
+  };
+  shade.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.target.closest('[data-canvas-pick-cancel]')) {
+        event.preventDefault();
+        finish(false);
+        return;
+      }
+      if (event.target.closest('.canvas-pick-banner')) return;
+      event.preventDefault();
+      const sample = samplePreviewColorAt(event.clientX, event.clientY);
+      if (!sample) return;
+      if (sample.error) {
+        showToast('当前预览画布无法取色，请检查素材或标识图片', 'error', 4200);
+        finish(false);
+        return;
+      }
+      finish(true, sample.hex);
+    },
+    { signal },
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        finish(false);
+      }
+    },
+    { signal },
+  );
 }
 
 function resetFieldStyle() {
@@ -2287,7 +3509,7 @@ function resetFieldStyle() {
     schedulePreviewIfReady();
   }
   renderInspector();
-  openFieldStyleModal(key);
+  openFieldStyleModal(key, { replace: true });
 }
 
 function openAddFieldsModal() {
@@ -2298,7 +3520,16 @@ function openAddFieldsModal() {
     return;
   }
   const candidates = listExtraFieldCandidates(item.meta);
-  const addedIds = new Set((state.config.extraFields || []).map((field) => field.id));
+  const addedIds = new Set();
+  if (isEditingMultiLayout()) {
+    for (const layer of effectiveLayoutStack(state.config)) {
+      for (const field of Array.isArray(layer.extraFields) ? layer.extraFields : []) {
+        if (field?.id) addedIds.add(field.id);
+      }
+    }
+  } else {
+    for (const field of state.config.extraFields || []) addedIds.add(field.id);
+  }
   openModal(buildAddFieldModalHtml({ candidates, addedIds }), { type: 'add-field' });
 }
 
@@ -2312,13 +3543,35 @@ function addExtraFieldFromButton(button) {
   const id = extraFieldId(source, key);
   const list = state.config.extraFields || [];
   if (list.some((field) => field.id === id)) return;
+  if (isEditingMultiLayout()) {
+    const targets = effectiveLayoutStack(state.config);
+    if (targets.some((layer) => (layer.extraFields || []).some((field) => field.id === id))) {
+      return;
+    }
+  }
   if (list.length >= 24) {
     showToast('最多可添加 24 个附加字段，请先删除不用的字段', 'info', 4200);
     return;
   }
   const label = labelForExtraField(source, key, button.dataset.label || '');
-  list.push({ id, source, key, label, enabled: true });
-  state.config.extraFields = list;
+  const newField = { id, source, key, label, enabled: true };
+  if (isEditingMultiLayout()) {
+    syncLayoutWorkspace(state.config);
+    const activeId = state.config.activeLayoutId;
+    for (const layer of state.config.multiLayouts) {
+      layer.extraFields = [
+        ...(Array.isArray(layer.extraFields) ? layer.extraFields : []),
+        { ...newField, enabled: layer.id === activeId },
+      ];
+    }
+    state.config.extraFields = [
+      ...(Array.isArray(state.config.extraFields) ? state.config.extraFields : []),
+      { ...newField, enabled: true },
+    ];
+  } else {
+    list.push(newField);
+    state.config.extraFields = list;
+  }
   state.configVersion += 1;
   saveConfigNow();
   renderInspector();
@@ -2332,6 +3585,10 @@ function addExtraFieldFromButton(button) {
 function toggleExtraField(id) {
   const field = (state.config.extraFields || []).find((entry) => entry.id === id);
   if (!field) return;
+  if (isExtraFieldUsedElsewhere(id)) {
+    showToast('这个字段已在其他版式中显示', 'info', 2600);
+    return;
+  }
   mutateConfig(
     (config) => {
       field.enabled = field.enabled === false;
@@ -2342,10 +3599,30 @@ function toggleExtraField(id) {
 }
 
 function removeExtraField(id) {
-  if (!state.config.extraFields?.some((field) => field.id === id)) return;
-  state.config.extraFields = state.config.extraFields.filter((field) => field.id !== id);
-  if (state.config.fieldStyles) delete state.config.fieldStyles[`exif:${id}`];
-  removeElementTokenFromGroups(state.config, `exif:${id}`);
+  if (isEditingMultiLayout()) {
+    syncLayoutWorkspace(state.config);
+    const removeFrom = (target) => {
+      if (!target) return false;
+      const had = Array.isArray(target.extraFields)
+        ? target.extraFields.some((field) => field.id === id)
+        : false;
+      if (Array.isArray(target.extraFields)) {
+        target.extraFields = target.extraFields.filter((field) => field.id !== id);
+      }
+      if (target.fieldStyles) delete target.fieldStyles[`exif:${id}`];
+      removeElementTokenFromGroups(target, `exif:${id}`);
+      return had;
+    };
+    let removed = false;
+    for (const layer of state.config.multiLayouts) removed = removeFrom(layer) || removed;
+    removed = removeFrom(state.config) || removed;
+    if (!removed) return;
+  } else {
+    if (!state.config.extraFields?.some((field) => field.id === id)) return;
+    state.config.extraFields = state.config.extraFields.filter((field) => field.id !== id);
+    if (state.config.fieldStyles) delete state.config.fieldStyles[`exif:${id}`];
+    removeElementTokenFromGroups(state.config, `exif:${id}`);
+  }
   state.configVersion += 1;
   saveConfigNow();
   renderInspector();
@@ -2360,7 +3637,11 @@ function addCustomText() {
     return;
   }
   const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-  list.push({ id, text: '' });
+  const newText = { id, text: '', enabled: true };
+  if (isEditingMultiLayout()) {
+    addDefinitionToOtherLayouts('customTexts', newText);
+  }
+  list.push(newText);
   state.config.customTexts = list;
   state.configVersion += 1;
   saveConfigNow();
@@ -2378,11 +3659,26 @@ function addCustomText() {
 }
 
 function removeCustomText(id) {
-  const list = state.config.customTexts || [];
-  if (!list.some((entry) => entry.id === id)) return;
-  state.config.customTexts = list.filter((entry) => entry.id !== id);
-  if (state.config.fieldStyles) delete state.config.fieldStyles[`custom:${id}`];
-  removeElementTokenFromGroups(state.config, `custom:${id}`);
+  const removeFrom = (target) => {
+    if (!target) return false;
+    const had = (Array.isArray(target.customTexts) ? target.customTexts : []).some(
+      (entry) => entry.id === id,
+    );
+    if (Array.isArray(target.customTexts)) {
+      target.customTexts = target.customTexts.filter((entry) => entry.id !== id);
+    }
+    if (target.fieldStyles) delete target.fieldStyles[`custom:${id}`];
+    removeElementTokenFromGroups(target, `custom:${id}`);
+    return had;
+  };
+  if (isEditingMultiLayout()) {
+    let removed = false;
+    for (const layer of state.config.multiLayouts) removed = removeFrom(layer) || removed;
+    if (removeFrom(state.config)) removed = true;
+    if (!removed) return;
+  } else {
+    if (!removeFrom(state.config)) return;
+  }
   state.configVersion += 1;
   saveConfigNow();
   renderInspector();
@@ -2467,7 +3763,7 @@ function refreshInspectorUnlessEditing() {
 
 function isFrameGroupYLocked(group, box) {
   if (!group || state.config.style !== 'frame' || group.detached === true) return false;
-  const scale = Math.min(100, Math.max(20, Number(group.scale) || 100));
+  const scale = Number.isFinite(Number(group.scale)) ? Math.max(0, Number(group.scale)) : 100;
   if (state.config.frame?.kind !== 'full') return scale >= 100;
   if (box && Number.isFinite(Number(box.slackV))) return Number(box.slackV) <= 1;
   return scale >= 100;
@@ -2706,7 +4002,7 @@ function setGroupDetached(groupId, detached) {
     style === 'frame' &&
     (state.config.frame?.kind === 'full'
       ? slackV > 1
-      : Math.min(100, Math.max(20, Number(current.scale) || 100)) < 100);
+      : (Number.isFinite(Number(current.scale)) ? Math.max(0, Number(current.scale)) : 100) < 100);
   const x =
     slackU > 0.01
       ? roundGroupPercent(
@@ -2894,7 +4190,7 @@ function openRemoveFontModal(fontId) {
   if (!record) return;
   openDeleteConfirmModal({
     title: '移除字体？',
-    message: `字体“${record.name}”会从本机字体库中删除，并停止在水印中使用。`,
+    message: `字体“${record.name}”会从字体库中删除，并停止在水印中使用。`,
     confirmLabel: '移除字体',
     note: '移除后无法恢复。',
     onConfirm: () => handleRemoveFont(fontId),
@@ -2931,7 +4227,7 @@ function openDeletePresetModal(id) {
   if (!preset) return;
   openDeleteConfirmModal({
     title: '删除预设？',
-    message: `预设“${preset.name}”会从本机永久删除。`,
+    message: `预设“${preset.name}”会被永久删除。`,
     confirmLabel: '删除预设',
     note: '删除后无法恢复。',
     onConfirm: async () => {
@@ -3067,6 +4363,180 @@ function cycleSeparatorToken(groupId, tokenId) {
   );
 }
 
+function openAddLayoutModal() {
+  if (state.exporting) return;
+  if (state.config.layoutMode !== 'multi') return;
+  const count = Array.isArray(state.config.multiLayouts) ? state.config.multiLayouts.length : 0;
+  if (count >= 12) {
+    showToast('最多可以添加 12 个版式', 'info', 3200);
+    return;
+  }
+  openModal(buildAddLayoutModalHtml(), { type: 'add-layout' });
+}
+
+function addLayoutFromStyle(style) {
+  if (state.exporting) return;
+  if (!['frame', 'overlay', 'board'].includes(style)) return;
+  if (state.config.layoutMode !== 'multi') return;
+  syncLayoutWorkspace(state.config);
+  const list = Array.isArray(state.config.multiLayouts) ? state.config.multiLayouts : [];
+  if (list.length >= 12) {
+    showToast('最多可以添加 12 个版式', 'info', 3200);
+    return;
+  }
+  const template = snapshotLayoutVisual(
+    list.length
+      ? list[0]
+      : state.config.singleLayout || state.config,
+  );
+  template.style = style;
+  template.nestedShadow = false;
+  template.nestedShadowStrength = 55;
+  if (list.length) clearLayoutFields(template);
+  // The list is displayed top (inner) to bottom (outer); the internal stack is
+  // outer to inner. New layouts are added at the bottom as the new outermost
+  // container, while existing layers keep their fields and positions.
+  list.unshift({ id: newLayoutId(), ...template });
+  closeModal();
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+  showToast(`已添加${layoutStyleName(template)}`, 'success', 2600);
+}
+
+function openDeleteLayoutModal(layerId) {
+  if (state.exporting) return;
+  const layers = Array.isArray(state.config.multiLayouts) ? state.config.multiLayouts : [];
+  const index = layers.findIndex((layer) => layer.id === layerId);
+  if (index < 0) return;
+  openModal(
+    buildDeleteLayoutModalHtml({ layer: layers[index], index, count: layers.length }),
+    { type: 'delete-layout', key: layerId },
+  );
+}
+
+function deleteLayout(layerId) {
+  if (state.exporting) return;
+  const layers = Array.isArray(state.config.multiLayouts) ? state.config.multiLayouts : [];
+  const index = layers.findIndex((layer) => layer.id === layerId);
+  if (index < 0) return;
+  if (state.config.activeLayoutId === layerId) {
+    // Leave the layer first so the single-layout snapshot is restored
+    // before the removed layer's live values could overwrite it.
+    leaveLayoutEdit(state.config);
+  } else {
+    syncLayoutWorkspace(state.config);
+  }
+  const [removed] = state.config.multiLayouts.splice(index, 1);
+  if (state.config.activeLayoutId === layerId) {
+    state.config.activeLayoutId = null;
+  }
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+  showToast(`已删除${layoutStyleName(removed)}`, 'success', 2600);
+}
+
+function switchConfigLayoutMode(mode) {
+  if (state.exporting) return;
+  const changed = switchLayoutMode(state.config, mode);
+  if (!changed) return;
+  state.mobileTab = 'layout';
+  state.drag = null;
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+}
+
+function enterLayoutEditing(layerId) {
+  if (state.exporting) return;
+  syncLayoutWorkspace(state.config);
+  if (!prepareLayoutEdit(state.config, layerId)) return;
+  state.mobileTab = 'layout';
+  state.compare = false;
+  dom.compareBtn?.setAttribute('aria-pressed', 'false');
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+}
+
+function exitLayoutEditing() {
+  if (state.exporting) return;
+  syncLayoutWorkspace(state.config);
+  leaveLayoutEdit(state.config);
+  state.mobileTab = 'layout';
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
+}
+
+function applyFrameFitRatio(ratioId) {
+  if (state.exporting) return;
+  const item = getSelected();
+  const meta = item?.meta || {};
+  const width = Number(meta.width) || Number(item?.width) || 0;
+  const height = Number(meta.height) || Number(item?.height) || 0;
+  const frame = state.config.frame;
+  const spec = frameFitSpec(ratioId, frame.zone);
+  if (
+    !item ||
+    item.status !== 'ready' ||
+    state.config.style !== 'frame' ||
+    frame.kind !== 'full' ||
+    frame.fullMode !== 'weighted' ||
+    !spec ||
+    !(width > 0) ||
+    !(height > 0)
+  ) {
+    return;
+  }
+  const S = Math.min(width, height);
+  const lineUnit = Math.max(3, Math.round(S * 0.012));
+  const artworkInset =
+    lineUnit *
+    ((frame.innerLiner === true ? 1 : 0) + (frame.outerLiner === true ? 1 : 0));
+  const otherWidth = Math.max(
+    10,
+    Math.round((S * clamp(frame.fullThinWidth, FRAME_FULL_THIN_MIN, FRAME_FULL_THIN_MAX)) / 100),
+  );
+  const solved = solveFrameFitInfo({
+    width,
+    height,
+    zone: frame.zone,
+    ratioId,
+    otherWidth,
+    artworkInset,
+  });
+  if (!solved.valid) {
+    showToast(
+      `当前照片与边框条件下无法按 ${spec.label} 计算，请调整比例、信息侧位置或其余边框宽度`,
+      'info',
+      4200,
+    );
+    return;
+  }
+  const infoPercent = Math.min(
+    FRAME_FULL_INFO_MAX,
+    Math.ceil(solved.infoPercent * 100) / 100,
+  );
+  mutateConfig(
+    (config) => {
+      config.frame.fullInfoWidth = infoPercent;
+    },
+    { rerender: true },
+  );
+  showToast(
+    `已按 ${spec.label} 计算：信息边框 ${formatSettingValue('percent1', infoPercent)} · 其余边框 ${formatSettingValue('percent1', frame.fullThinWidth)}`,
+    'success',
+    3400,
+  );
+}
+
 function handleInspectorClick(event) {
   if (state.exporting) return;
   const target = event.target.closest('[data-action]');
@@ -3075,6 +4545,18 @@ function handleInspectorClick(event) {
   const value = target.dataset.value;
 
   switch (action) {
+    case 'open-color-picker':
+      openColorPickerForButton(target);
+      break;
+    case 'board-ratio-menu':
+      openBoardRatioMenu(target);
+      break;
+    case 'edit-separator-style':
+      openSeparatorStyleModal(target.dataset.groupId, target.dataset.value);
+      break;
+    case 'edit-break-style':
+      openBreakStyleModal(target.dataset.groupId, target.dataset.value);
+      break;
     case 'style':
       if (value === 'frame' || value === 'overlay' || value === 'board') {
         const previousStyle = state.config.style;
@@ -3151,6 +4633,27 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'frame-fit':
+      applyFrameFitRatio(value);
+      break;
+    case 'layout-mode':
+      if (value === 'single' || value === 'multi') switchConfigLayoutMode(value);
+      break;
+    case 'open-add-layout':
+      openAddLayoutModal();
+      break;
+    case 'layout-add-style':
+      addLayoutFromStyle(value);
+      break;
+    case 'layout-enter':
+      enterLayoutEditing(value);
+      break;
+    case 'layout-back':
+      exitLayoutEditing();
+      break;
+    case 'layout-delete':
+      openDeleteLayoutModal(value);
+      break;
     case 'overlay-tone':
       if (['auto', 'light', 'dark'].includes(value)) {
         mutateConfig((config) => {
@@ -3205,6 +4708,9 @@ function handleInspectorClick(event) {
       break;
     case 'logo-pick':
       openLogoModal();
+      break;
+    case 'open-font-picker':
+      if (value === 'logo') openFontPickerModal('logo');
       break;
     case 'upload-logo':
       dom.logoInput.click();
@@ -3382,6 +4888,10 @@ function handleInspectorClick(event) {
       if (value === 'logo') {
         toggleLogoElement();
       } else if (BASE_ELEMENT_KEYS.includes(value)) {
+        if (isBaseElementUsedElsewhere(value)) {
+          showToast('这个字段已在其他版式中显示', 'info', 2600);
+          break;
+        }
         mutateConfig((config) => {
           config.elements[value] = !config.elements[value];
         }, { rerender: true });
@@ -3405,6 +4915,32 @@ function handleInspectorClick(event) {
           config.paperAccent = accentIndex;
         }, { rerender: true });
       }
+      break;
+    }
+    case 'toggle-custom-text': {
+      if (isCustomTextUsedElsewhere(value)) {
+        showToast('这个字段已在其他版式中显示', 'info', 2600);
+        break;
+      }
+      const entry = (state.config.customTexts || []).find((item) => item.id === value);
+      if (!entry) break;
+      mutateConfig((config) => {
+        const target = (config.customTexts || []).find((item) => item.id === value);
+        if (target) target.enabled = target.enabled === false;
+      }, { rerender: true });
+      break;
+    }
+    case 'toggle-custom-pattern': {
+      if (isCustomPatternUsedElsewhere(value)) {
+        showToast('这个字段已在其他版式中显示', 'info', 2600);
+        break;
+      }
+      const entry = (state.config.customPatterns || []).find((item) => item.id === value);
+      if (!entry) break;
+      mutateConfig((config) => {
+        const target = (config.customPatterns || []).find((item) => item.id === value);
+        if (target) target.enabled = target.enabled === false;
+      }, { rerender: true });
       break;
     }
     case 'add-custom-text':
@@ -3450,6 +4986,13 @@ function handleInspectorClick(event) {
       break;
     case 'mobile-tab':
       if (['layout', 'logo', 'elements', 'position', 'type', 'output'].includes(value)) {
+        if (
+          state.config.layoutMode === 'multi' &&
+          !state.config.activeLayoutId &&
+          value !== 'layout'
+        ) {
+          break;
+        }
         state.mobileTab = value;
         applyMobileTab();
         const scroller = dom.inspectorContent.querySelector('.inspector-scroll');
@@ -3494,6 +5037,15 @@ function handleInspectorInput(event) {
     if (input.dataset.patternProp === 'scale') {
       const value = clamp(Number(input.value) || 1, 0.4, 2);
       entry.scale = Math.round(value * 100) / 100;
+      input.classList.remove('is-out-of-range');
+      if (isEditingMultiLayout()) {
+        for (const layer of state.config.multiLayouts) {
+          const target = (Array.isArray(layer.customPatterns) ? layer.customPatterns : []).find(
+            (item) => item.id === entry.id,
+          );
+          if (target) target.scale = entry.scale;
+        }
+      }
       const label = input
         .closest('.custom-pattern-item')
         ?.querySelector('[data-pattern-value="scale"]');
@@ -3534,6 +5086,7 @@ function handleInspectorInput(event) {
     if (!group) return;
     const scale = Math.min(100, Math.max(20, Number(input.value) || 100));
     group.scale = Math.round(scale * 10) / 10;
+    input.classList.remove('is-out-of-range');
     const valueNode = input
       .closest('.group-card')
       ?.querySelector(`[data-group-scale-value="${group.id}"]`);
@@ -3578,6 +5131,7 @@ function handleInspectorInput(event) {
     const value = Number(input.value);
     if (!Number.isFinite(value)) return;
     setConfigPath(state.config, path, value);
+    input.classList.remove('is-out-of-range');
     const section = input.closest('.panel-section');
     const valueNode = section?.querySelector(`[data-value-for="${path}"]`);
     if (valueNode) valueNode.textContent = formatSettingValue(format, value);
@@ -3611,7 +5165,7 @@ function handleInspectorInput(event) {
     if (!entry) return;
     const text = input.value.slice(0, 48);
     if (input.value !== text) input.value = text;
-    entry.text = text;
+    updateDefinitionTextInLayouts(entry.id, text);
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
@@ -3632,6 +5186,18 @@ function handleInspectorInput(event) {
     const color = normalizeHex(input.value, '#B2492F').toUpperCase();
     state.config.logo.customColor = color;
     const code = input.closest('.custom-color-row')?.querySelector('code');
+    if (code) code.textContent = color;
+    state.configVersion += 1;
+    saveConfigSoon();
+    schedulePreviewIfReady();
+    return;
+  }
+
+  if (input.id === 'frameInnerLinerColor' || input.id === 'frameOuterLinerColor') {
+    const key = input.id === 'frameInnerLinerColor' ? 'innerLinerColor' : 'outerLinerColor';
+    const color = normalizeHex(input.value, '#000000').toUpperCase();
+    state.config.frame[key] = color;
+    const code = input.closest('.frame-liner-color-row')?.querySelector('code');
     if (code) code.textContent = color;
     state.configVersion += 1;
     saveConfigSoon();
@@ -3694,38 +5260,26 @@ function handleInspectorChange(event) {
     refreshInspectorUnlessEditing();
     return;
   }
-  if (input.id === 'boardRatioInput') {
-    const board = state.config.board;
-    const nextRatio = input.value;
-    const previousZone = normalizeBoardZone(board.zone, board.ratio);
-    board.ratio = nextRatio;
-    if (board.sideMode === 'equal' && !boardEqualAllowed(nextRatio)) {
-      board.sideMode = 'opposite';
-      remapBoardGroupsForOppositeMode(state.config);
-    }
-    const nextZone = normalizeBoardZone(previousZone, nextRatio);
-    if (nextZone !== previousZone) {
-      board.zone = nextZone;
-      remapBoardGroupsAfterZoneChange(state.config, previousZone, nextZone);
-    }
-    state.configVersion += 1;
-    saveConfigNow();
-    renderInspector();
-    schedulePreviewIfReady();
+  const frameLinerOption = {
+    frameInnerLiner: 'innerLiner',
+    frameOuterLiner: 'outerLiner',
+    frameOuterLinerShadow: 'outerLinerShadow',
+    frameInnerLinerShadow: 'innerLinerShadow',
+  }[input.id];
+  if (frameLinerOption) {
+    mutateConfig((config) => {
+      config.frame[frameLinerOption] = input.checked;
+    }, { rerender: true });
     return;
   }
-  if (input.id === 'logoFontInput') {
-    const value = input.value;
-    state.config.logo.font = value;
-    state.configVersion += 1;
-    saveConfigSoon();
-    schedulePreviewIfReady();
-    void ensureLogoFontLoaded(value, state.config.logo.text).then(() => {
-      if (state.config.logo.font === value) {
-        renderInspector();
-        schedulePreviewIfReady();
-      }
-    });
+  if (input.id === 'layoutNestedShadow') {
+    mutateConfig((config) => {
+      config.nestedShadow = input.checked;
+    }, { rerender: true });
+    return;
+  }
+  if (input.id === 'boardRatioInput') {
+    applyBoardRatio(input.value);
     return;
   }
   if (input.id === 'keepExifInput' || input.id === 'keepGpsInput') {
@@ -3761,11 +5315,23 @@ function handleModalInput(event) {
     return;
   }
 
+  if (state.modal?.type === 'separator-style' && input.dataset.separatorProp) {
+    if (input.value === '') return;
+    handleSeparatorStyleInput(input);
+    return;
+  }
+
+  if (state.modal?.type === 'break-style' && input.dataset.breakProp) {
+    if (input.value === '') return;
+    handleBreakStyleInput(input);
+    return;
+  }
+
   const key = state.modal?.key;
   if (!key) return;
 
   if (input.id === 'fieldSizeInput') {
-    const size = clampNumber(Number(input.value) / 100, 0.5, 2);
+    const size = clampNumber(Number(input.value) / 100, 0.2, 5);
     setFieldStyleValue(key, { size });
     const label = dom.modalRoot.querySelector('[data-field-size-value]');
     if (label) label.textContent = `${Math.round(size * 100)}%`;
@@ -3786,25 +5352,14 @@ function handleModalChange(event) {
   if (state.exporting) return;
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
-  if (input.id === 'fieldFontInput' && state.modal?.key) {
-    const key = state.modal.key;
-    setFieldStyleValue(key, { fontFollow: false, font: input.value });
-    const follow = dom.modalRoot.querySelector('#fieldFontFollow');
-    if (follow) follow.checked = false;
-    syncFieldFontUi();
-    void loadCurrentFieldFont();
-    return;
-  }
   if (input.id === 'fieldFontFollow' && state.modal?.key) {
     const key = state.modal.key;
-    const select = dom.modalRoot.querySelector('#fieldFontInput');
     if (input.checked) {
       setFieldStyleValue(key, { fontFollow: true });
     } else {
       const current = state.config.fieldStyles?.[key] || {};
       const fallback = current.font || state.config.typography?.fontId || 'mixed';
       setFieldStyleValue(key, { fontFollow: false, font: fallback });
-      if (select) select.value = fallback;
       void loadCurrentFieldFont();
     }
     syncFieldFontUi();
@@ -3816,7 +5371,7 @@ function handleModalChange(event) {
     // Switching to an independent colour should store an explicit value even
     // before the user opens the picker, so the choice survives a reload.
     if (!input.checked) {
-      patch.color = normalizeHex(colorInput?.value, '#26231F').toUpperCase();
+      patch.color = normalizeHex(colorInput?.dataset.colorCurrent, '#26231F').toUpperCase();
     }
     setFieldStyleValue(state.modal.key, patch);
     syncFieldFollowUi();
@@ -3879,6 +5434,131 @@ function endTokenDrag(commit) {
     },
     { rerender: true },
   );
+}
+
+function clearLayoutDragUi() {
+  const drag = state.layoutDrag;
+  if (!drag) return;
+  if (drag.scrollRaf) cancelAnimationFrame(drag.scrollRaf);
+  drag.ghost?.remove();
+  drag.card?.classList.remove('is-layout-dragging');
+  state.layoutDrag = null;
+}
+
+function layoutDragScrollTick() {
+  const drag = state.layoutDrag;
+  if (!drag) return;
+  const scroller = drag.list.closest('.inspector-scroll');
+  if (scroller) {
+    const rect = scroller.getBoundingClientRect();
+    const edge = 55;
+    const maxSpeed = 16;
+    let delta = 0;
+    if (drag.lastClientY < rect.top + edge) {
+      delta = -Math.ceil(((rect.top + edge - drag.lastClientY) / edge) * maxSpeed);
+    } else if (drag.lastClientY > rect.bottom - edge) {
+      delta = Math.ceil(((drag.lastClientY - (rect.bottom - edge)) / edge) * maxSpeed);
+    }
+    if (delta) {
+      const before = scroller.scrollTop;
+      scroller.scrollTop += delta;
+      if (scroller.scrollTop !== before) {
+        const reference = layoutDropReference(drag.list, drag.card, drag.lastClientY);
+        if (reference) {
+          if (drag.card.nextElementSibling !== reference) {
+            drag.list.insertBefore(drag.card, reference);
+          }
+        } else if (drag.list.lastElementChild !== drag.card) {
+          drag.list.appendChild(drag.card);
+        }
+      }
+    }
+  }
+  drag.scrollRaf = requestAnimationFrame(layoutDragScrollTick);
+}
+
+function layoutDropReference(list, card, clientY) {
+  const siblings = Array.from(list.querySelectorAll('.multi-layout-card')).filter(
+    (node) => node !== card,
+  );
+  for (const sibling of siblings) {
+    const rect = sibling.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) return sibling;
+  }
+  return null;
+}
+
+function handleLayoutDragStart(event) {
+  if (state.exporting || state.config.layoutMode !== 'multi' || state.config.activeLayoutId) {
+    return;
+  }
+  const handle = event.target.closest?.('[data-layout-drag-handle]');
+  if (!handle) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  const card = handle.closest('[data-layout-card]');
+  const list = handle.closest('[data-layout-list]');
+  if (!card || !list) return;
+  const rect = card.getBoundingClientRect();
+  const ghost = card.cloneNode(true);
+  ghost.classList.add('layout-drag-ghost');
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.left = `${rect.left}px`;
+  ghost.style.top = `${rect.top}px`;
+  document.body.appendChild(ghost);
+  card.classList.add('is-layout-dragging');
+  state.layoutDrag = {
+    pointerId: event.pointerId,
+    card,
+    list,
+    ghost,
+    offsetY: event.clientY - rect.top,
+    lastClientY: event.clientY,
+    scrollRaf: 0,
+  };
+  state.layoutDrag.scrollRaf = requestAnimationFrame(layoutDragScrollTick);
+  try {
+    handle.setPointerCapture(event.pointerId);
+  } catch {
+    /* pointer capture is not required for window-level move events */
+  }
+  event.preventDefault();
+}
+
+function handleLayoutDragMove(event) {
+  const drag = state.layoutDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.lastClientY = event.clientY;
+  drag.ghost.style.top = `${event.clientY - drag.offsetY}px`;
+  const reference = layoutDropReference(drag.list, drag.card, event.clientY);
+  if (reference) {
+    if (drag.card.nextElementSibling !== reference) {
+      drag.list.insertBefore(drag.card, reference);
+    }
+  } else if (drag.list.lastElementChild !== drag.card) {
+    drag.list.appendChild(drag.card);
+  }
+  event.preventDefault();
+}
+
+function handleLayoutDragEnd(event) {
+  const drag = state.layoutDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const domIds = Array.from(drag.list.querySelectorAll('.multi-layout-card'))
+    .map((node) => node.dataset.layoutCard)
+    .filter(Boolean);
+  const ids = domIds.reverse();
+  clearLayoutDragUi();
+  if (ids.length !== state.config.multiLayouts.length) return;
+  const byId = new Map(state.config.multiLayouts.map((layer) => [layer.id, layer]));
+  const next = ids.map((id) => byId.get(id)).filter(Boolean);
+  if (next.length !== state.config.multiLayouts.length) return;
+  if (next.every((layer, index) => layer === state.config.multiLayouts[index])) return;
+  state.config.multiLayouts = next;
+  state.configVersion += 1;
+  saveConfigNow();
+  renderInspector();
+  schedulePreviewIfReady();
 }
 
 function handleTokenDragStart(event) {
@@ -4004,9 +5684,22 @@ function eventToCanvasPoint(event) {
   const preview = state.preview;
   const rect = dom.previewCanvas.getBoundingClientRect();
   if (!preview || !rect.width || !rect.height) return null;
+  let x = ((event.clientX - rect.left) / rect.width) * preview.canvasW;
+  let y = ((event.clientY - rect.top) / rect.height) * preview.canvasH;
+  if (preview.isMulti && Array.isArray(preview.outerToActive)) {
+    for (const step of preview.outerToActive) {
+      if (step.style === 'overlay') continue;
+      const scaleX = step.photo.w / Math.max(1, step.innerW);
+      const scaleY = step.photo.h / Math.max(1, step.innerH);
+      x = (x - step.photo.x) / Math.max(0.0001, scaleX);
+      y = (y - step.photo.y) / Math.max(0.0001, scaleY);
+    }
+  }
+  const activeW = preview.isMulti && preview.comp ? preview.comp.canvasW : preview.canvasW;
+  const activeH = preview.isMulti && preview.comp ? preview.comp.canvasH : preview.canvasH;
   return {
-    x: clamp(((event.clientX - rect.left) / rect.width) * preview.canvasW, 0, preview.canvasW),
-    y: clamp(((event.clientY - rect.top) / rect.height) * preview.canvasH, 0, preview.canvasH),
+    x: clamp(x, 0, activeW),
+    y: clamp(y, 0, activeH),
   };
 }
 
@@ -4016,6 +5709,7 @@ function handleDragStart(event) {
   const item = getSelected();
   const preview = state.preview;
   if (!item || item.status !== 'ready' || !preview || preview.itemId !== item.id || !preview.layout) return;
+  if (state.config.layoutMode === 'multi' && preview.dragEnabled !== true) return;
   const point = eventToCanvasPoint(event);
   if (!point) return;
 
@@ -4235,7 +5929,10 @@ function newPresetId() {
  * preset; only mode flags and explicit choices (such as accent slot) are.
  */
 function snapshotPresetConfig() {
-  const snapshot = mergeConfig(JSON.parse(JSON.stringify(state.config)));
+  syncLayoutWorkspace(state.config);
+  const raw = JSON.parse(JSON.stringify(state.config));
+  if (raw.layoutMode === 'multi') raw.activeLayoutId = null;
+  const snapshot = mergeConfig(raw);
   if (snapshot.logo?.mode === 'auto') snapshot.logo.brand = null;
   return snapshot;
 }
@@ -4263,7 +5960,7 @@ async function saveCurrentPreset() {
   const modalStillOpen = state.modal?.type === 'presets';
   const saved = await saveUserPreset(record);
   if (!saved) {
-    showToast('无法保存预设：本机存储不可用或空间不足', 'error', 4800);
+    showToast('无法保存预设：存储不可用或空间不足', 'error', 4800);
     return;
   }
   state.userPresets = [
@@ -4280,6 +5977,10 @@ function applyPreset(id) {
   state.boardSwitchBackup = null;
   closeModal();
   state.config = mergeConfig(preset.config);
+  if (state.config.layoutMode === 'multi' && state.config.activeLayoutId) {
+    leaveLayoutEdit(state.config);
+  }
+  state.mobileTab = 'layout';
   state.configVersion += 1;
   state.drag = null;
   state.compare = false;
@@ -4467,6 +6168,7 @@ function focusModalLayer(modal) {
 }
 
 function openModal(html, options = {}) {
+  if (state.customMenu) closeCustomMenu();
   const previousFocus = document.activeElement;
   const element = createModalElement(html);
   if (!element) return;
@@ -4505,6 +6207,10 @@ function replaceTopModal(html, options = {}) {
 }
 
 function closeModal() {
+  if (state.modal?.type === 'color-picker' && state.colorPickerSession) {
+    cancelColorPicker();
+    return;
+  }
   if (!state.modalStack.length) return;
   const entry = state.modalStack.pop();
   const { focusReturn, type, element, onClose } = entry;
@@ -4537,6 +6243,38 @@ function closeModal() {
 
 function modalCloseButton() {
   return `<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭" title="关闭" data-autofocus>${icon('x', 18)}</button>`;
+}
+
+function preloadFontPickerFonts() {
+  for (const font of TEXT_LOGO_FONTS) {
+    void ensureLogoFontLoaded(font.id, font.name);
+  }
+}
+
+function openFontPickerModal(target = 'logo', styleKey = null) {
+  if (state.exporting) return;
+  const isLogo = target === 'logo';
+  const key = isLogo ? null : styleKey || state.modal?.key;
+  if (!isLogo && !key) return;
+  const globalFont = state.config.typography?.fontId || 'mixed';
+  const field = key ? state.config.fieldStyles?.[key] : null;
+  const current = isLogo
+    ? state.config.logo.font || 'mashan'
+    : field && field.fontFollow === false && field.font
+      ? field.font
+      : globalFont;
+  openModal(
+    buildFontPickerModalHtml({
+      target: isLogo ? 'logo' : 'field',
+      current,
+      userFonts: state.userFonts,
+    }),
+    {
+      type: 'font-picker',
+      key: isLogo ? 'logo' : `field:${key}`,
+    },
+  );
+  preloadFontPickerFonts();
 }
 
 function openLogoModal() {
@@ -4640,7 +6378,6 @@ function openExifModal() {
             </div>
           </div>
           <div class="modal-footer">
-            <span class="modal-footer-note">${isVideo ? '文件信息仅在本机读取，不会上传' : 'EXIF 仅在本机读取，不会上传'}</span>
             <div class="modal-footer-actions">
               <button type="button" class="btn btn-quiet" data-action="close-modal">关闭</button>
               <button type="button" class="btn btn-primary" data-action="pick-logo">${icon('image', 15)}<span>手动选择标识</span></button>
@@ -4726,7 +6463,7 @@ function openExifModal() {
           </div>
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">${item.isSample ? '示例照片 · 已嵌入演示用 EXIF' : 'EXIF 仅在本机读取，不会上传'}</span>
+          ${item.isSample ? '<span class="modal-footer-note">示例照片 · 已嵌入演示用 EXIF</span>' : ''}
           <button type="button" class="btn btn-quiet" data-action="close-modal">关闭</button>
         </div>
       </div>
@@ -4784,10 +6521,75 @@ function handleModalClick(event) {
     return;
   }
   if (!actionEl) return;
+  const value = actionEl.dataset.value;
   switch (actionEl.dataset.action) {
     case 'close-modal':
       closeModal();
       break;
+    case 'open-color-picker':
+      openColorPickerForButton(actionEl);
+      break;
+    case 'separator-style-reset':
+      resetSeparatorStyle();
+      break;
+    case 'break-style-reset':
+      resetBreakStyle();
+      break;
+    case 'separator-color-auto':
+      resetSeparatorColor();
+      break;
+    case 'color-picker-confirm':
+      confirmColorPicker();
+      break;
+    case 'confirm-layout-delete':
+      closeModal();
+      deleteLayout(value);
+      break;
+    case 'layout-add-style':
+      addLayoutFromStyle(value);
+      break;
+    case 'open-font-picker':
+      if (value === 'field') {
+        openFontPickerModal('field', state.modal?.key);
+      }
+      break;
+    case 'toggle-font-series': {
+      const series = actionEl.closest('.font-series');
+      const panel = series?.querySelector('.font-series-options');
+      if (!panel) break;
+      const open = actionEl.getAttribute('aria-expanded') !== 'true';
+      actionEl.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+      break;
+    }
+    case 'pick-font': {
+      const targetKey = state.modal?.key || '';
+      const picked = actionEl.dataset.value;
+      if (!picked) break;
+      if (targetKey === 'logo') {
+        state.config.logo.font = picked;
+        state.configVersion += 1;
+        saveConfigSoon();
+        closeModal();
+        renderInspector();
+        schedulePreviewIfReady();
+        void ensureLogoFontLoaded(picked, state.config.logo.text).then(() => {
+          if (state.config.logo.font === picked) {
+            renderInspector();
+            schedulePreviewIfReady();
+          }
+        });
+      } else if (targetKey.startsWith('field:')) {
+        const styleKey = targetKey.slice(6);
+        setFieldStyleValue(styleKey, { fontFollow: false, font: picked });
+        closeModal();
+        const follow = dom.modalRoot.querySelector('#fieldFontFollow');
+        if (follow) follow.checked = false;
+        syncFieldFontUi();
+        void loadCurrentFieldFont();
+      }
+      break;
+    }
     case 'pick-logo':
       closeModal();
       openLogoModal();
@@ -5091,10 +6893,13 @@ async function handlePatternFiles(fileList) {
   const persisted = await saveCustomPatternAssets(
     Array.from(state.customPatternAssets.values()),
   );
+  for (const entry of entries) {
+    addDefinitionToOtherLayouts('customPatterns', { ...entry, enabled: true });
+  }
   mutateConfig(
     (config) => {
       config.customPatterns = [
-        ...entries,
+        ...entries.map((entry) => ({ ...entry, enabled: true })),
         ...(Array.isArray(config.customPatterns) ? config.customPatterns : []),
       ];
     },
@@ -5115,10 +6920,25 @@ async function handlePatternFiles(fileList) {
 
 function removeCustomPattern(id) {
   if (state.exporting) return;
-  const list = Array.isArray(state.config.customPatterns) ? state.config.customPatterns : [];
-  if (!list.some((entry) => entry.id === id)) return;
-  state.config.customPatterns = list.filter((entry) => entry.id !== id);
-  removeElementTokenFromGroups(state.config, `pattern:${id}`);
+  const removeFrom = (target) => {
+    if (!target) return false;
+    const had = (Array.isArray(target.customPatterns) ? target.customPatterns : []).some(
+      (entry) => entry.id === id,
+    );
+    if (Array.isArray(target.customPatterns)) {
+      target.customPatterns = target.customPatterns.filter((entry) => entry.id !== id);
+    }
+    removeElementTokenFromGroups(target, `pattern:${id}`);
+    return had;
+  };
+  if (isEditingMultiLayout()) {
+    let removed = false;
+    for (const layer of state.config.multiLayouts) removed = removeFrom(layer) || removed;
+    if (removeFrom(state.config)) removed = true;
+    if (!removed) return;
+  } else {
+    if (!removeFrom(state.config)) return;
+  }
   state.customPatternAssets.delete(id);
   state.logoCache.delete(`pattern:${id}`);
   state.configVersion += 1;
@@ -5206,7 +7026,7 @@ async function handleFontFile(file) {
     );
     showToast(
       persisted
-        ? `字体「${record.name}」已添加，并保存在本机`
+        ? `字体「${record.name}」已添加`
         : '字体已载入，但无法持久保存，本次会话仍可使用',
       'success',
       4000,
@@ -5571,27 +7391,45 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
   let canvas = null;
   try {
     throwIfExportAborted(signal);
-    let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
-    await ensureFieldFontsLoaded(renderConfig);
-    throwIfExportAborted(signal);
-    const logo = await loadLogoAsset(item.meta, renderConfig);
-    throwIfExportAborted(signal);
-    renderConfig = {
-      ...renderConfig,
-      _patternImages: await loadPatternImages(renderConfig),
-    };
-    throwIfExportAborted(signal);
-    const prepareEnd = performance.now();
-    timings.prepareMs = prepareEnd - decodeEnd;
+    syncLayoutWorkspace(state.config);
     canvas = document.createElement('canvas');
-    const painter = maskOnly ? paintMaskToCanvas : paintToCanvas;
-    const { width: outputW, height: outputH } = painter(
-      canvas,
-      handle.drawable,
-      item.meta,
-      renderConfig,
-      logo,
-    );
+    let outputW;
+    let outputH;
+    let prepareEnd;
+    if (state.config.layoutMode === 'multi') {
+      const layers = await prepareMultiRenderLayers(handle.drawable, item.meta, state.config);
+      throwIfExportAborted(signal);
+      prepareEnd = performance.now();
+      timings.prepareMs = prepareEnd - decodeEnd;
+      const info = maskOnly
+        ? paintMultiMaskToCanvas(canvas, handle.drawable, item.meta, layers)
+        : paintMultiToCanvas(canvas, handle.drawable, item.meta, layers);
+      outputW = info.width;
+      outputH = info.height;
+    } else {
+      let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
+      await ensureFieldFontsLoaded(renderConfig);
+      throwIfExportAborted(signal);
+      const logo = await loadLogoAsset(item.meta, renderConfig);
+      throwIfExportAborted(signal);
+      renderConfig = {
+        ...renderConfig,
+        _patternImages: await loadPatternImages(renderConfig),
+      };
+      throwIfExportAborted(signal);
+      prepareEnd = performance.now();
+      timings.prepareMs = prepareEnd - decodeEnd;
+      const painter = maskOnly ? paintMaskToCanvas : paintToCanvas;
+      const result = painter(
+        canvas,
+        handle.drawable,
+        item.meta,
+        renderConfig,
+        logo,
+      );
+      outputW = result.width;
+      outputH = result.height;
+    }
     const renderEnd = performance.now();
     timings.renderMs = renderEnd - prepareEnd;
     let blob = await canvasToBlob(canvas, format.mime, quality, signal);
@@ -5644,22 +7482,29 @@ async function exportVideoMaskItem(item, { signal = null } = {}) {
   const sceneCanvas = document.createElement('canvas');
   try {
     throwIfExportAborted(signal);
-    let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
-    await ensureFieldFontsLoaded(renderConfig);
-    throwIfExportAborted(signal);
-    const logo = await loadLogoAsset(item.meta, renderConfig);
-    renderConfig = {
-      ...renderConfig,
-      _patternImages: await loadPatternImages(renderConfig),
-    };
-    throwIfExportAborted(signal);
-    paintMaskToCanvas(
-      sceneCanvas,
-      handle.drawable,
-      item.meta,
-      renderConfig,
-      logo,
-    );
+    if (state.config.layoutMode === 'multi') {
+      syncLayoutWorkspace(state.config);
+      const layers = await prepareMultiRenderLayers(handle.drawable, item.meta, state.config);
+      throwIfExportAborted(signal);
+      paintMultiMaskToCanvas(sceneCanvas, handle.drawable, item.meta, layers);
+    } else {
+      let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
+      await ensureFieldFontsLoaded(renderConfig);
+      throwIfExportAborted(signal);
+      const logo = await loadLogoAsset(item.meta, renderConfig);
+      renderConfig = {
+        ...renderConfig,
+        _patternImages: await loadPatternImages(renderConfig),
+      };
+      throwIfExportAborted(signal);
+      paintMaskToCanvas(
+        sceneCanvas,
+        handle.drawable,
+        item.meta,
+        renderConfig,
+        logo,
+      );
+    }
     const blob = await canvasToBlob(sceneCanvas, FORMATS.png.mime, undefined, signal);
     throwIfExportAborted(signal);
     return {
@@ -5687,6 +7532,80 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
   const sceneCanvas = document.createElement('canvas');
   try {
     throwIfExportAborted(signal);
+    syncLayoutWorkspace(state.config);
+    if (state.config.layoutMode === 'multi') {
+      const layers = await prepareMultiRenderLayers(handle.drawable, item.meta, state.config);
+      throwIfExportAborted(signal);
+      if (state.config.video?.fixAutoColor === true) {
+        for (const layer of layers) {
+          if (layer.style !== 'frame' && layer.style !== 'board') continue;
+          if (layer.paperPreset === 'auto') {
+            layer._fixedAccentPalette = deriveAccentPalette(handle.drawable);
+          } else if (layer.paperPreset === 'blur') {
+            layer._fixedPaperImage = handle.drawable;
+          }
+        }
+      }
+      const prepareEnd = performance.now();
+      timings.prepareMs = prepareEnd - decodeEnd;
+      const probe = paintMultiToCanvas(
+        sceneCanvas,
+        handle.drawable,
+        item.meta,
+        layers,
+      );
+      const probeEnd = performance.now();
+      timings.probeMs = probeEnd - prepareEnd;
+      throwIfExportAborted(signal);
+      const encodeWidth = probe.width + (probe.width % 2);
+      const encodeHeight = probe.height + (probe.height % 2);
+      const quality = clampNumber(state.config.output?.quality, 0.6, 1);
+      const result = await exportVideoWatermark({
+        file: item.file,
+        width: encodeWidth,
+        height: encodeHeight,
+        quality,
+        videoCodec: state.config.output?.videoCodec === 'hevc' ? 'hevc' : 'h264',
+        onProgress,
+        signal,
+        renderFrame: (
+          targetCanvas,
+          frame,
+          outputWidth = encodeWidth,
+          outputHeight = encodeHeight,
+        ) => {
+          paintMultiToCanvas(sceneCanvas, frame, item.meta, layers);
+          if (targetCanvas.width !== outputWidth || targetCanvas.height !== outputHeight) {
+            targetCanvas.width = outputWidth;
+            targetCanvas.height = outputHeight;
+          }
+          const context = targetCanvas.getContext('2d', { alpha: false });
+          context.setTransform(1, 0, 0, 1, 0, 0);
+          context.fillStyle = '#000000';
+          context.fillRect(0, 0, outputWidth, outputHeight);
+          context.drawImage(sceneCanvas, 0, 0, outputWidth, outputHeight);
+        },
+      });
+      timings.encodeMs = performance.now() - probeEnd;
+      return {
+        blob: result.blob,
+        filename: `${safeStem(item.name)}-watermark-${exportDateTag()}.mp4`,
+        metadata: null,
+        cleanup: result.cleanup,
+        timings,
+        warning: [
+          result.audioSkipped ? '原视频的音频编码不受支持，已仅导出画面' : '',
+          result.downscaled
+            ? `当前设备的 ${result.videoCodec === 'hevc' ? 'H.265' : 'H.264'} 编码器不支持 ${result.requestedWidth}×${result.requestedHeight}，已按 ${result.width}×${result.height} 导出`
+            : '',
+          result.codecFallback
+            ? '当前设备不支持 H.265 (HEVC) 编码，已改用 H.264 导出'
+            : '',
+        ]
+          .filter(Boolean)
+          .join('；'),
+      };
+    }
     let renderConfig = effectiveConfigForImage(handle.drawable, item.meta, state.config);
     await ensureFieldFontsLoaded(renderConfig);
     throwIfExportAborted(signal);
@@ -6239,7 +8158,7 @@ function openShutterSoundPrompt() {
           ${modalCloseButton()}
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">选择会保存在本机，之后自动生效。如果关闭弹窗不选择，下次导出成功后仍会询问。</span>
+          <span class="modal-footer-note">之后会自动生效。如果关闭弹窗不选择，下次导出成功后仍会询问。</span>
           <div class="modal-footer-actions">
             <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0">不需要</button>
             <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="1">保留</button>
@@ -7574,6 +9493,14 @@ function bindEvents() {
 
   dom.inspectorContent.addEventListener('click', handleInspectorClick);
   dom.inspectorContent.addEventListener('input', handleInspectorInput);
+  dom.inspectorContent.addEventListener('pointerdown', handlePreviewRangePointerDown);
+  dom.inspectorContent.addEventListener('click', handlePercentLabelClick);
+  dom.inspectorContent.addEventListener('pointerdown', handleGrayPercentSliderPointerDown, true);
+  dom.inspectorContent.addEventListener('input', handleLockedPercentSliderInput, true);
+  dom.inspectorContent.addEventListener('change', handleLockedPercentSliderInput, true);
+  dom.inspectorContent.addEventListener('keydown', handleLockedPercentSliderKeydown, true);
+  window.addEventListener('pointerup', finishPreviewInteraction);
+  window.addEventListener('pointercancel', finishPreviewInteraction);
   dom.inspectorContent.addEventListener('change', handleInspectorChange);
   dom.inspectorContent.addEventListener('focusout', () => {
     window.setTimeout(flushInspectorTextRefresh, 180);
@@ -7597,6 +9524,10 @@ function bindEvents() {
   window.addEventListener('pointerup', handleDragEnd);
   window.addEventListener('pointercancel', handleDragEnd);
   dom.inspectorContent.addEventListener('pointerdown', handleTokenDragStart);
+  dom.inspectorContent.addEventListener('pointerdown', handleLayoutDragStart);
+  window.addEventListener('pointermove', handleLayoutDragMove, { passive: false });
+  window.addEventListener('pointerup', handleLayoutDragEnd);
+  window.addEventListener('pointercancel', handleLayoutDragEnd);
   dom.inspectorContent.addEventListener('pointerdown', handleGroupScalePointerDown);
   window.addEventListener('pointermove', handleTokenDragMove, { passive: false });
   window.addEventListener('pointerup', handleTokenDragEnd);
@@ -7617,6 +9548,11 @@ function bindEvents() {
   document.addEventListener('keydown', (event) => {
     if (state.exporting) return;
     if (state.modal) {
+      if (event.key === 'Escape' && state.canvasColorPick) {
+        event.preventDefault();
+        cancelCanvasColorPick();
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         closeModal();
