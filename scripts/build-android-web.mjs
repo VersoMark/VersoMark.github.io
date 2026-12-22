@@ -30,6 +30,8 @@ async function buildAndroidWeb() {
 
   const indexfile = path.join(temp, 'index.html');
   let html = await fs.readFile(indexfile, 'utf8');
+  const androidSourceAssets = path.join(root, 'android', 'app', 'src', 'main', 'assets');
+  const androidOwnedAssets = new Set(await fs.readdir(androidSourceAssets));
 
   // The native shell uses WebViewAssetLoader (a local https origin), so the
   // normal ES module entry is safe and no classic-script rewrite is needed.
@@ -80,6 +82,11 @@ async function buildAndroidWeb() {
   // WebView can load them with the same relative URLs as the web build.
   for (const name of await fs.readdir(temp)) {
     if (name === 'index.html' || name === 'assets') continue;
+    // Android's own asset directory is merged by Gradle after this generated
+    // root. If the web build emits the same root filename (for example
+    // icon.png from public/), skip it here so the APK does not contain two
+    // copies of the same asset.
+    if (androidOwnedAssets.has(name)) continue;
     const source = path.join(temp, name);
     const info = await fs.stat(source);
     if (info.isDirectory()) {
