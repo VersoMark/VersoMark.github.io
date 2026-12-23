@@ -62,7 +62,7 @@ async function main() {
 
   const namedCandidates = candidates.filter((file) => {
     const basename = path.basename(file);
-    return basename.includes('落•款') || /luokuan/i.test(basename);
+    return basename.includes('VersoMark') || /versomark/i.test(basename);
   });
   const pool = namedCandidates.length ? namedCandidates : candidates;
   const preferred =
@@ -74,7 +74,7 @@ async function main() {
   await fs.mkdir(destinationDir, { recursive: true });
   const destination = path.join(
     destinationDir,
-    `Luokuan-${version}-${label}-${arch}${extension}`,
+    `VersoMark-${version}-${label}-${arch}${extension}`,
   );
   await fs.copyFile(preferred, destination);
   console.log(destination);

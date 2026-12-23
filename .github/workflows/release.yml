@@ -7,7 +7,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: luokuan-release
+  group: versomark-release
   cancel-in-progress: false
 
 jobs:
@@ -72,8 +72,8 @@ jobs:
           set -euo pipefail
           version="${{ needs.version.outputs.version }}"
           mkdir -p release
-          cp android/app/build/outputs/apk/release/app-release.apk "release/Luokuan-${version}.apk"
-          ls -lh "release/Luokuan-${version}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release/VersoMark-${version}.apk"
+          ls -lh "release/VersoMark-${version}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -199,7 +199,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.version.outputs.version }}
-          name: 落•款 ${{ needs.version.outputs.version }}
+          name: VersoMark ${{ needs.version.outputs.version }}
           body: |
             ## Version: ${{ needs.version.outputs.version }}
 

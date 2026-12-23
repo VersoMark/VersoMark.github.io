@@ -5,6 +5,8 @@ import {
   snapshotLayoutVisual,
 } from './layout-workspace.js';
 import { HARDWARE_FONTS } from './hardware-fonts.js';
+import { normalizeDateSeparator } from './util.js';
+import { PALETTES, readableInk } from './renderer.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   BUILT_IN_PRESETS,
@@ -12,7 +14,7 @@ import {
   selectBuiltInPresets,
 } from './presets.js';
 
-export const CONFIG_KEY = 'luokuan.config.v1';
+export const CONFIG_KEY = 'versomark.config.v1';
 
 export const DEFAULT_CONFIG = {
   layoutMode: 'single',
@@ -66,6 +68,7 @@ export const DEFAULT_CONFIG = {
   paperBlur: 50,
   paperColor: '#F3EEE4',
   inkColor: '#26231F',
+  inkFollowPaper: true,
   nestedShadow: false,
   nestedShadowStrength: 55,
   logo: {
@@ -76,7 +79,11 @@ export const DEFAULT_CONFIG = {
     scale: 1,
     prevMode: 'auto',
     text: '',
+    autoMake: false,
     font: 'mashan',
+    weight: 'auto',
+    colorFollow: true,
+    color: '',
   },
   elements: {
     model: true,
@@ -91,6 +98,8 @@ export const DEFAULT_CONFIG = {
   customPatterns: [],
   extraFields: [],
   fieldStyles: {},
+  fieldAffixes: {},
+  dateSeparator: '.',
   elementGroupsVersion: 2,
   elementGroups: [
     {
@@ -104,6 +113,8 @@ export const DEFAULT_CONFIG = {
       rotation: 0,
       rotationMode: 'follow',
       align: 'left',
+      positionMode: 'compact',
+      sparseAlign: 'between',
       collapsed: false,
       hidden: false,
       detached: false,
@@ -135,6 +146,9 @@ export const DEFAULT_CONFIG = {
     keepExif: false,
     keepGps: false,
     videoCodec: 'h264',
+    videoResolution: 'original',
+    videoLongEdge: 1920,
+    videoBitrate: 12,
     maskOnly: false,
   },
 };
@@ -144,6 +158,10 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const LOGO_MODES = new Set(['auto', 'library', 'upload', 'text', 'none']);
 const BOARD_RATIOS = ['original', '1:1', '4:5', '3:4', '2:3', '3:2', '16:9', '9:16'];
 const LOGO_FONT_IDS = [
+  'mixed',
+  'sans',
+  'serif',
+  'mono',
   'mashan',
   'longcang',
   'greatvibes',
@@ -272,6 +290,12 @@ export function sanitizeFieldStyles(raw) {
     if (typeof style.color === 'string' && HEX.test(style.color)) {
       next.color = style.color.toUpperCase();
     }
+    if (style.opacity !== undefined) {
+      next.opacity = clampNumber(style.opacity, 0, 1, 1);
+    }
+    if (style.vertical !== undefined) {
+      next.vertical = clampNumber(style.vertical, 0, 100, 50);
+    }
     if (style.fontFollow !== undefined) {
       next.fontFollow = style.fontFollow !== false;
     }
@@ -284,6 +308,61 @@ export function sanitizeFieldStyles(raw) {
       ) {
         next.font = font;
       }
+    }
+    if (Object.keys(next).length) result[key] = next;
+  }
+  return result;
+}
+
+/** Arbitrary per-field text prefixes/suffixes, saved with the template. */
+export function sanitizeFieldAffixes(raw) {
+  const result = {};
+  if (!isPlainObject(raw)) return result;
+  const sanitizeSide = (style) => {
+    if (!isPlainObject(style)) return null;
+    const next = {};
+    if (style.size !== undefined) {
+      next.size = clampNumber(style.size, 0.2, 5, 1);
+    }
+    if (style.weight !== undefined) {
+      const weight = Number(style.weight);
+      next.weight = FIELD_WEIGHTS.includes(weight) ? weight : 'auto';
+    }
+    if (style.colorFollow !== undefined) {
+      next.colorFollow = style.colorFollow !== false;
+    }
+    if (typeof style.color === 'string' && HEX.test(style.color)) {
+      next.color = style.color.toUpperCase();
+    }
+    if (style.opacity !== undefined) {
+      next.opacity = clampNumber(style.opacity, 0, 1, 1);
+    }
+    if (style.vertical !== undefined) {
+      next.vertical = clampNumber(style.vertical, 0, 100, 50);
+    }
+    if (style.fontFollow !== undefined) {
+      next.fontFollow = style.fontFollow !== false;
+    }
+    if (typeof style.font === 'string') {
+      const font = style.font;
+      if (
+        FIELD_FONT_VALUES.includes(font) ||
+        (font.startsWith('logo:') && FIELD_FONT_LOGO_IDS.includes(font.slice(5))) ||
+        /^user:[A-Za-z0-9_-]{1,80}$/.test(font)
+      ) {
+        next.font = font;
+      }
+    }
+    return Object.keys(next).length ? next : null;
+  };
+  for (const [key, affix] of Object.entries(raw)) {
+    if (!FIELD_STYLE_KEY.test(key) || !isPlainObject(affix)) continue;
+    const next = {};
+    if (typeof affix.prefix === 'string') next.prefix = affix.prefix.slice(0, 80);
+    if (typeof affix.suffix === 'string') next.suffix = affix.suffix.slice(0, 80);
+    for (const side of ['prefixStyle', 'suffixStyle']) {
+      const style = sanitizeSide(affix[side]);
+      if (style) next[side] = style;
     }
     if (Object.keys(next).length) result[key] = next;
   }
@@ -349,7 +428,7 @@ export function mergeConfig(raw) {
       ['rotate', 'upright'],
       base.frame.sideRotation,
     );
-    base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'weighted'], base.frame.fullMode);
+    base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'opposite', 'weighted'], base.frame.fullMode);
     base.frame.fullWidth = nonNegativeNumber(raw.frame.fullWidth, base.frame.fullWidth);
     base.frame.fullThinWidth = nonNegativeNumber(raw.frame.fullThinWidth, base.frame.fullThinWidth);
     base.frame.fullInfoWidth = nonNegativeNumber(raw.frame.fullInfoWidth, base.frame.fullInfoWidth);
@@ -434,7 +513,6 @@ export function mergeConfig(raw) {
   if (typeof raw.inkColor === 'string' && HEX.test(raw.inkColor)) {
     base.inkColor = raw.inkColor.toUpperCase();
   }
-
   const validPaperPresets = [...Object.keys(PAPER_PRESET_COLORS), 'custom'];
   if (typeof raw.paperPreset === 'string' && validPaperPresets.includes(raw.paperPreset)) {
     base.paperPreset = raw.paperPreset;
@@ -446,6 +524,17 @@ export function mergeConfig(raw) {
   }
   if (base.paperPreset !== 'custom') {
     base.paperColor = PAPER_PRESET_COLORS[base.paperPreset];
+  }
+  if (raw.inkFollowPaper === true || raw.inkFollowPaper === false) {
+    base.inkFollowPaper = raw.inkFollowPaper;
+  } else {
+    // Existing configs had no switch and always followed the paper. Preserve
+    // that for matching auto ink, but infer a past manual colour as fixed.
+    const preset =
+      PALETTES.find((candidate) => candidate.id === base.paperPreset) ||
+      PALETTES.find((candidate) => candidate.paper === base.paperColor);
+    const autoInk = (preset ? preset.ink : readableInk(base.paperColor)).toUpperCase();
+    base.inkFollowPaper = base.inkColor === autoInk;
   }
   if (raw.paperAccent !== undefined) {
     base.paperAccent = clampNumber(Math.trunc(Number(raw.paperAccent)), 0, 4, 0);
@@ -471,11 +560,24 @@ export function mergeConfig(raw) {
       typeof raw.logo.text === 'string'
         ? raw.logo.text.replace(/\s+/g, ' ').slice(0, 40)
         : base.logo.text;
+    base.logo.autoMake = raw.logo.autoMake === true;
     base.logo.font =
       LOGO_FONT_IDS.includes(raw.logo.font) ||
       (typeof raw.logo.font === 'string' && /^user:[A-Za-z0-9_-]{1,80}$/.test(raw.logo.font))
         ? raw.logo.font
         : base.logo.font;
+    base.logo.weight = ['auto', '300', '400', '500', '600', '700'].includes(
+      String(raw.logo.weight),
+    )
+      ? String(raw.logo.weight)
+      : base.logo.weight;
+    base.logo.colorFollow = raw.logo.colorFollow !== false;
+    if (typeof raw.logo.color === 'string' && HEX.test(raw.logo.color)) {
+      base.logo.color = raw.logo.color.toUpperCase();
+    }
+    if (base.logo.colorFollow === false && !base.logo.color) {
+      base.logo.color = base.inkColor;
+    }
   }
 
   if (raw.elements && typeof raw.elements === 'object') {
@@ -521,6 +623,11 @@ export function mergeConfig(raw) {
     base.fieldStyles = sanitizeFieldStyles(rawStyles);
   }
 
+  if (raw.fieldAffixes && typeof raw.fieldAffixes === 'object') {
+    base.fieldAffixes = sanitizeFieldAffixes(raw.fieldAffixes);
+  }
+  base.dateSeparator = normalizeDateSeparator(raw.dateSeparator);
+
   if (raw.output && typeof raw.output === 'object') {
     base.output.format = pick(raw.output.format, ['jpeg', 'png', 'webp'], base.output.format);
     base.output.quality = clampNumber(raw.output.quality, 0.6, 1, base.output.quality);
@@ -533,6 +640,23 @@ export function mergeConfig(raw) {
     base.output.keepExif = raw.output.keepExif === true;
     base.output.keepGps = raw.output.keepGps === true;
     base.output.videoCodec = pick(raw.output.videoCodec, ['h264', 'hevc'], base.output.videoCodec);
+    base.output.videoResolution = pick(
+      raw.output.videoResolution,
+      ['original', '4k', '2k', '1080p', '720p', 'custom'],
+      base.output.videoResolution,
+    );
+    base.output.videoLongEdge = clampNumber(
+      raw.output.videoLongEdge,
+      240,
+      7680,
+      base.output.videoLongEdge,
+    );
+    base.output.videoBitrate = clampNumber(
+      raw.output.videoBitrate,
+      0.5,
+      100,
+      base.output.videoBitrate,
+    );
     base.output.maskOnly = raw.output.maskOnly === true;
   }
 
@@ -650,7 +774,7 @@ export function saveConfig(config) {
 /* Custom logo storage — IndexedDB first, localStorage as a fallback.  */
 /* ------------------------------------------------------------------ */
 
-const DB_NAME = 'luokuan-studio';
+const DB_NAME = 'versomark-studio';
 const STORE_NAME = 'assets';
 const FONTS_STORE_NAME = 'fonts';
 const PHOTOS_STORE_NAME = 'photos';
@@ -662,7 +786,7 @@ const EXPORT_DIRECTORY_STORE_NAME = 'export-directory';
 const EXPORT_DIRECTORY_KEY = 'current';
 const DB_VERSION = 6;
 const LOGO_KEY = 'user-logo';
-const LOGO_LS_KEY = 'luokuan.userLogo.v1';
+const LOGO_LS_KEY = 'versomark.userLogo.v1';
 let dbPromise = null;
 
 function openDB() {
@@ -822,7 +946,7 @@ export async function removeUserLogo() {
 /* ------------------------------------------------------------------ */
 
 const CUSTOM_PATTERNS_KEY = 'custom-patterns';
-const CUSTOM_PATTERNS_LS_KEY = 'luokuan.customPatterns.v1';
+const CUSTOM_PATTERNS_LS_KEY = 'versomark.customPatterns.v1';
 
 function sanitizePatternAsset(asset) {
   const base = sanitizeAsset(asset);
@@ -1131,12 +1255,14 @@ function sanitizePresetRecord(record) {
   const config = mergeConfig(record.config || {});
   // Never freeze a brand that was merely resolved by automatic logo mode.
   if (config.logo?.mode === 'auto') config.logo.brand = null;
+  const logoAsset = sanitizeAsset(record.logoAsset);
   return {
     id,
     name,
     createdAt: Number(record.createdAt) || Date.now(),
     updatedAt: Number(record.updatedAt) || Number(record.createdAt) || Date.now(),
     config,
+    ...(logoAsset ? { logoAsset } : {}),
   };
 }
 

@@ -433,6 +433,17 @@ export function inferVendorName(make = '', model = '') {
   return name;
 }
 
+/** Map an EXIF Make to a known camera brand, keeping unknown Makes verbatim. */
+export function makeBrandName(make = '') {
+  const text = cleanText(make);
+  if (!text) return '';
+  const brand = ORDERED_BRANDS.find((candidate) => candidate.detect.test(text));
+  if (brand) return brand.name;
+  const fallback = FALLBACK_VENDORS.find((vendor) => vendor.detect.test(text));
+  if (fallback) return fallback.name;
+  return text;
+}
+
 export function brandById(id) {
   return BRAND_MAP.get(id) || null;
 }

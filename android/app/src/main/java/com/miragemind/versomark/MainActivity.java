@@ -1,4 +1,4 @@
-package com.luokuan.watermark;
+package com.miragemind.versomark;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.UriPermission;
 import android.graphics.Color;
 import android.net.Uri;
@@ -47,7 +48,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_FOLDER_CHOOSER = 1002;
     private static final int REQUEST_EXPORT_FOLDER = 1003;
-    private static final String PREFERENCES_NAME = "luokuan-native";
+    private static final String PREFERENCES_NAME = "versomark-native";
     private static final String EXPORT_FOLDER_KEY = "export_folder_uri";
 
     private WebView webView;
@@ -179,7 +180,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        webView.addJavascriptInterface(new AndroidBridge(), "LuokuanAndroid");
+        webView.addJavascriptInterface(new AndroidBridge(), "VersoMarkAndroid");
         setContentView(webView);
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
     }
@@ -283,7 +284,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (webView == null) return;
                 webView.evaluateJavascript(
-                        "window.__luokuanAndroidFolderPicked && window.__luokuanAndroidFolderPicked("
+                        "window.__versomarkAndroidFolderPicked && window.__versomarkAndroidFolderPicked("
                                 + JSONObject.quote(json) + ")",
                         null
                 );
@@ -394,7 +395,7 @@ public class MainActivity extends Activity {
             return;
         }
         webView.evaluateJavascript(
-                "(function(){ if (window.__luokuanRequestExit) { return window.__luokuanRequestExit() ? 1 : 2; } return 0; })()",
+                "(function(){ if (window.__versomarkRequestExit) { return window.__versomarkRequestExit() ? 1 : 2; } return 0; })()",
                 value -> {
                     if ("0".equals(value) || "null".equals(value)) {
                         showNativeExitDialog();
@@ -418,7 +419,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (webView != null) {
             webView.setKeepScreenOn(false);
-            webView.removeJavascriptInterface("LuokuanAndroid");
+            webView.removeJavascriptInterface("VersoMarkAndroid");
             webView.destroy();
             webView = null;
         }
@@ -428,7 +429,7 @@ public class MainActivity extends Activity {
     private void sendExportFolderResult(String result) {
         if (webView == null) return;
         webView.evaluateJavascript(
-                "window.__luokuanAndroidExportFolderResult && window.__luokuanAndroidExportFolderResult("
+                "window.__versomarkAndroidExportFolderResult && window.__versomarkAndroidExportFolderResult("
                         + JSONObject.quote(result) + ")",
                 null
         );
@@ -498,7 +499,7 @@ public class MainActivity extends Activity {
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
         values.put(
                 MediaStore.MediaColumns.RELATIVE_PATH,
-                Environment.DIRECTORY_DOWNLOADS + "/落•款"
+                Environment.DIRECTORY_DOWNLOADS + "/VersoMark"
         );
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri inserted = getContentResolver().insert(
@@ -639,7 +640,7 @@ public class MainActivity extends Activity {
             values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
             values.put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/落•款"
+                    Environment.DIRECTORY_DOWNLOADS + "/VersoMark"
             );
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             inserted = getContentResolver().insert(
@@ -697,6 +698,16 @@ public class MainActivity extends Activity {
     }
 
     private class AndroidBridge {
+        @JavascriptInterface
+        public String getVersionName() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return info.versionName == null ? "" : info.versionName;
+            } catch (Exception error) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public void setExportActive(boolean active) {
             runOnUiThread(() -> {
@@ -806,7 +817,7 @@ public class MainActivity extends Activity {
                 directStreamMime = null;
                 final String message = folder
                         ? "已保存到所选文件夹/" + name
-                        : "已保存到 下载/落•款/" + name;
+                        : "已保存到 下载/VersoMark/" + name;
                 runOnUiThread(() -> Toast.makeText(
                         MainActivity.this,
                         message,
@@ -833,7 +844,7 @@ public class MainActivity extends Activity {
                         ? "application/octet-stream"
                         : mimeType;
                 try {
-                    exportStreamTemp = File.createTempFile("luokuan-export-", ".tmp", getCacheDir());
+                    exportStreamTemp = File.createTempFile("versomark-export-", ".tmp", getCacheDir());
                     exportStreamOutput = new FileOutputStream(exportStreamTemp);
                     exportStreamName = safeName;
                     exportStreamMime = mime;
@@ -890,8 +901,8 @@ public class MainActivity extends Activity {
                         return;
                     }
                     String message = folderFallback
-                            ? "所选文件夹不可写，已保存到 下载/落•款/" + name
-                            : "已保存到 " + (folderFallback ? "下载/落•款/" : exportTreeUri != null ? "所选文件夹/" : "下载/落•款/") + name;
+                            ? "所选文件夹不可写，已保存到 下载/VersoMark/" + name
+                            : "已保存到 " + (folderFallback ? "下载/VersoMark/" : exportTreeUri != null ? "所选文件夹/" : "下载/VersoMark/") + name;
                     Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
                 });
                 return success;
@@ -943,8 +954,8 @@ public class MainActivity extends Activity {
 
             if (writeToDownloads(bytes, safeName, mime)) {
                 final String message = folderFailed
-                        ? "所选文件夹不可写，已保存到 下载/落•款/" + safeName
-                        : "已保存到 下载/落•款/" + safeName;
+                        ? "所选文件夹不可写，已保存到 下载/VersoMark/" + safeName
+                        : "已保存到 下载/VersoMark/" + safeName;
                 runOnUiThread(() -> Toast.makeText(
                         MainActivity.this,
                         message,
@@ -1010,7 +1021,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openExternalUrl(String url) {
-            if (!"https://github.com/lk-wm/lk-wm.github.io".equals(url)) return;
+            if (!"https://github.com/VersoMark/VersoMark.github.io".equals(url)) return;
             runOnUiThread(() -> {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));

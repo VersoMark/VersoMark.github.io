@@ -22,7 +22,14 @@ import {
   syncLayoutWorkspace,
 } from './layout-workspace.js';
 import { SAMPLES } from './samples.js';
-import { BRANDS, LOGO_GROUPS, brandById, brandLogo, resolveLogo } from './logos.js';
+import {
+  BRANDS,
+  LOGO_GROUPS,
+  brandById,
+  brandLogo,
+  makeBrandName,
+  resolveLogo,
+} from './logos.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
 import {
   extraFieldId,
@@ -94,6 +101,7 @@ import {
 import {
   buildAddFieldModalHtml,
   buildAddLayoutModalHtml,
+  buildAffixStyleModalHtml,
   buildDeleteLayoutModalHtml,
   buildFieldStyleModalHtml,
   buildFontPickerModalHtml,
@@ -106,6 +114,18 @@ import { makeZipFromBlobs } from './zip.js';
 import { buildColorPickerModalHtml, mountColorPicker } from './color-picker.js';
 import { rgbToHex } from './color-models.js';
 import {
+  clearFieldDataOverride,
+  fieldAffixStyleConfig,
+  fieldContentSettings,
+  setFieldDataOverride,
+} from './text-items.js';
+import {
+  VIDEO_RESOLUTION_OPTIONS,
+  normalizeVideoResolution,
+  resolveVideoOutputResolution,
+  videoResolutionLabel,
+} from './video-output.js';
+import {
   decodeVideoPreview,
   detectHevcEncoderSupport,
   exportVideoWatermark,
@@ -113,7 +133,13 @@ import {
   isVideoFile,
   readVideoFrameRate,
 } from './video.js';
-import { clampNumber, dataUrlToBlob, escapeHtml as esc, formatSettingValue } from './util.js';
+import {
+  clampNumber,
+  dataUrlToBlob,
+  escapeHtml as esc,
+  formatSettingValue,
+  normalizeDateSeparator,
+} from './util.js';
 
 /* ------------------------------------------------------------------ */
 /* Constants and DOM                                                   */
@@ -125,7 +151,7 @@ const FORMATS = {
   webp: { mime: 'image/webp', ext: 'webp', label: 'WebP' },
 };
 const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
-const SOURCE_REPO_URL = 'https://github.com/lk-wm/lk-wm.github.io';
+const SOURCE_REPO_URL = 'https://github.com/VersoMark/VersoMark.github.io';
 const CALLIGRAPHY_FONT_URLS = {
   mashan: new URL('./assets/logo-fonts/MaShanZheng-Regular.ttf', import.meta.url).href,
   longcang: new URL('./assets/logo-fonts/LongCang-Regular.ttf', import.meta.url).href,
@@ -153,7 +179,9 @@ const MAX_USER_FONTS = 8;
 // The Android WebView build hides the marketing landing, sample photos and
 // brand block in the editor header while keeping the same watermark engine.
 const ANDROID_APP =
-  typeof window !== 'undefined' && window.__LUOKUAN_ANDROID__ === true;
+  typeof window !== 'undefined' && window.__VERSOMARK_ANDROID__ === true;
+const WEB_BUILD_VERSION =
+  typeof __WEB_BUILD_VERSION__ === 'string' ? __WEB_BUILD_VERSION__ : '';
 const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif|mp4|m4v|mov)$/i;
 const SUPPORTED_MIME = /^(image\/(jpeg|png|webp|avif|heic|heif)|video\/(mp4|quicktime|x-m4v))$/i;
 const FIELD_STYLE_TITLES = {
@@ -211,6 +239,7 @@ const dom = {
   exportFloatingCancel: $('#exportFloatingCancel'),
   exportAllLabel: $('#exportAllLabel'),
   exportFolderReset: $('#exportFolderReset'),
+  sidebarsToggle: $('#sidebarsToggle'),
   heroUpload: $('#heroUpload'),
   androidPick: $('#androidPick'),
   androidPickFolder: $('#androidPickFolder'),
@@ -263,6 +292,11 @@ const state = {
   historyIndex: -1,
   historyPending: false,
   historyRestoring: false,
+  modalConfigEdit: false,
+  fieldStyleSession: null,
+  affixStyleSession: null,
+  tokenStyleSession: null,
+  addFieldSession: null,
   userLogo: null,
   userLogoVersion: 0,
   customPatternAssets: new Map(),
@@ -289,6 +323,7 @@ const state = {
   configVersion: 0,
   zoom: 1,
   compare: false,
+  sidebarsHidden: false,
   decoded: null,
   queue: [],
   processing: false,
@@ -327,6 +362,9 @@ let saveTimer = 0;
 let hevcProbe = null;
 let videoPlanTimer = 0;
 let headerFolderRaf = 0;
+let headerWidthAnimationCount = 0;
+const headerWidthAnimations = new WeakMap();
+const headerWidthOverflow = new WeakMap();
 
 const exportKeepAlive = {
   active: false,
@@ -404,9 +442,231 @@ function formatDuration(seconds) {
   return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }
 
+function colorPickerPreviewIsLive() {
+  return Boolean(state.colorPickerSession) && state.modal?.type === 'color-picker';
+}
+
+function modalConfigEditIsLive() {
+  return state.modalConfigEdit === true;
+}
+
+function beginModalConfigEdit() {
+  if (state.modalConfigEdit) return;
+  // Commit whatever came before the field edit so undo has a clean baseline.
+  saveConfigNow();
+  state.modalConfigEdit = true;
+}
+
+function finishModalConfigEdit() {
+  if (!state.modalConfigEdit) return;
+  state.modalConfigEdit = false;
+  saveConfigNow();
+}
+
+function modalEditSessionActive() {
+  return Boolean(
+    state.fieldStyleSession ||
+      state.affixStyleSession ||
+      state.tokenStyleSession ||
+      state.addFieldSession,
+  );
+}
+
+function beginFieldStyleSession(key) {
+  if (state.fieldStyleSession) return;
+  const item = getSelected();
+  const meta = item?.meta || null;
+  state.fieldStyleSession = {
+    key,
+    itemId: item?.id || null,
+    meta,
+    overrides: meta?.fieldDataOverrides
+      ? JSON.parse(JSON.stringify(meta.fieldDataOverrides))
+      : null,
+    config: JSON.stringify(state.config),
+    history: Array.isArray(state.history) ? state.history.slice() : null,
+    historyIndex: state.historyIndex,
+    historyPending: state.historyPending,
+  };
+  state.affixStyleSession = null;
+}
+
+function restoreFieldStyleMeta(session) {
+  if (!session?.meta) return;
+  if (session.overrides) {
+    session.meta.fieldDataOverrides = JSON.parse(JSON.stringify(session.overrides));
+  } else {
+    delete session.meta.fieldDataOverrides;
+  }
+}
+
+function cancelFieldStyleSession() {
+  const session = state.fieldStyleSession;
+  if (!session) return;
+  state.fieldStyleSession = null;
+  state.affixStyleSession = null;
+  state.modalConfigEdit = false;
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  restoreFieldStyleMeta(session);
+  state.config = mergeConfig(JSON.parse(session.config));
+  if (session.history) {
+    state.history = session.history.slice();
+    state.historyIndex = session.historyIndex;
+    state.historyPending = session.historyPending;
+  }
+  state.configVersion += 1;
+  state.historyRestoring = true;
+  try {
+    saveConfigNow();
+  } finally {
+    state.historyRestoring = false;
+  }
+  syncCurrentHistorySnapshot();
+  updateHistoryUi();
+  schedulePreviewIfReady();
+}
+
+function commitFieldStyleSession() {
+  if (!state.fieldStyleSession) return;
+  finishModalConfigEdit();
+  state.fieldStyleSession = null;
+  state.affixStyleSession = null;
+  state.historyPending = false;
+  saveConfigNow();
+}
+
+function beginAffixStyleSession(fieldKey, side) {
+  if (state.affixStyleSession) return;
+  state.affixStyleSession = {
+    fieldKey,
+    side,
+    config: JSON.stringify(state.config),
+  };
+}
+
+function cancelAffixStyleSession() {
+  const session = state.affixStyleSession;
+  if (!session) return;
+  state.affixStyleSession = null;
+  state.modalConfigEdit = false;
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  state.config = mergeConfig(JSON.parse(session.config));
+  state.configVersion += 1;
+  state.historyRestoring = true;
+  try {
+    saveConfigNow();
+  } finally {
+    state.historyRestoring = false;
+  }
+  schedulePreviewIfReady();
+}
+
+function commitAffixStyleSession() {
+  if (!state.affixStyleSession) return;
+  finishModalConfigEdit();
+  state.affixStyleSession = null;
+  if (!state.fieldStyleSession) saveConfigNow();
+}
+
+function beginTokenStyleSession() {
+  if (state.tokenStyleSession) return;
+  state.tokenStyleSession = {
+    config: JSON.stringify(state.config),
+    history: Array.isArray(state.history) ? state.history.slice() : null,
+    historyIndex: state.historyIndex,
+    historyPending: state.historyPending,
+  };
+}
+
+function cancelTokenStyleSession() {
+  const session = state.tokenStyleSession;
+  if (!session) return;
+  state.tokenStyleSession = null;
+  state.modalConfigEdit = false;
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  state.config = mergeConfig(JSON.parse(session.config));
+  if (session.history) {
+    state.history = session.history.slice();
+    state.historyIndex = session.historyIndex;
+    state.historyPending = session.historyPending;
+  }
+  state.configVersion += 1;
+  state.historyRestoring = true;
+  try {
+    saveConfigNow();
+  } finally {
+    state.historyRestoring = false;
+  }
+  syncCurrentHistorySnapshot();
+  updateHistoryUi();
+  schedulePreviewIfReady();
+}
+
+function commitTokenStyleSession() {
+  if (!state.tokenStyleSession) return;
+  finishModalConfigEdit();
+  state.tokenStyleSession = null;
+  state.historyPending = false;
+  saveConfigNow();
+}
+
+function beginAddFieldSession() {
+  if (state.addFieldSession) return;
+  state.addFieldSession = {
+    config: JSON.stringify(state.config),
+    history: Array.isArray(state.history) ? state.history.slice() : null,
+    historyIndex: state.historyIndex,
+    historyPending: state.historyPending,
+  };
+}
+
+function cancelAddFieldSession() {
+  const session = state.addFieldSession;
+  if (!session) return;
+  state.addFieldSession = null;
+  state.modalConfigEdit = false;
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  state.config = mergeConfig(JSON.parse(session.config));
+  if (session.history) {
+    state.history = session.history.slice();
+    state.historyIndex = session.historyIndex;
+    state.historyPending = session.historyPending;
+  }
+  state.configVersion += 1;
+  state.historyRestoring = true;
+  try {
+    saveConfigNow();
+  } finally {
+    state.historyRestoring = false;
+  }
+  syncCurrentHistorySnapshot();
+  updateHistoryUi();
+  schedulePreviewIfReady();
+}
+
+function commitAddFieldSession() {
+  if (!state.addFieldSession) return;
+  finishModalConfigEdit();
+  state.addFieldSession = null;
+  state.historyPending = false;
+  saveConfigNow();
+}
+
 function saveConfigSoon() {
+  // Color swatch changes are a live preview until the user confirms. Keep
+  // them out of autosave and history: confirm records one final entry, cancel
+  // restores the baseline.
+  if (colorPickerPreviewIsLive()) return;
   syncLayoutWorkspace(state.config);
-  if (Array.isArray(state.history)) {
+  if (
+    !modalConfigEditIsLive() &&
+    !modalEditSessionActive() &&
+    Array.isArray(state.history)
+  ) {
     state.historyPending = true;
     updateHistoryUi();
   }
@@ -415,7 +675,9 @@ function saveConfigSoon() {
     saveTimer = 0;
     syncLayoutWorkspace(state.config);
     normalizeElementGroups(state.config);
-    recordConfigSnapshot();
+    if (!modalConfigEditIsLive() && !modalEditSessionActive()) {
+      recordConfigSnapshot();
+    }
     saveConfig(state.config);
   }, 180);
 }
@@ -435,6 +697,11 @@ function configSnapshot() {
   return JSON.stringify(state.config);
 }
 
+function syncCurrentHistorySnapshot() {
+  if (!Array.isArray(state.history) || state.historyIndex < 0) return;
+  state.history[state.historyIndex] = configSnapshot();
+}
+
 function initConfigHistory() {
   state.history = [configSnapshot()];
   state.historyIndex = 0;
@@ -443,6 +710,13 @@ function initConfigHistory() {
 }
 
 function recordConfigSnapshot() {
+  if (
+    colorPickerPreviewIsLive() ||
+    modalConfigEditIsLive() ||
+    modalEditSessionActive()
+  ) {
+    return;
+  }
   if (
     state.historyRestoring ||
     !Array.isArray(state.history) ||
@@ -488,6 +762,7 @@ function applyHistorySnapshot() {
     state.drag = null;
     state.boardSwitchBackup = null;
     saveConfigNow();
+    syncCurrentHistorySnapshot();
     renderInspector();
     syncDragUi();
     schedulePreviewIfReady();
@@ -536,6 +811,11 @@ function inkForPaper(paper) {
   const normalized = normalizeHex(paper, '#F3EEE4').toUpperCase();
   const preset = PALETTES.find((palette) => palette.paper === normalized);
   return { paper: normalized, ink: preset ? preset.ink : readableInk(normalized) };
+}
+
+function autoInkForConfig(config) {
+  const preset = PALETTES.find((candidate) => candidate.id === config.paperPreset);
+  return preset ? preset.ink : inkForPaper(config.paperColor).ink;
 }
 
 function setConfigPath(target, path, value) {
@@ -897,7 +1177,7 @@ function showExportTiming(totalMs, details = {}) {
     .map(([label, value]) => `${label} ${formatTimingSeconds(value)}`);
   const record = { totalMs: Math.round(totalMs), ...details };
   window.__lastExportTiming = record;
-  console.info('[落款导出耗时]', record);
+  console.info('[VersoMark 导出耗时]', record);
   showToast(
     `导出耗时 ${formatTimingSeconds(totalMs)}${parts.length ? `：${parts.join(' · ')}` : ''}`,
     'info',
@@ -951,14 +1231,27 @@ function loadCachedImage(url, cacheKey) {
 
 function resolveLogoRef(meta, config) {
   if (config.logo?.mode === 'text') {
-    const text = String(config.logo.text || '').trim();
+    const text = String(
+      config.logo.autoMake === true ? makeBrandName(meta?.make) : config.logo.text || '',
+    ).trim();
     if (!text) return null;
+    const weight = ['auto', '300', '400', '500', '600', '700'].includes(
+      String(config.logo.weight),
+    )
+      ? String(config.logo.weight)
+      : 'auto';
+    const color =
+      config.logo.colorFollow === false
+        ? normalizeHex(config.logo.color, config.inkColor || '#26231F')
+        : null;
     return {
       source: 'text',
       type: 'text',
       text,
       fontId: config.logo.font || 'mashan',
       fontFamily: resolveLogoFontFamily(config.logo.font, state.userFonts),
+      weight,
+      color,
       label: text,
       aspect: null,
       key: `text:${text}:${config.logo.font || 'mashan'}`,
@@ -1202,15 +1495,25 @@ function effectiveConfigForImage(image, meta, config) {
   return withRenderFonts(next);
 }
 
+function eachAffixStyle(config, callback) {
+  for (const affix of Object.values(config?.fieldAffixes || {})) {
+    for (const key of ['prefixStyle', 'suffixStyle']) {
+      if (affix?.[key] && typeof affix[key] === 'object') callback(affix[key]);
+    }
+  }
+}
+
 /** Ensures calligraphy and uploaded fonts selected per field are ready for canvas. */
 async function ensureFieldFontsLoaded(config) {
   if (typeof document === 'undefined' || !document.fonts) return;
   const fonts = new Set();
-  for (const style of Object.values(config.fieldStyles || {})) {
-    if (!style || style.fontFollow !== false || !style.font) continue;
+  const addStyleFont = (style) => {
+    if (!style || style.fontFollow === true || !style.font) return;
     if (style.font.startsWith('logo:')) fonts.add(style.font.slice(5));
     else if (style.font.startsWith('user:')) fonts.add(style.font);
-  }
+  };
+  for (const style of Object.values(config.fieldStyles || {})) addStyleFont(style);
+  eachAffixStyle(config, addStyleFont);
   await Promise.all([...fonts].map((fontId) => ensureLogoFontLoaded(fontId, 'Aa')));
 }
 
@@ -1234,6 +1537,9 @@ function buildWorkerFontAssets(renderConfig, logo) {
     if (!style || style.fontFollow !== false) continue;
     addFontId(style.font);
   }
+  eachAffixStyle(renderConfig, (style) => {
+    if (style.fontFollow === false) addFontId(style.font);
+  });
   if (logo?.type === 'text') {
     const fontId = logo.fontId || renderConfig.logo?.font || 'mashan';
     if (String(fontId).startsWith('user:')) userIds.add(String(fontId).slice(5));
@@ -1478,12 +1784,14 @@ function updateHeaderFolderLayout() {
   const header = document.querySelector('.site-header');
   const inner = header?.querySelector('.site-header-inner');
   const actions = header?.querySelector('.header-actions');
-  const brand = header?.querySelector('.brand');
+  const leftSide = header?.querySelector('.header-left');
   const reset = dom.exportFolderReset;
   if (!header || !inner || !actions || !reset) return;
 
   // Measure with the full label. The state is applied before the next paint,
   // so this does not flash the full label on a compact screen.
+  const wasCompact = header.classList.contains('is-folder-compact');
+  const resetWidthBefore = reset.getBoundingClientRect().width;
   header.classList.remove('is-folder-compact');
   if (!reset.getClientRects().length) return;
 
@@ -1491,22 +1799,75 @@ function updateHeaderFolderLayout() {
   const paddingRight = parseFloat(style.paddingRight) || 0;
   const contentRight = inner.getBoundingClientRect().right - paddingRight;
   const actionsRect = actions.getBoundingClientRect();
-  const brandRect = brand?.getBoundingClientRect();
-  const overlapWithBrand =
-    brandRect &&
-    brandRect.width > 0 &&
-    actionsRect.left < brandRect.right - 0.5;
-  const overflow = actionsRect.right > contentRight + 0.5 || overlapWithBrand;
+  const leftRect = leftSide?.getBoundingClientRect();
+  const overlapWithLeft =
+    leftRect &&
+    leftRect.width > 0 &&
+    actionsRect.left < leftRect.right - 0.5;
+  const overflow = actionsRect.right > contentRight + 0.5 || overlapWithLeft;
   if (overflow) header.classList.add('is-folder-compact');
+  if (wasCompact !== overflow && resetWidthBefore > 0) {
+    animateHeaderElementWidth(reset, resetWidthBefore);
+  }
 }
 
 function scheduleHeaderFolderLayout() {
   if (headerFolderRaf) return;
   headerFolderRaf = requestAnimationFrame(() => {
     headerFolderRaf = 0;
+    if (headerWidthAnimationCount > 0) return;
     updateHeaderFolderLayout();
     updateExportBlockingButtonPosition();
   });
+}
+
+function animateHeaderElementWidth(element, fromWidth) {
+  if (!element) return null;
+  const previous = headerWidthAnimations.get(element);
+  if (previous) previous.cancel();
+  const toWidth = element.getBoundingClientRect().width;
+  if (prefersReducedMotion() || Math.abs(toWidth - fromWidth) < 0.5) {
+    scheduleHeaderFolderLayout();
+    return null;
+  }
+  if (!headerWidthOverflow.has(element)) {
+    headerWidthOverflow.set(element, element.style.overflow);
+  }
+  element.style.overflow = 'hidden';
+  const animation = element.animate(
+    [{ width: `${fromWidth}px` }, { width: `${toWidth}px` }],
+    { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+  );
+  headerWidthAnimations.set(element, animation);
+  headerWidthAnimationCount += 1;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    headerWidthAnimationCount = Math.max(0, headerWidthAnimationCount - 1);
+    if (headerWidthAnimations.get(element) === animation) {
+      headerWidthAnimations.delete(element);
+      const original = headerWidthOverflow.get(element);
+      headerWidthOverflow.delete(element);
+      element.style.overflow = original ?? '';
+    }
+    scheduleHeaderFolderLayout();
+  };
+  animation.addEventListener('finish', cleanup, { once: true });
+  animation.addEventListener('cancel', cleanup, { once: true });
+  return animation;
+}
+
+function animateHeaderButtonWidth(button, mutate) {
+  if (!button) {
+    mutate();
+    return;
+  }
+  const previous = headerWidthAnimations.get(button);
+  const startWidth = button.getBoundingClientRect().width;
+  if (previous) previous.cancel();
+  mutate();
+  animateHeaderElementWidth(button, startWidth);
 }
 
 function prepareHeaderMotion() {
@@ -1561,7 +1922,11 @@ function renderExportControls() {
   else if (maskOnly && readyCount > 1) label = `导出 ${readyCount} 个遮罩`;
   else if (!maskOnly && readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
 
-  dom.exportAllLabel.textContent = label;
+  if (dom.exportAllLabel.textContent !== label) {
+    animateHeaderButtonWidth(dom.exportAllBtn, () => {
+      dom.exportAllLabel.textContent = label;
+    });
+  }
   dom.exportAllBtn.disabled = state.exporting ? false : loading || readyCount === 0;
   dom.exportAllBtn.title = state.exporting
     ? '取消导出'
@@ -1799,10 +2164,7 @@ function currentVideoOutputResolution() {
         ? state.preview.outputComp || state.preview.comp
         : null;
     const comp = previewComp || getComposition(item.meta, state.config);
-    return {
-      width: comp.canvasW + (comp.canvasW % 2),
-      height: comp.canvasH + (comp.canvasH % 2),
-    };
+    return resolveVideoOutputResolution(comp.canvasW, comp.canvasH, state.config.output);
   } catch {
     return null;
   }
@@ -1830,15 +2192,21 @@ function updateVideoOutputResolution() {
   if (resolution) node.textContent = `${resolution.width} × ${resolution.height}`;
 }
 
-function videoPlanKey(item, resolution, videoCodec) {
+function videoBitrateBps(output = state.config.output) {
+  return Math.round(
+    clampNumber(Number(output?.videoBitrate) || 12, 0.5, 100) * 1_000_000,
+  );
+}
+
+function videoPlanKey(item, resolution, videoCodec, bitrateBps) {
   return [
     item.id,
     item.file?.size ?? 0,
     item.file?.lastModified ?? 0,
     resolution.width,
     resolution.height,
-    Number(state.config.output.quality).toFixed(3),
     videoCodec,
+    bitrateBps,
   ].join('|');
 }
 
@@ -1869,11 +2237,12 @@ function updateVideoPlanUi() {
   const item = getSelected();
   const target = currentVideoOutputResolution();
   const requested = state.config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const bitrateBps = videoBitrateBps();
   if (!item || item.kind !== 'video' || !target || !state.videoPlan) {
     node.textContent = '检测中…';
     return;
   }
-  if (state.videoPlan.key !== videoPlanKey(item, target, requested)) {
+  if (state.videoPlan.key !== videoPlanKey(item, target, requested, bitrateBps)) {
     node.textContent = '检测中…';
     return;
   }
@@ -1904,7 +2273,8 @@ function scheduleVideoOutputPlan() {
     return;
   }
   const requested = state.config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
-  const key = videoPlanKey(item, target, requested);
+  const bitrateBps = videoBitrateBps();
+  const key = videoPlanKey(item, target, requested, bitrateBps);
   if (state.videoPlan?.key === key) return;
   const token = ++state.videoPlanToken;
   state.videoPlan = {
@@ -1914,6 +2284,7 @@ function scheduleVideoOutputPlan() {
     targetWidth: target.width,
     targetHeight: target.height,
     requestedVideoCodec: requested,
+    requestedBitrate: bitrateBps,
   };
   updateVideoPlanUi();
   window.clearTimeout(videoPlanTimer);
@@ -1928,6 +2299,7 @@ function scheduleVideoOutputPlan() {
         quality: state.config.output.quality,
         frameRate,
         videoCodec: requested,
+        bitrate: bitrateBps,
       });
       if (token !== state.videoPlanToken || getSelected() !== item || !state.images.includes(item)) {
         return;
@@ -1939,6 +2311,7 @@ function scheduleVideoOutputPlan() {
         targetWidth: target.width,
         targetHeight: target.height,
         requestedVideoCodec: requested,
+        requestedBitrate: bitrateBps,
       };
       updateVideoPlanUi();
     } catch (error) {
@@ -1951,6 +2324,7 @@ function scheduleVideoOutputPlan() {
         targetWidth: target.width,
         targetHeight: target.height,
         requestedVideoCodec: requested,
+        requestedBitrate: bitrateBps,
       };
       updateVideoPlanUi();
     }
@@ -1979,7 +2353,7 @@ function renderInspector() {
     state.previewSliderRefreshDeferred = true;
     return;
   }
-  if (state.customMenu) closeCustomMenu();
+  if (state.customMenu && state.customMenu.kind !== 'video-resolution') closeCustomMenu();
   const item = getSelected();
   if (item?.kind === 'video') {
     ensureHevcSupportDetected();
@@ -2080,7 +2454,13 @@ function applyMobileTab() {
   });
 }
 
+let inspectorCloseTimer = 0;
+
 function openInspectorDrawer() {
+  window.clearTimeout(inspectorCloseTimer);
+  inspectorCloseTimer = 0;
+  dom.inspector.classList.remove('is-closing');
+  dom.drawerScrim.classList.remove('is-closing');
   state.inspectorOpen = true;
   if (getSelected()?.kind === 'video') ensureHevcSupportDetected();
   dom.inspector.classList.add('is-open');
@@ -2092,12 +2472,22 @@ function openInspectorDrawer() {
 }
 
 function closeInspectorDrawer() {
+  if (!state.inspectorOpen) return;
   state.inspectorOpen = false;
-  dom.inspector.classList.remove('is-open');
+  window.clearTimeout(inspectorCloseTimer);
+  // The phone sheet and the rail both transition their real heights, so the
+  // classes must change immediately or the layout transition will not start
+  // until after the entrance/exit animation.
+  dom.inspector.classList.remove('is-open', 'is-closing');
   dom.workspace.classList.remove('sheet-open');
-  dom.drawerScrim.hidden = true;
+  dom.drawerScrim.classList.add('is-closing');
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   dom.toastRoot.classList.remove('above-sheet');
+  inspectorCloseTimer = window.setTimeout(() => {
+    inspectorCloseTimer = 0;
+    dom.drawerScrim.hidden = true;
+    dom.drawerScrim.classList.remove('is-closing');
+  }, prefersReducedMotion() ? 0 : 180);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2506,16 +2896,106 @@ function selectImage(id) {
   if (item.status === 'ready') schedulePreviewIfReady();
 }
 
+function imageRowById(id) {
+  return (
+    Array.from(dom.imageList.querySelectorAll('.image-item')).find(
+      (node) => node.dataset.id === id,
+    ) || null
+  );
+}
+
+function captureRailPositions() {
+  const positions = new Map();
+  for (const node of dom.imageList.querySelectorAll('.image-item[data-id]')) {
+    const rect = node.getBoundingClientRect();
+    positions.set(node.dataset.id, { left: rect.left, top: rect.top });
+  }
+  return positions;
+}
+
+function animateRailReorder(positions) {
+  if (!positions || prefersReducedMotion()) return;
+  for (const node of dom.imageList.querySelectorAll('.image-item[data-id]')) {
+    const previous = positions.get(node.dataset.id);
+    if (!previous) continue;
+    const current = node.getBoundingClientRect();
+    const dx = previous.left - current.left;
+    const dy = previous.top - current.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    node.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px)` },
+        { transform: 'translate(0, 0)' },
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+    );
+  }
+}
+
+function animateRemovedImageRow(row) {
+  if (!row || prefersReducedMotion()) return false;
+  const rect = row.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const background = getComputedStyle(row).backgroundColor;
+  const rail = row.closest('.rail');
+  const fallbackBackground = rail ? getComputedStyle(rail).backgroundColor : '#e8ecdf';
+  const ghost = row.cloneNode(true);
+  ghost.classList.add('image-remove-ghost');
+  ghost.removeAttribute('data-id');
+  ghost.removeAttribute('role');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.setAttribute('inert', '');
+  ghost.querySelector('.image-remove')?.remove();
+  ghost.querySelectorAll('button, a, input').forEach((element) => {
+    element.tabIndex = -1;
+  });
+  ghost.style.position = 'fixed';
+  ghost.style.left = `${rect.left}px`;
+  ghost.style.top = `${rect.top}px`;
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.margin = '0';
+  ghost.style.zIndex = '90';
+  ghost.style.pointerEvents = 'none';
+  ghost.style.overflow = 'hidden';
+  ghost.style.background =
+    background && background !== 'rgba(0, 0, 0, 0)'
+      ? background
+      : fallbackBackground;
+  document.body.appendChild(ghost);
+  ghost.animate(
+    [
+      { opacity: 1, transform: 'scale(1)' },
+      { opacity: 0, transform: 'scale(0.975)' },
+    ],
+    { duration: 180, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' },
+  );
+  window.setTimeout(() => ghost.remove(), 210);
+  return true;
+}
+
 function removeImage(id) {
   if (state.exporting) return;
   const index = state.images.findIndex((item) => item.id === id);
   if (index < 0) return;
   const item = state.images[index];
   const wasSelected = state.selectedId === id;
+  const animateRemoval = state.images.length > 1 && !prefersReducedMotion();
+  const positions = animateRemoval ? captureRailPositions() : null;
+  const ghosted = animateRemoval
+    ? animateRemovedImageRow(imageRowById(id))
+    : false;
+  const revokeItemUrls = () => {
+    safeRevokeUrl(item.url);
+    safeRevokeUrl(item.previewUrl);
+  };
+  if (ghosted) {
+    window.setTimeout(revokeItemUrls, 220);
+  } else {
+    revokeItemUrls();
+  }
 
   state.queue = state.queue.filter((queued) => queued !== item);
-  safeRevokeUrl(item.url);
-  safeRevokeUrl(item.previewUrl);
   state.images.splice(index, 1);
   if (!item.isSample) void deleteUserPhoto(item.id);
 
@@ -2547,6 +3027,7 @@ function removeImage(id) {
   }
 
   renderRail();
+  animateRailReorder(positions);
   renderStageChrome();
   if (selectionChanged) renderInspector();
   renderExportControls();
@@ -2647,8 +3128,8 @@ function changeLogoMode(mode) {
         config.logo.prevMode = mode;
       }
       if (mode === 'text') {
-        if (!String(config.logo.text || '').trim()) {
-          config.logo.text = getSelected()?.meta?.brandName || getSelected()?.meta?.vendorName || '落•款';
+        if (!config.logo.autoMake && !String(config.logo.text || '').trim()) {
+          config.logo.text = getSelected()?.meta?.brandName || getSelected()?.meta?.vendorName || 'VersoMark';
         }
         if (!config.logo.font) config.logo.font = 'mashan';
       }
@@ -2657,7 +3138,11 @@ function changeLogoMode(mode) {
     { rerender: true },
   );
   if (mode === 'text') {
-    void ensureLogoFontLoaded(state.config.logo.font, state.config.logo.text).then(() => {
+    const sampleText =
+      state.config.logo.autoMake === true
+        ? makeBrandName(getSelected()?.meta?.make)
+        : state.config.logo.text;
+    void ensureLogoFontLoaded(state.config.logo.font, sampleText).then(() => {
       if (getSelected()) schedulePreviewIfReady();
     });
   }
@@ -2730,6 +3215,7 @@ function fieldStyleKeyIsValid(key) {
 
 function styleValueForModal(key) {
   const current = state.config.fieldStyles?.[key] || {};
+  const item = getSelected();
   const globalInk =
     state.config.style === 'overlay'
       ? displayOverlayInk() || '#F7F1E6'
@@ -2740,9 +3226,12 @@ function styleValueForModal(key) {
       weight: current.weight === undefined ? 'auto' : current.weight,
       colorFollow: current.colorFollow !== false,
       color: current.color || globalInk,
+      opacity: Number.isFinite(Number(current.opacity)) ? clampNumber(Number(current.opacity), 0, 1) : 1,
+      vertical: Number.isFinite(Number(current.vertical)) ? clampNumber(Number(current.vertical), 0, 100) : 50,
       fontFollow: current.fontFollow !== false,
       font: current.font || '',
     },
+    content: fieldContentSettings(key, item?.meta || null, state.config),
     globalInk,
     globalFontId: state.config.typography?.fontId || 'mixed',
   };
@@ -2751,13 +3240,22 @@ function styleValueForModal(key) {
 function openFieldStyleModal(key, { replace = false } = {}) {
   if (state.exporting) return;
   if (!fieldStyleKeyIsValid(key)) return;
-  const { style, globalInk, globalFontId } = styleValueForModal(key);
+  finishModalConfigEdit();
+  if (!replace) {
+    saveConfigNow();
+    beginFieldStyleSession(key);
+  }
+  const { style, content, globalInk, globalFontId } = styleValueForModal(key);
+  const runs = fieldRunInfo(key);
   const html = buildFieldStyleModalHtml({
     title: fieldStyleTitle(key),
     style,
+    content,
+    verticalEnabled: runs.dataCanVertical,
     globalInk,
     globalFontId,
     userFonts: state.userFonts,
+    dateSeparator: key === 'date' ? normalizeDateSeparator(state.config.dateSeparator) : null,
   });
   if (replace && state.modal?.type === 'field-style') {
     replaceTopModal(html, { type: 'field-style', key });
@@ -2774,16 +3272,87 @@ function setFieldStyleValue(key, patch) {
   schedulePreviewIfReady();
 }
 
+function setFieldAffixValue(key, side, value) {
+  if (!['prefix', 'suffix'].includes(side)) return;
+  state.config.fieldAffixes = state.config.fieldAffixes || {};
+  state.config.fieldAffixes[key] = {
+    ...(state.config.fieldAffixes[key] || {}),
+    [side]: String(value ?? '').slice(0, 80),
+  };
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+}
+
+function syncDateSeparatorUi({ inputValue = null } = {}) {
+  if (state.modal?.type !== 'field-style' || state.modal.key !== 'date') return;
+  const separator = normalizeDateSeparator(state.config.dateSeparator);
+  const input = dom.modalRoot.querySelector('#dateSeparatorInput');
+  if (input && inputValue !== null && input.value !== inputValue) input.value = inputValue;
+  const preview = dom.modalRoot.querySelector('[data-date-separator-preview]');
+  if (preview) preview.textContent = `2026${separator}12${separator}23`;
+  for (const button of dom.modalRoot.querySelectorAll('[data-action="date-separator-quick"]')) {
+    const active = button.dataset.value === separator;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function setDateSeparator(value, { fromInput = false } = {}) {
+  if (state.modal?.type !== 'field-style' || state.modal.key !== 'date') return;
+  const separator = normalizeDateSeparator(value);
+  if (normalizeDateSeparator(state.config.dateSeparator) !== separator) {
+    state.config.dateSeparator = separator;
+    state.configVersion += 1;
+    saveConfigSoon();
+    schedulePreviewIfReady();
+  }
+  const content = fieldContentSettings('date', getSelected()?.meta || null, state.config);
+  setFieldContentInputValue(content.data);
+  syncDateSeparatorUi({ inputValue: fromInput ? null : separator });
+}
+
+function syncFieldContentUi() {
+  if (state.modal?.type !== 'field-style') return;
+  const key = state.modal.key;
+  if (!key) return;
+  const content = fieldContentSettings(key, getSelected()?.meta || null, state.config);
+  const stateNode = dom.modalRoot.querySelector('[data-field-content-state]');
+  if (stateNode) {
+    stateNode.textContent = content.hasOverride ? '当前照片已改写' : '当前照片识别值';
+  }
+  const reset = dom.modalRoot.querySelector('[data-action="field-content-reset"]');
+  if (reset) reset.disabled = !content.hasOverride;
+}
+
+function setFieldContentInputValue(value) {
+  const input = dom.modalRoot.querySelector('#fieldContentInput');
+  if (input && input.value !== value) input.value = value;
+}
+
+function resetFieldContent() {
+  if (state.modal?.type !== 'field-style') return;
+  const key = state.modal.key;
+  const meta = getSelected()?.meta;
+  if (!key || !meta) return;
+  clearFieldDataOverride(meta, key);
+  const content = fieldContentSettings(key, meta, state.config);
+  setFieldContentInputValue(content.data);
+  syncFieldContentUi();
+  schedulePreviewIfReady();
+}
+
 function syncFieldWeightUi(weight) {
   const segment = dom.modalRoot.querySelector('.field-weight-seg');
   if (!segment) return;
+  const target = weight === 'auto' ? 'auto' : String(weight);
   segment.querySelectorAll('.seg-btn').forEach((button) => {
-    const active = button.dataset.value === weight;
+    const active = button.dataset.value === target;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
   const label = dom.modalRoot.querySelector('[data-field-weight-value]');
-  if (label) label.textContent = weight === 'auto' ? '跟随默认' : weight;
+  if (label) label.textContent = target === 'auto' ? '跟随默认' : target;
 }
 
 function syncFieldFollowUi() {
@@ -2835,10 +3404,25 @@ function closeCustomMenu() {
   const active = state.customMenu;
   if (!active) return;
   active.abort.abort();
-  active.element.remove();
   active.trigger.classList.remove('is-open');
   active.trigger.setAttribute('aria-expanded', 'false');
   state.customMenu = null;
+  const menu = active.element;
+  if (!menu?.isConnected) return;
+  const remove = () => menu.remove();
+  if (prefersReducedMotion()) {
+    remove();
+    return;
+  }
+  menu.classList.add('is-closing');
+  let removed = false;
+  const finish = () => {
+    if (removed) return;
+    removed = true;
+    menu.remove();
+  };
+  menu.addEventListener('animationend', finish, { once: true });
+  window.setTimeout(finish, 160);
 }
 
 function applyBoardRatio(nextRatio) {
@@ -2933,14 +3517,106 @@ function openBoardRatioMenu(trigger) {
   window.addEventListener('resize', () => closeCustomMenu(), { signal });
 }
 
+function applyVideoResolution(nextResolution) {
+  if (!VIDEO_RESOLUTION_OPTIONS.some((option) => option.id === nextResolution)) return;
+  mutateConfig(
+    (config) => {
+      config.output = config.output || {};
+      config.output.videoResolution = normalizeVideoResolution(nextResolution);
+      if (
+        config.output.videoResolution === 'custom' &&
+        !(Number(config.output.videoLongEdge) > 0)
+      ) {
+        config.output.videoLongEdge = 1920;
+      }
+    },
+    { rerender: true },
+  );
+}
+
+function openVideoResolutionMenu(trigger) {
+  if (state.exporting) return;
+  if (state.customMenu?.trigger === trigger) {
+    closeCustomMenu();
+    return;
+  }
+  closeCustomMenu();
+  const current = normalizeVideoResolution(state.config.output.videoResolution);
+  const menu = document.createElement('div');
+  menu.className = 'custom-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', '视频分辨率');
+  menu.innerHTML = VIDEO_RESOLUTION_OPTIONS.map(
+    (option) => `
+      <button type="button" class="custom-select-option${option.id === current ? ' is-selected' : ''}" role="option" aria-selected="${option.id === current}" data-video-resolution-option="${esc(option.id)}">
+        <span>${esc(option.label)}</span>
+        ${option.id === current ? icon('check', 12) : ''}
+      </button>`,
+  ).join('');
+  document.body.appendChild(menu);
+  const abort = new AbortController();
+  const signal = abort.signal;
+  const position = () => {
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.max(rect.width, 210);
+    menu.style.width = `${width}px`;
+    const height = menu.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    let top = rect.bottom + 6;
+    if (top + height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - height - 6);
+    }
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  };
+  position();
+  trigger.classList.add('is-open');
+  trigger.setAttribute('aria-expanded', 'true');
+  state.customMenu = { element: menu, trigger, abort, kind: 'video-resolution' };
+  menu.addEventListener(
+    'click',
+    (event) => {
+      const option = event.target.closest('[data-video-resolution-option]');
+      if (!option) return;
+      const value = option.dataset.videoResolutionOption;
+      closeCustomMenu();
+      applyVideoResolution(value);
+    },
+    { signal },
+  );
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (menu.contains(event.target) || trigger.contains(event.target)) return;
+      closeCustomMenu();
+    },
+    { capture: true, signal },
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeCustomMenu();
+        trigger.focus();
+      }
+    },
+    { signal },
+  );
+  window.addEventListener('scroll', () => closeCustomMenu(), { capture: true, signal });
+  window.addEventListener('resize', () => closeCustomMenu(), { signal });
+}
+
 const COLOR_PICKER_LABELS = {
   paper: '纸张底色',
   font: '字体颜色',
   logo: '自定义标识颜色',
+  'logo-text': '文字标识颜色',
   'frame-inner': '内衬线颜色',
   'frame-outer': '外衬线颜色',
   field: '字段颜色',
   separator: '分隔符颜色',
+  affix: '前后缀颜色',
 };
 
 function updateColorSwatchButton(button, color) {
@@ -2950,8 +3626,19 @@ function updateColorSwatchButton(button, color) {
   button.style.setProperty('--swatch-color', hex);
 }
 
-function applyColorTarget(target, key, color, opener) {
+function applyColorTarget(target, key, color, opener, affixSide = null) {
   const hex = normalizeHex(color, '#000000').toUpperCase();
+  if (target === 'affix') {
+    if (!key || !affixSide) return;
+    setAffixStyleValue(key, affixSide, { color: hex, colorFollow: false });
+    updateColorSwatchButton(opener, hex);
+    const swatch = dom.modalRoot.querySelector('#affixColorInput');
+    updateColorSwatchButton(swatch, hex);
+    const modal = state.modalStack.find((entry) => entry.type === 'affix-style') || state.modal;
+    const code = modal?.element?.querySelector('[data-affix-color-code]');
+    if (code) code.textContent = hex;
+    return;
+  }
   if (target === 'separator') {
     const groupId = opener?.dataset.colorGroupId || '';
     const tokenId = opener?.dataset.colorTokenId || '';
@@ -2982,12 +3669,16 @@ function applyColorTarget(target, key, color, opener) {
     const { paper, ink } = inkForPaper(hex);
     config.paperPreset = 'custom';
     config.paperColor = paper;
-    config.inkColor = ink;
+    if (config.inkFollowPaper !== false) config.inkColor = ink;
   } else if (target === 'font') {
     config.inkColor = hex;
+    config.inkFollowPaper = false;
     if (config.style === 'overlay') config.overlay.tone = 'custom';
   } else if (target === 'logo') {
     config.logo.customColor = hex;
+  } else if (target === 'logo-text') {
+    config.logo.color = hex;
+    config.logo.colorFollow = false;
   } else if (target === 'frame-inner') {
     config.frame.innerLinerColor = hex;
   } else if (target === 'frame-outer') {
@@ -3004,17 +3695,26 @@ function applyColorTarget(target, key, color, opener) {
 function openColorPickerForButton(button) {
   if (!button || state.exporting) return;
   const target = button.dataset.colorTarget || 'paper';
-  const key = target === 'field' ? state.modal?.key || button.dataset.colorKey || null : null;
-  if (target === 'field' && !key) return;
+  const affixTarget = target === 'affix' ? affixStyleTargetFromModal() : null;
+  const key =
+    target === 'field'
+      ? state.modal?.key || button.dataset.colorKey || null
+      : affixTarget?.fieldKey || null;
+  if ((target === 'field' || target === 'affix') && !key) return;
   const initial = normalizeHex(button.dataset.colorCurrent, '#26231F');
   const label = COLOR_PICKER_LABELS[target] || '颜色';
   const model = state.colorPickerModel || 'hex';
+  // Commit any pending edit before the color transaction starts, so undo has
+  // a clean baseline and only the confirmed color is recorded afterwards.
+  finishModalConfigEdit();
+  saveConfigNow();
   state.colorPickerSession = {
     config: JSON.parse(JSON.stringify(state.config)),
     history: Array.isArray(state.history) ? state.history.slice() : null,
     historyIndex: state.historyIndex,
     historyPending: state.historyPending,
     target,
+    affixSide: affixTarget?.side || null,
   };
   let controller = null;
   openModal(
@@ -3030,6 +3730,11 @@ function openColorPickerForButton(button) {
           syncFieldFollowUi();
         } else if (target === 'separator') {
           syncSeparatorColorUi();
+        } else if (target === 'affix') {
+          const current = affixStyleTargetFromModal();
+          if (current) {
+            openAffixStyleModal(current.fieldKey, current.side, { replace: true });
+          }
         } else {
           renderInspector();
         }
@@ -3042,7 +3747,7 @@ function openColorPickerForButton(button) {
     initialColor: initial,
     model,
     label,
-    onChange: (hex) => applyColorTarget(target, key, hex, button),
+    onChange: (hex) => applyColorTarget(target, key, hex, button, affixTarget?.side || null),
     onModelChange: (nextModel) => {
       state.colorPickerModel = nextModel;
     },
@@ -3210,7 +3915,7 @@ function buildSeparatorStyleModalHtml(group, token) {
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-quiet" data-action="separator-style-reset">恢复默认</button>
-          <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+          <button type="button" class="btn btn-primary" data-action="separator-style-confirm">完成</button>
         </div>
       </div>
     </div>`;
@@ -3218,6 +3923,11 @@ function buildSeparatorStyleModalHtml(group, token) {
 
 function openSeparatorStyleModal(groupId, tokenId, { replace = false } = {}) {
   if (state.exporting) return;
+  finishModalConfigEdit();
+  if (!replace) {
+    saveConfigNow();
+    beginTokenStyleSession();
+  }
   const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
   const token = group?.tokens?.find(
     (entry) => entry.type === 'separator' && entry.id === tokenId,
@@ -3313,7 +4023,7 @@ function buildBreakStyleModalHtml(group, token) {
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-quiet" data-action="break-style-reset">恢复默认</button>
-          <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+          <button type="button" class="btn btn-primary" data-action="break-style-confirm">完成</button>
         </div>
       </div>
     </div>`;
@@ -3321,6 +4031,11 @@ function buildBreakStyleModalHtml(group, token) {
 
 function openBreakStyleModal(groupId, tokenId, { replace = false } = {}) {
   if (state.exporting) return;
+  finishModalConfigEdit();
+  if (!replace) {
+    saveConfigNow();
+    beginTokenStyleSession();
+  }
   const group = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
   const token = group?.tokens?.find(
     (entry) => entry.type === 'break' && entry.id === tokenId,
@@ -3397,6 +4112,7 @@ function cancelColorPicker() {
   } finally {
     state.historyRestoring = false;
   }
+  if (!modalEditSessionActive()) syncCurrentHistorySnapshot();
   updateHistoryUi();
   state.colorPickerSession = null;
   closeModal();
@@ -3502,14 +4218,196 @@ function startCanvasColorPick(controller) {
 function resetFieldStyle() {
   const key = state.modal?.key;
   if (!key) return;
+  let changed = false;
   if (state.config.fieldStyles && state.config.fieldStyles[key]) {
     delete state.config.fieldStyles[key];
-    state.configVersion += 1;
-    saveConfigNow();
-    schedulePreviewIfReady();
+    changed = true;
   }
+  if (state.config.fieldAffixes && state.config.fieldAffixes[key]) {
+    delete state.config.fieldAffixes[key];
+    changed = true;
+  }
+  if (key === 'date' && normalizeDateSeparator(state.config.dateSeparator) !== '.') {
+    state.config.dateSeparator = '.';
+    changed = true;
+  }
+  const meta = getSelected()?.meta;
+  const hadDataOverride = Boolean(
+    meta?.fieldDataOverrides &&
+      Object.prototype.hasOwnProperty.call(meta.fieldDataOverrides, key),
+  );
+  if (hadDataOverride) clearFieldDataOverride(meta, key);
+  if (changed) {
+    state.configVersion += 1;
+    saveConfigSoon();
+  }
+  if (changed || hadDataOverride) schedulePreviewIfReady();
   renderInspector();
   openFieldStyleModal(key, { replace: true });
+}
+
+function affixStyleTargetFromModal() {
+  if (state.modal?.type !== 'affix-style') return null;
+  const key = String(state.modal.key || '');
+  const split = key.lastIndexOf('::');
+  if (split < 0) return null;
+  const fieldKey = key.slice(0, split);
+  const side = key.slice(split + 2);
+  if (!fieldStyleKeyIsValid(fieldKey) || !['prefix', 'suffix'].includes(side)) return null;
+  return { fieldKey, side };
+}
+
+function fieldRunInfo(fieldKey) {
+  const dataStyle = state.config.fieldStyles?.[fieldKey] || {};
+  const dataSize = Number.isFinite(Number(dataStyle.size)) && Number(dataStyle.size) > 0
+    ? clampNumber(Number(dataStyle.size), 0.2, 5)
+    : 1;
+  const content = fieldContentSettings(fieldKey, getSelected()?.meta || null, state.config);
+  const prefixStyle = fieldAffixStyleConfig(fieldKey, 'prefix', state.config);
+  const suffixStyle = fieldAffixStyleConfig(fieldKey, 'suffix', state.config);
+  const prefixSize =
+    Number.isFinite(Number(prefixStyle.size)) && Number(prefixStyle.size) > 0
+      ? clampNumber(Number(prefixStyle.size), 0.2, 5)
+      : dataSize;
+  const suffixSize =
+    Number.isFinite(Number(suffixStyle.size)) && Number(suffixStyle.size) > 0
+      ? clampNumber(Number(suffixStyle.size), 0.2, 5)
+      : dataSize;
+  const dataPresent = Boolean(content.data);
+  const prefixPresent = dataPresent && Boolean(content.prefix);
+  const suffixPresent = dataPresent && Boolean(content.suffix);
+  const candidates = [];
+  if (dataPresent) candidates.push(dataSize);
+  if (prefixPresent) candidates.push(prefixSize);
+  if (suffixPresent) candidates.push(suffixSize);
+  const maxSize = candidates.length ? Math.max(...candidates) : dataSize;
+  const epsilon = 0.001;
+  return {
+    dataSize,
+    prefixSize,
+    suffixSize,
+    dataCanVertical: dataPresent && dataSize < maxSize - epsilon,
+    prefixCanVertical: prefixPresent && prefixSize < maxSize - epsilon,
+    suffixCanVertical: suffixPresent && suffixSize < maxSize - epsilon,
+  };
+}
+
+function syncVerticalUi(blockId, value) {
+  const block = state.modal?.element?.querySelector(`#${blockId}`);
+  if (!block) return;
+  const numeric = clampNumber(Number(value), 0, 100);
+  const percent = Math.round(numeric);
+  const label = block.querySelector(`[data-vertical-value="${blockId}"]`);
+  if (label) label.textContent = `${percent}%`;
+  const input = block.querySelector(`#${blockId}Input`);
+  if (input && String(input.value) !== String(percent)) input.value = String(percent);
+  block.querySelectorAll('.seg-btn').forEach((button) => {
+    const active = Number(button.dataset.value) === percent;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function syncVerticalControls() {
+  if (state.modal?.type === 'field-style') {
+    const runs = fieldRunInfo(state.modal.key);
+    const block = state.modal.element?.querySelector('#fieldVertical');
+    if (block) block.hidden = !runs.dataCanVertical;
+    return;
+  }
+  if (state.modal?.type === 'affix-style') {
+    const target = affixStyleTargetFromModal();
+    if (!target) return;
+    const runs = fieldRunInfo(target.fieldKey);
+    const block = state.modal.element?.querySelector('#affixVertical');
+    if (block) {
+      block.hidden =
+        target.side === 'prefix' ? !runs.prefixCanVertical : !runs.suffixCanVertical;
+    }
+  }
+}
+
+function styleValueForAffixModal(fieldKey, side) {
+  const data = styleValueForModal(fieldKey);
+  const runs = fieldRunInfo(fieldKey);
+  return {
+    title: fieldStyleTitle(fieldKey),
+    side,
+    style: fieldAffixStyleConfig(fieldKey, side, state.config),
+    fallback: data.style,
+    verticalEnabled: side === 'prefix' ? runs.prefixCanVertical : runs.suffixCanVertical,
+    globalInk: data.globalInk,
+    globalFontId: data.globalFontId,
+    userFonts: state.userFonts,
+  };
+}
+
+function openAffixStyleModal(fieldKey, side, { replace = false } = {}) {
+  if (state.exporting) return;
+  if (!fieldStyleKeyIsValid(fieldKey) || !['prefix', 'suffix'].includes(side)) return;
+  if (!replace) {
+    finishModalConfigEdit();
+    saveConfigNow();
+    beginAffixStyleSession(fieldKey, side);
+  }
+  const html = buildAffixStyleModalHtml(styleValueForAffixModal(fieldKey, side));
+  const key = `${fieldKey}::${side}`;
+  if (replace && state.modal?.type === 'affix-style') {
+    replaceTopModal(html, { type: 'affix-style', key });
+  } else {
+    openModal(html, { type: 'affix-style', key });
+  }
+}
+
+function syncFieldAffixStyleButtons() {
+  if (state.modal?.type !== 'field-style') return;
+  const key = state.modal.key;
+  const entry = state.config.fieldAffixes?.[key] || {};
+  for (const side of ['prefix', 'suffix']) {
+    const button = state.modal.element?.querySelector(
+      `[data-action="field-affix-style"][data-affix="${side}"]`,
+    );
+    if (!button) continue;
+    const style = entry[`${side}Style`];
+    button.classList.toggle(
+      'is-custom',
+      Boolean(style && typeof style === 'object' && Object.keys(style).length),
+    );
+  }
+}
+
+function setAffixStyleValue(fieldKey, side, patch) {
+  if (!fieldKey || !['prefix', 'suffix'].includes(side)) return;
+  state.config.fieldAffixes = state.config.fieldAffixes || {};
+  const entry = { ...(state.config.fieldAffixes[fieldKey] || {}) };
+  const prop = side === 'prefix' ? 'prefixStyle' : 'suffixStyle';
+  const next = { ...(entry[prop] || {}) };
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  if (Object.keys(next).length) entry[prop] = next;
+  else delete entry[prop];
+  if (Object.keys(entry).length) state.config.fieldAffixes[fieldKey] = entry;
+  else delete state.config.fieldAffixes[fieldKey];
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+}
+
+function clearAffixStyle(fieldKey, side) {
+  if (!fieldKey || !['prefix', 'suffix'].includes(side)) return;
+  const entry = state.config.fieldAffixes?.[fieldKey];
+  if (!entry) return;
+  const prop = side === 'prefix' ? 'prefixStyle' : 'suffixStyle';
+  if (!entry[prop]) return;
+  delete entry[prop];
+  if (!entry.prefix && !entry.suffix && !entry.prefixStyle && !entry.suffixStyle) {
+    delete state.config.fieldAffixes[fieldKey];
+  }
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
 }
 
 function openAddFieldsModal() {
@@ -3530,6 +4428,8 @@ function openAddFieldsModal() {
   } else {
     for (const field of state.config.extraFields || []) addedIds.add(field.id);
   }
+  saveConfigNow();
+  beginAddFieldSession();
   openModal(buildAddFieldModalHtml({ candidates, addedIds }), { type: 'add-field' });
 }
 
@@ -3710,19 +4610,30 @@ function currentPreviewGroupLayouts() {
 }
 
 function frameGroupLockSignature(layoutGroups) {
+  if (!Array.isArray(layoutGroups)) return '';
+  const groups = Array.isArray(state.config.elementGroups)
+    ? state.config.elementGroups
+    : [];
+  const hasSparse = groups.some((group) => group?.positionMode === 'sparse');
   if (
-    !Array.isArray(layoutGroups) ||
-    state.config.style !== 'frame' ||
-    state.config.frame?.kind !== 'full'
+    !hasSparse &&
+    (state.config.style !== 'frame' || state.config.frame?.kind !== 'full')
   ) {
     return '';
   }
   return layoutGroups
     .filter((entry) => entry && entry.id)
-    .map(
-      (entry) =>
-        `${entry.id}:${Number.isFinite(Number(entry.slackV)) && Number(entry.slackV) > 1 ? '1' : '0'}`,
-    )
+    .map((entry) => {
+      const group = groups.find((candidate) => candidate?.id === entry.id);
+      if (group?.positionMode === 'sparse') {
+        return `${entry.id}:s${entry.upright ? 'u' : 'r'}${
+          Number(entry.slackU) > 1 ? 'x' : 'X'
+        }${Number(entry.slackV) > 1 ? 'y' : 'Y'}`;
+      }
+      return `${entry.id}:${
+        Number.isFinite(Number(entry.slackV)) && Number(entry.slackV) > 1 ? '1' : '0'
+      }`;
+    })
     .join('|');
 }
 
@@ -3855,9 +4766,21 @@ function groupRotationForBand(side, rotation) {
   return 0;
 }
 
+function frameOppositeSide(zone) {
+  return zone === 'top'
+    ? 'bottom'
+    : zone === 'bottom'
+      ? 'top'
+      : zone === 'left'
+        ? 'right'
+        : 'left';
+}
+
 function groupSideCandidates(comp, style) {
-  if (style === 'frame' && comp?.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) {
-    return ['top', 'right', 'bottom', 'left'];
+  if (style === 'frame' && comp?.type === 'frame-full' && comp.bands) {
+    if (comp.fullMode === 'equal') return ['top', 'right', 'bottom', 'left'];
+    if (comp.fullMode === 'opposite') return [comp.zone, frameOppositeSide(comp.zone)];
+    return [];
   }
   if (style === 'board' && comp?.type === 'board' && comp.bands) {
     return ['top', 'right', 'bottom', 'left'].filter((side) => comp.bands[side]);
@@ -3879,10 +4802,17 @@ function groupBandCompForSide(comp, side) {
 }
 
 function groupBandSide(group, comp, style) {
-  if (style === 'frame' && comp?.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) {
-    return ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
-      ? group.frameSide
-      : comp.zone;
+  if (style === 'frame' && comp?.type === 'frame-full' && comp.bands) {
+    if (comp.fullMode === 'equal') {
+      return ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+        ? group.frameSide
+        : comp.zone;
+    }
+    if (comp.fullMode === 'opposite') {
+      const pair = [comp.zone, frameOppositeSide(comp.zone)];
+      return pair.includes(group.frameSide) ? group.frameSide : comp.zone;
+    }
+    return null;
   }
   if (style === 'board' && comp?.type === 'board' && comp.bands) {
     return comp.bands[group.boardSide] ? group.boardSide : comp.zone;
@@ -3968,7 +4898,12 @@ function setGroupDetached(groupId, detached) {
         group.rotation = Number.isFinite(rotationAngle) ? rotationAngle : 0;
         group.x = x;
         group.y = y;
-        if (side && style === 'frame' && comp.bands && comp.fullMode === 'equal') {
+        if (
+          side &&
+          style === 'frame' &&
+          comp.bands &&
+          (comp.fullMode === 'equal' || comp.fullMode === 'opposite')
+        ) {
           group.frameSide = side;
         }
         if (side && style === 'board' && comp.bands) {
@@ -4068,19 +5003,26 @@ function updateGroupPositionUi(groupId, { updateInputs = true } = {}) {
         ? 50
         : Number(group.frameY) || 0
       : Number(group.y) || 0;
+  const sparseAxis =
+    card.querySelector('.group-quick')?.dataset?.sparseAxis || '';
   card.classList.toggle('is-y-locked', yLocked);
   card.querySelectorAll('.quick-pos').forEach((button) => {
-    const active =
-      Math.abs(x - Number(button.dataset.x)) < 0.05 &&
-      Math.abs(y - Number(button.dataset.y)) < 0.05;
+    const active = sparseAxis
+      ? sparseAxis === 'x'
+        ? Math.abs(x - Number(button.dataset.x)) < 0.05
+        : Math.abs(y - Number(button.dataset.y)) < 0.05
+      : Math.abs(x - Number(button.dataset.x)) < 0.05 &&
+        Math.abs(y - Number(button.dataset.y)) < 0.05;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
   const coords = card.querySelector('.group-coordinates');
   if (coords) {
-    coords.textContent = yLocked
-      ? `X ${formatGroupPosition(x)}%`
-      : `X ${formatGroupPosition(x)}% · Y ${formatGroupPosition(y)}%`;
+    coords.textContent = sparseAxis
+      ? `${sparseAxis === 'x' ? 'X' : 'Y'} ${formatGroupPosition(sparseAxis === 'x' ? x : y)}%`
+      : yLocked
+        ? `X ${formatGroupPosition(x)}%`
+        : `X ${formatGroupPosition(x)}% · Y ${formatGroupPosition(y)}%`;
   }
   if (updateInputs) {
     card.querySelectorAll('.group-percent-input').forEach((input) => {
@@ -4140,6 +5082,8 @@ function addElementGroup() {
         rotation: 0,
         rotationMode: 'follow',
         align: 'left',
+        positionMode: 'compact',
+        sparseAlign: 'between',
         collapsed: false,
         hidden: false,
         detached: false,
@@ -4220,6 +5164,79 @@ function openApplyPresetModal(id) {
         </div>
       </div>
     </div>`, { type: 'apply-preset-confirm', key: preset.id });
+}
+
+function openRenamePresetModal(id) {
+  const preset = state.userPresets.find((candidate) => candidate.id === id);
+  if (!preset) return;
+  openModal(`
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="renamePresetTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">RENAME PRESET</div>
+            <h2 id="renamePresetTitle">重命名预设</h2>
+            <p>只修改预设名称，不会改变预设内容和顺序。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body">
+          <label class="field-row" for="presetRenameInput">新名称</label>
+          <input id="presetRenameInput" class="text-input" type="text" maxlength="40" value="${esc(preset.name)}" data-autofocus data-preset-id="${esc(preset.id)}" autocomplete="off" spellcheck="false">
+          <p class="help">最多 40 个字符；不能与其他预设同名。</p>
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">原名：${esc(preset.name)}</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-rename-preset" data-value="${esc(preset.id)}">保存名称</button>
+          </div>
+        </div>
+      </div>
+    </div>`, { type: 'rename-preset', key: preset.id });
+  const input = dom.modalRoot.querySelector('#presetRenameInput');
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+async function renamePresetFromModal(id) {
+  const preset = state.userPresets.find((candidate) => candidate.id === id);
+  if (!preset) return;
+  const input = dom.modalRoot.querySelector('#presetRenameInput');
+  const name = String(input?.value || '').trim().slice(0, 40);
+  if (!name) {
+    showToast('请输入新的预设名称', 'info');
+    input?.focus();
+    return;
+  }
+  if (name === preset.name) {
+    closeModal();
+    return;
+  }
+  if (
+    state.userPresets.some(
+      (candidate) =>
+        candidate.id !== id && candidate.name.trim().toLowerCase() === name.toLowerCase(),
+    )
+  ) {
+    showToast('已有同名预设，请换一个名称', 'info', 3200);
+    input?.focus();
+    return;
+  }
+  const record = { ...preset, name };
+  const saved = await saveUserPreset(record);
+  if (!saved) {
+    showToast('重命名失败，请稍后再试', 'error', 4200);
+    return;
+  }
+  state.userPresets = state.userPresets.map((candidate) =>
+    candidate.id === id ? record : candidate,
+  );
+  closeModal();
+  if (state.modal?.type === 'presets') renderPresetModal();
+  showToast(`已重命名为「${name}」`, 'success');
 }
 
 function openDeletePresetModal(id) {
@@ -4551,6 +5568,9 @@ function handleInspectorClick(event) {
     case 'board-ratio-menu':
       openBoardRatioMenu(target);
       break;
+    case 'video-resolution-menu':
+      openVideoResolutionMenu(target);
+      break;
     case 'edit-separator-style':
       openSeparatorStyleModal(target.dataset.groupId, target.dataset.value);
       break;
@@ -4584,7 +5604,9 @@ function handleInspectorClick(event) {
               const blur = PALETTES.find((palette) => palette.id === 'blur');
               config.paperPreset = 'blur';
               config.paperColor = blur?.paper || '#2F3531';
-              config.inkColor = blur?.ink || '#F7F1E6';
+              if (config.inkFollowPaper !== false) {
+                config.inkColor = blur?.ink || '#F7F1E6';
+              }
             }
           }
           if (leavingBoard && state.boardSwitchBackup) {
@@ -4593,11 +5615,11 @@ function handleInspectorClick(event) {
               backup.paperPreset === 'ivory' &&
               config.paperPreset === 'blur' &&
               config.paperColor === '#2F3531' &&
-              config.inkColor === '#F7F1E6'
+              (config.inkFollowPaper === false || config.inkColor === '#F7F1E6')
             ) {
               config.paperPreset = backup.paperPreset;
               config.paperColor = backup.paperColor;
-              config.inkColor = backup.inkColor;
+              if (config.inkFollowPaper !== false) config.inkColor = backup.inkColor;
             }
           }
         }, { rerender: true });
@@ -4619,7 +5641,7 @@ function handleInspectorClick(event) {
       }
       break;
     case 'frame-full-mode':
-      if (value === 'equal' || value === 'weighted') {
+      if (value === 'equal' || value === 'opposite' || value === 'weighted') {
         mutateConfig((config) => {
           config.frame.fullMode = value;
         }, { rerender: true });
@@ -4679,22 +5701,8 @@ function handleInspectorClick(event) {
       state.fontUploadTarget = 'typography';
       dom.fontInput.click();
       break;
-    case 'upload-logo-font':
-      state.fontUploadTarget = 'logo';
-      dom.fontInput.click();
-      break;
     case 'remove-font':
       openRemoveFontModal(value);
-      break;
-    case 'font-color-auto':
-      mutateConfig((config) => {
-        if (config.style === 'overlay') {
-          config.overlay.tone = 'auto';
-        } else {
-          const preset = PALETTES.find((candidate) => candidate.id === config.paperPreset);
-          config.inkColor = preset ? preset.ink : inkForPaper(config.paperColor).ink;
-        }
-      }, { rerender: true });
       break;
     case 'logo-mode':
       if (['auto', 'library', 'upload', 'text', 'none'].includes(value)) changeLogoMode(value);
@@ -4703,6 +5711,13 @@ function handleInspectorClick(event) {
       if (['auto', 'color', 'mono', 'custom'].includes(value)) {
         mutateConfig((config) => {
           config.logo.variant = value;
+        }, { rerender: true });
+      }
+      break;
+    case 'logo-weight':
+      if (['auto', '300', '400', '500', '600', '700'].includes(value)) {
+        mutateConfig((config) => {
+          config.logo.weight = value;
         }, { rerender: true });
       }
       break;
@@ -4759,6 +5774,24 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    case 'group-position-mode':
+      if (value === 'compact' || value === 'sparse') {
+        const groupId = target.dataset.groupId;
+        mutateConfig((config) => {
+          const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+          if (group) group.positionMode = value;
+        }, { rerender: true });
+      }
+      break;
+    case 'group-sparse-align':
+      if (value === 'between' || value === 'around') {
+        const groupId = target.dataset.groupId;
+        mutateConfig((config) => {
+          const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
+          if (group) group.sparseAlign = value;
+        }, { rerender: true });
+      }
+      break;
     case 'group-orientation':
       if (['horizontal', 'vertical'].includes(value)) {
         const groupId = target.dataset.groupId;
@@ -4808,11 +5841,30 @@ function handleInspectorClick(event) {
       break;
     case 'toggle-group-collapse': {
       const groupId = target.dataset.value;
+      const current = (state.config.elementGroups || []).find((entry) => entry.id === groupId);
+      if (!current) break;
+      const collapsed = current.collapsed !== true;
+      const card = target.closest('.group-card');
       mutateConfig((config) => {
         const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
-        if (!group) return;
-        group.collapsed = group.collapsed !== true;
-      }, { rerender: true, preview: false });
+        if (group) group.collapsed = collapsed;
+      }, { rerender: !card, preview: false });
+      if (card) {
+        card.classList.toggle('is-collapsed', collapsed);
+        const body = card.querySelector('.group-card-body');
+        if (body) body.toggleAttribute('inert', collapsed);
+        target.setAttribute('aria-expanded', String(!collapsed));
+        target.title = collapsed ? '展开元素组' : '折叠元素组';
+        const groupName =
+          current.name ||
+          card.querySelector('.group-card-title b')?.textContent?.trim() ||
+          (groupId === 'main' ? '主元素组' : '元素组');
+        target.setAttribute(
+          'aria-label',
+          `${collapsed ? '展开' : '折叠'} ${groupName}`,
+        );
+        updateHistoryUi();
+      }
       break;
     }
     case 'toggle-group-hidden': {
@@ -4850,9 +5902,24 @@ function handleInspectorClick(event) {
         const y = Number(target.dataset.y);
         const previewBox = groupId ? findPreviewGroupBox(groupId) : null;
         if (groupId && Number.isFinite(x) && Number.isFinite(y)) {
+          const sparseAxis = target.dataset.sparseAxis || '';
           mutateConfig((config) => {
             const group = (config.elementGroups || []).find((entry) => entry.id === groupId);
             if (!group) return;
+            if (group.positionMode === 'sparse' && sparseAxis === 'x') {
+              group.x = clamp(x, 0, 100);
+              return;
+            }
+            if (group.positionMode === 'sparse' && sparseAxis === 'y') {
+              if (config.style === 'frame' && group.detached !== true) {
+                if (!isFrameGroupYLocked(group, previewBox)) {
+                  group.frameY = clamp(y, 0, 100);
+                }
+              } else {
+                group.y = clamp(y, 0, 100);
+              }
+              return;
+            }
             group.x = clamp(x, 0, 100);
             if (config.style === 'frame' && group.detached !== true) {
               if (!isFrameGroupYLocked(group, previewBox)) {
@@ -4903,7 +5970,7 @@ function handleInspectorClick(event) {
         mutateConfig((config) => {
           config.paperPreset = palette.id;
           config.paperColor = palette.paper;
-          config.inkColor = palette.ink;
+          if (config.inkFollowPaper !== false) config.inkColor = palette.ink;
         }, { rerender: true });
       }
       break;
@@ -4997,6 +6064,20 @@ function handleInspectorClick(event) {
         applyMobileTab();
         const scroller = dom.inspectorContent.querySelector('.inspector-scroll');
         if (scroller) scroller.scrollTop = 0;
+        const activeSection = dom.inspectorContent.querySelector(
+          `.panel-section[data-section="${value}"]:not(.is-mobile-hidden)`,
+        );
+        if (activeSection) {
+          activeSection.classList.remove('is-tab-entering');
+          // Restart the short entrance when moving between tabs.
+          void activeSection.offsetWidth;
+          activeSection.classList.add('is-tab-entering');
+          activeSection.addEventListener(
+            'animationend',
+            () => activeSection.classList.remove('is-tab-entering'),
+            { once: true },
+          );
+        }
       }
       break;
     case 'jump-section': {
@@ -5128,8 +6209,14 @@ function handleInspectorInput(event) {
   if (input.dataset.config) {
     const path = input.dataset.config;
     const format = input.dataset.format || 'int';
-    const value = Number(input.value);
+    let value = Number(input.value);
     if (!Number.isFinite(value)) return;
+    if (path === 'output.videoLongEdge') {
+      value = Math.round(Math.min(7680, Math.max(240, value)));
+      input.value = String(value);
+    } else if (path === 'output.videoBitrate') {
+      value = Math.min(100, Math.max(0.5, value));
+    }
     setConfigPath(state.config, path, value);
     input.classList.remove('is-out-of-range');
     const section = input.closest('.panel-section');
@@ -5148,6 +6235,14 @@ function handleInspectorInput(event) {
             : FORMATS[state.config.output.format].label;
           hint.textContent = `${label} · ${formatSettingValue('quality', value)}%`;
         }
+      }
+    } else if (path === 'output.videoBitrate') {
+      const hint = section?.querySelector('.section-hint');
+      if (hint) {
+        const codec = state.config.output.videoCodec === 'hevc' ? 'H.265' : 'H.264';
+        hint.textContent = `${codec} · ${videoResolutionLabel(
+          state.config.output.videoResolution,
+        )} · ${formatSettingValue('mbps', value)}`;
       }
     }
     state.configVersion += 1;
@@ -5173,6 +6268,7 @@ function handleInspectorInput(event) {
   }
 
   if (input.id === 'logoTextInput') {
+    if (state.config.logo.autoMake === true) return;
     const text = input.value.slice(0, 40);
     if (input.value !== text) input.value = text;
     state.config.logo.text = text;
@@ -5208,6 +6304,9 @@ function handleInspectorInput(event) {
   if (input.id === 'fontColorInput') {
     const color = normalizeHex(input.value, '#26231F').toUpperCase();
     state.config.inkColor = color;
+    state.config.inkFollowPaper = false;
+    const followInput = dom.inspectorContent.querySelector('#inkFollowPaperInput');
+    if (followInput) followInput.checked = false;
     // Choosing a custom colour on the overlay switches it out of auto/light/dark.
     if (state.config.style === 'overlay') {
       state.config.overlay.tone = 'custom';
@@ -5226,14 +6325,16 @@ function handleInspectorInput(event) {
     const { paper, ink } = inkForPaper(input.value);
     state.config.paperPreset = 'custom';
     state.config.paperColor = paper;
-    state.config.inkColor = ink;
     const code = input.closest('.custom-color-row')?.querySelector('code');
     if (code) code.textContent = paper;
-    // Changing the paper resets the ink; keep the font colour swatch in sync.
-    const fontColorInput = dom.inspectorContent.querySelector('#fontColorInput');
-    if (fontColorInput) fontColorInput.value = ink.toLowerCase();
-    const fontCode = dom.inspectorContent.querySelector('.font-color-row code');
-    if (fontCode) fontCode.textContent = ink;
+    if (state.config.inkFollowPaper !== false) {
+      state.config.inkColor = ink;
+      // The automatic ink changed; keep the font colour swatch in sync.
+      const fontColorInput = dom.inspectorContent.querySelector('#fontColorInput');
+      if (fontColorInput) fontColorInput.value = ink.toLowerCase();
+      const fontCode = dom.inspectorContent.querySelector('.font-color-row code');
+      if (fontCode) fontCode.textContent = ink;
+    }
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
@@ -5248,12 +6349,48 @@ function handleInspectorChange(event) {
     setGroupDetached(input.dataset.groupDetach, input.checked);
     return;
   }
+  if (input instanceof HTMLInputElement && input.id === 'inkFollowPaperInput') {
+    const follow = input.checked;
+    mutateConfig(
+      (config) => {
+        config.inkFollowPaper = follow;
+        if (follow) config.inkColor = autoInkForConfig(config);
+      },
+      { rerender: true },
+    );
+    return;
+  }
   if (
     input.id === 'paperColorInput' ||
     input.id === 'fontColorInput' ||
     input.id === 'logoCustomColorInput'
   ) {
     renderInspector();
+    return;
+  }
+  if (input.id === 'logoColorFollowInput') {
+    const follow = input.checked;
+    mutateConfig(
+      (config) => {
+        config.logo.colorFollow = follow;
+        if (!follow && !config.logo.color) {
+          config.logo.color = normalizeHex(
+            state.inspectorInk || config.inkColor,
+            '#26231F',
+          );
+        }
+      },
+      { rerender: true },
+    );
+    return;
+  }
+  if (input.id === 'logoAutoMakeInput') {
+    mutateConfig(
+      (config) => {
+        config.logo.autoMake = input.checked;
+      },
+      { rerender: true },
+    );
     return;
   }
   if (input.id === 'logoTextInput') {
@@ -5310,6 +6447,47 @@ function handleModalInput(event) {
   const input = event.target;
   if (!(input instanceof HTMLInputElement)) return;
 
+  if (state.modal?.type === 'affix-style' && input.id === 'affixSizeInput') {
+    const target = affixStyleTargetFromModal();
+    if (!target) return;
+    const size = clampNumber(Number(input.value) / 100, 0.2, 5);
+    setAffixStyleValue(target.fieldKey, target.side, { size });
+    const label = dom.modalRoot.querySelector('[data-affix-size-value]');
+    if (label) label.textContent = `${Math.round(size * 100)}%`;
+    syncVerticalControls();
+    return;
+  }
+
+  if (state.modal?.type === 'field-style' && input.id === 'dateSeparatorInput') {
+    setDateSeparator(input.value, { fromInput: true });
+    return;
+  }
+
+  if (state.modal?.type === 'field-style' && input.id === 'fieldContentInput') {
+    const key = state.modal.key;
+    const meta = getSelected()?.meta;
+    if (!key || !meta) return;
+    setFieldDataOverride(meta, key, input.value);
+    syncFieldContentUi();
+    syncVerticalControls();
+    schedulePreviewIfReady();
+    return;
+  }
+
+  if (
+    state.modal?.type === 'field-style' &&
+    (input.id === 'fieldPrefixInput' || input.id === 'fieldSuffixInput')
+  ) {
+    if (!state.modal.key) return;
+    setFieldAffixValue(
+      state.modal.key,
+      input.id === 'fieldPrefixInput' ? 'prefix' : 'suffix',
+      input.value,
+    );
+    syncVerticalControls();
+    return;
+  }
+
   if (input.id === 'addFieldSearch') {
     filterAddFieldRows(input.value);
     return;
@@ -5327,6 +6505,40 @@ function handleModalInput(event) {
     return;
   }
 
+  if (state.modal?.type === 'field-style' && input.id === 'fieldOpacityInput') {
+    const opacity = clampNumber(Number(input.value) / 100, 0, 1);
+    setFieldStyleValue(state.modal.key, { opacity });
+    const label = dom.modalRoot.querySelector('[data-field-opacity-value]');
+    if (label) label.textContent = `${Math.round(opacity * 100)}%`;
+    return;
+  }
+
+  if (state.modal?.type === 'field-style' && input.id === 'fieldVerticalInput') {
+    const vertical = clampNumber(Number(input.value), 0, 100);
+    setFieldStyleValue(state.modal.key, { vertical });
+    syncVerticalUi('fieldVertical', vertical);
+    return;
+  }
+
+  if (state.modal?.type === 'affix-style' && input.id === 'affixOpacityInput') {
+    const target = affixStyleTargetFromModal();
+    if (!target) return;
+    const opacity = clampNumber(Number(input.value) / 100, 0, 1);
+    setAffixStyleValue(target.fieldKey, target.side, { opacity });
+    const label = dom.modalRoot.querySelector('[data-affix-opacity-value]');
+    if (label) label.textContent = `${Math.round(opacity * 100)}%`;
+    return;
+  }
+
+  if (state.modal?.type === 'affix-style' && input.id === 'affixVerticalInput') {
+    const target = affixStyleTargetFromModal();
+    if (!target) return;
+    const vertical = clampNumber(Number(input.value), 0, 100);
+    setAffixStyleValue(target.fieldKey, target.side, { vertical });
+    syncVerticalUi('affixVertical', vertical);
+    return;
+  }
+
   const key = state.modal?.key;
   if (!key) return;
 
@@ -5335,6 +6547,7 @@ function handleModalInput(event) {
     setFieldStyleValue(key, { size });
     const label = dom.modalRoot.querySelector('[data-field-size-value]');
     if (label) label.textContent = `${Math.round(size * 100)}%`;
+    syncVerticalControls();
     return;
   }
 
@@ -5348,10 +6561,98 @@ function handleModalInput(event) {
   }
 }
 
+function isModalConfigEditInput(input) {
+  if (!(input instanceof HTMLInputElement)) return false;
+  if (state.modal?.type === 'separator-style' && input.dataset.separatorProp) return true;
+  if (state.modal?.type === 'break-style' && input.dataset.breakProp) return true;
+  if (
+    state.modal?.type === 'field-style' &&
+    (input.id === 'dateSeparatorInput' ||
+      input.id === 'fieldPrefixInput' ||
+      input.id === 'fieldSuffixInput' ||
+      input.id === 'fieldSizeInput' ||
+      input.id === 'fieldOpacityInput' ||
+      input.id === 'fieldVerticalInput')
+  ) {
+    return true;
+  }
+  if (
+    state.modal?.type === 'affix-style' &&
+    (input.id === 'affixSizeInput' ||
+      input.id === 'affixOpacityInput' ||
+      input.id === 'affixVerticalInput')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function handleModalFocusIn(event) {
+  if (isModalConfigEditInput(event.target)) beginModalConfigEdit();
+}
+
+function handleModalFocusOut(event) {
+  if (isModalConfigEditInput(event.target)) finishModalConfigEdit();
+}
+
 function handleModalChange(event) {
   if (state.exporting) return;
+  if (isModalConfigEditInput(event.target)) {
+    finishModalConfigEdit();
+    return;
+  }
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
+  if (
+    state.modal?.type === 'affix-style' &&
+    (input.id === 'affixFontFollow' ||
+      input.id === 'affixColorFollow' ||
+      input.id === 'affixSizeFollow' ||
+      input.id === 'affixOpacityFollow')
+  ) {
+    const target = affixStyleTargetFromModal();
+    if (!target) return;
+    if (input.id === 'affixFontFollow') {
+      if (input.checked) {
+        setAffixStyleValue(target.fieldKey, target.side, { fontFollow: true });
+      } else {
+        setAffixStyleValue(target.fieldKey, target.side, {
+          fontFollow: false,
+          font: currentFieldFontValue(target.fieldKey),
+        });
+      }
+    } else if (input.id === 'affixSizeFollow') {
+      if (input.checked) {
+        setAffixStyleValue(target.fieldKey, target.side, { size: undefined });
+      } else {
+        const data = styleValueForModal(target.fieldKey);
+        setAffixStyleValue(target.fieldKey, target.side, { size: data.style.size });
+      }
+    } else if (input.id === 'affixOpacityFollow') {
+      if (input.checked) {
+        setAffixStyleValue(target.fieldKey, target.side, { opacity: undefined });
+      } else {
+        const data = styleValueForModal(target.fieldKey);
+        setAffixStyleValue(target.fieldKey, target.side, {
+          opacity: data.style.opacity,
+        });
+      }
+    } else if (input.checked) {
+      setAffixStyleValue(target.fieldKey, target.side, { colorFollow: true });
+    } else {
+      const data = styleValueForModal(target.fieldKey);
+      const color =
+        data.style.colorFollow === false && data.style.color
+          ? data.style.color
+          : data.globalInk;
+      setAffixStyleValue(target.fieldKey, target.side, {
+        colorFollow: false,
+        color,
+      });
+    }
+    openAffixStyleModal(target.fieldKey, target.side, { replace: true });
+    return;
+  }
   if (input.id === 'fieldFontFollow' && state.modal?.key) {
     const key = state.modal.key;
     if (input.checked) {
@@ -5923,6 +7224,27 @@ function newPresetId() {
   return `preset-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function configUsesUploadLogo(config) {
+  const usesUpload = (layer) => layer?.logo?.mode === 'upload';
+  return (
+    usesUpload(config) ||
+    usesUpload(config?.singleLayout) ||
+    (Array.isArray(config?.multiLayouts) ? config.multiLayouts : []).some(usesUpload)
+  );
+}
+
+function currentLogoAsset() {
+  if (!state.userLogo?.dataUrl) return null;
+  const aspect = Number(state.userLogo.aspect);
+  if (!Number.isFinite(aspect) || aspect <= 0) return null;
+  return {
+    dataUrl: state.userLogo.dataUrl,
+    aspect,
+    name: state.userLogo.name || '自定义标识',
+    kind: state.userLogo.kind || 'image',
+  };
+}
+
 /**
  * Captures the current template. Automatic modes stay automatic: resolved
  * logo brands, accent colours and overlay ink are never written into the
@@ -5950,12 +7272,15 @@ async function saveCurrentPreset() {
     (preset) => preset.name.trim().toLowerCase() === name.toLowerCase(),
   );
   const now = Date.now();
+  const config = snapshotPresetConfig();
+  const logoAsset = configUsesUploadLogo(state.config) ? currentLogoAsset() : null;
   const record = {
     id: existing?.id || newPresetId(),
     name,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
-    config: snapshotPresetConfig(),
+    config,
+    ...(logoAsset ? { logoAsset } : {}),
   };
   const modalStillOpen = state.modal?.type === 'presets';
   const saved = await saveUserPreset(record);
@@ -5977,6 +7302,9 @@ function applyPreset(id) {
   state.boardSwitchBackup = null;
   closeModal();
   state.config = mergeConfig(preset.config);
+  if (preset.logoAsset && configUsesUploadLogo(state.config)) {
+    installUserLogoAsset(preset.logoAsset);
+  }
   if (state.config.layoutMode === 'multi' && state.config.activeLayoutId) {
     leaveLayoutEdit(state.config);
   }
@@ -6030,12 +7358,17 @@ async function exportUserPreset(id) {
   }
   state.exporting = true;
   try {
+    const exportPreset = { ...preset };
+    if (!exportPreset.logoAsset && configUsesUploadLogo(exportPreset.config)) {
+      const asset = currentLogoAsset();
+      if (asset) exportPreset.logoAsset = asset;
+    }
     const payload = {
-      format: 'luokuan-presets',
+      format: 'versomark-presets',
       formatVersion: 1,
-      app: '落•款',
+      app: 'VersoMark',
       exportedAt: new Date().toISOString(),
-      presets: [preset],
+      presets: [exportPreset],
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -6114,6 +7447,7 @@ async function importUserPresetsFromFile(file) {
       createdAt: existing?.createdAt || Number(raw.createdAt) || now,
       updatedAt: now,
       config,
+      ...(raw.logoAsset ? { logoAsset: raw.logoAsset } : {}),
     };
     const saved = await saveUserPreset(record);
     if (!saved) {
@@ -6211,10 +7545,36 @@ function closeModal() {
     cancelColorPicker();
     return;
   }
+  const topType = state.modal?.type;
+  if (topType === 'field-style' && state.fieldStyleSession) {
+    cancelFieldStyleSession();
+  } else if (topType === 'affix-style' && state.affixStyleSession) {
+    cancelAffixStyleSession();
+  } else if (
+    (topType === 'separator-style' || topType === 'break-style') &&
+    state.tokenStyleSession
+  ) {
+    cancelTokenStyleSession();
+  } else if (topType === 'add-field' && state.addFieldSession) {
+    cancelAddFieldSession();
+  }
+  if (
+    state.modalConfigEdit &&
+    (state.modal?.type === 'separator-style' ||
+      state.modal?.type === 'break-style' ||
+      state.modal?.type === 'field-style' ||
+      state.modal?.type === 'affix-style')
+  ) {
+    finishModalConfigEdit();
+  }
   if (!state.modalStack.length) return;
   const entry = state.modalStack.pop();
   const { focusReturn, type, element, onClose } = entry;
   syncModalStackState();
+  if (type === 'affix-style') {
+    syncFieldAffixStyleButtons();
+    syncVerticalControls();
+  }
   if (element) {
     element.inert = true;
     element.setAttribute('aria-hidden', 'true');
@@ -6254,15 +7614,34 @@ function preloadFontPickerFonts() {
 function openFontPickerModal(target = 'logo', styleKey = null) {
   if (state.exporting) return;
   const isLogo = target === 'logo';
+  const isAffix = target === 'affix';
+  const modalTarget = isAffix ? affixStyleTargetFromModal() : null;
   const key = isLogo ? null : styleKey || state.modal?.key;
   if (!isLogo && !key) return;
   const globalFont = state.config.typography?.fontId || 'mixed';
   const field = key ? state.config.fieldStyles?.[key] : null;
-  const current = isLogo
-    ? state.config.logo.font || 'mashan'
-    : field && field.fontFollow === false && field.font
-      ? field.font
-      : globalFont;
+  let current;
+  let pickerKey;
+  if (isLogo) {
+    current = state.config.logo.font || 'mashan';
+    pickerKey = 'logo';
+  } else if (isAffix && modalTarget) {
+    const dataField = state.config.fieldStyles?.[modalTarget.fieldKey];
+    const fallback =
+      dataField && dataField.fontFollow === false && dataField.font
+        ? dataField.font
+        : globalFont;
+    const style = fieldAffixStyleConfig(
+      modalTarget.fieldKey,
+      modalTarget.side,
+      state.config,
+    );
+    current = style.fontFollow === false && style.font ? style.font : fallback;
+    pickerKey = `affix:${modalTarget.side}:${modalTarget.fieldKey}`;
+  } else {
+    current = field && field.fontFollow === false && field.font ? field.font : globalFont;
+    pickerKey = `field:${key}`;
+  }
   openModal(
     buildFontPickerModalHtml({
       target: isLogo ? 'logo' : 'field',
@@ -6271,7 +7650,7 @@ function openFontPickerModal(target = 'logo', styleKey = null) {
     }),
     {
       type: 'font-picker',
-      key: isLogo ? 'logo' : `field:${key}`,
+      key: pickerKey,
     },
   );
   preloadFontPickerFonts();
@@ -6374,7 +7753,7 @@ function openExifModal() {
             <div class="empty-state">
               <span class="empty-icon">${icon('aperture', 26)}</span>
               <b>${isVideo ? '视频文件不含 EXIF' : '没有可读取的 EXIF'}</b>
-              <p>${isVideo ? '你仍然可以手动选择品牌标识，或用自定义署名完成落•款。' : '照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名完成落•款。'}</p>
+              <p>${isVideo ? '你仍然可以手动选择品牌标识，或用自定义署名。' : '照片在导出或压缩时可能已移除拍摄信息。你仍然可以手动选择品牌标识，或用自定义署名。'}</p>
             </div>
           </div>
           <div class="modal-footer">
@@ -6529,6 +7908,18 @@ function handleModalClick(event) {
     case 'open-color-picker':
       openColorPickerForButton(actionEl);
       break;
+    case 'separator-style-confirm':
+      commitTokenStyleSession();
+      closeModal();
+      break;
+    case 'break-style-confirm':
+      commitTokenStyleSession();
+      closeModal();
+      break;
+    case 'add-field-confirm':
+      commitAddFieldSession();
+      closeModal();
+      break;
     case 'separator-style-reset':
       resetSeparatorStyle();
       break;
@@ -6551,6 +7942,8 @@ function handleModalClick(event) {
     case 'open-font-picker':
       if (value === 'field') {
         openFontPickerModal('field', state.modal?.key);
+      } else if (value === 'affix') {
+        openFontPickerModal('affix', state.modal?.key);
       }
       break;
     case 'toggle-font-series': {
@@ -6559,7 +7952,8 @@ function handleModalClick(event) {
       if (!panel) break;
       const open = actionEl.getAttribute('aria-expanded') !== 'true';
       actionEl.setAttribute('aria-expanded', String(open));
-      panel.hidden = !open;
+      panel.classList.toggle('is-open', open);
+      panel.toggleAttribute('inert', !open);
       break;
     }
     case 'pick-font': {
@@ -6579,6 +7973,16 @@ function handleModalClick(event) {
             schedulePreviewIfReady();
           }
         });
+      } else if (targetKey.startsWith('affix:')) {
+        const rest = targetKey.slice(6);
+        const split = rest.indexOf(':');
+        const side = split >= 0 ? rest.slice(0, split) : '';
+        const fieldKey = split >= 0 ? rest.slice(split + 1) : '';
+        if (!fieldKey || !['prefix', 'suffix'].includes(side)) break;
+        setAffixStyleValue(fieldKey, side, { fontFollow: false, font: picked });
+        closeModal();
+        openAffixStyleModal(fieldKey, side, { replace: true });
+        void loadCurrentFieldFont();
       } else if (targetKey.startsWith('field:')) {
         const styleKey = targetKey.slice(6);
         setFieldStyleValue(styleKey, { fontFollow: false, font: picked });
@@ -6658,6 +8062,58 @@ function handleModalClick(event) {
     case 'field-style-reset':
       resetFieldStyle();
       break;
+    case 'field-content-reset':
+      resetFieldContent();
+      break;
+    case 'date-separator-quick':
+      setDateSeparator(value);
+      break;
+    case 'field-style-confirm':
+      commitFieldStyleSession();
+      closeModal();
+      break;
+    case 'affix-style-confirm':
+      commitAffixStyleSession();
+      closeModal();
+      break;
+    case 'field-affix-style': {
+      const fieldKey = state.modal?.key;
+      const side = actionEl.dataset.affix;
+      if (fieldKey && side) openAffixStyleModal(fieldKey, side);
+      break;
+    }
+    case 'field-vertical': {
+      if (!state.modal?.key) break;
+      const vertical = clampNumber(Number(actionEl.dataset.value), 0, 100);
+      setFieldStyleValue(state.modal.key, { vertical });
+      syncVerticalUi('fieldVertical', vertical);
+      break;
+    }
+    case 'affix-vertical': {
+      const target = affixStyleTargetFromModal();
+      if (!target) break;
+      const vertical = clampNumber(Number(actionEl.dataset.value), 0, 100);
+      setAffixStyleValue(target.fieldKey, target.side, { vertical });
+      syncVerticalUi('affixVertical', vertical);
+      break;
+    }
+    case 'affix-style-reset': {
+      const target = affixStyleTargetFromModal();
+      if (!target) break;
+      clearAffixStyle(target.fieldKey, target.side);
+      openAffixStyleModal(target.fieldKey, target.side, { replace: true });
+      break;
+    }
+    case 'affix-weight': {
+      const target = affixStyleTargetFromModal();
+      if (!target) break;
+      const raw = actionEl.dataset.value;
+      setAffixStyleValue(target.fieldKey, target.side, {
+        weight: ['300', '400', '500', '600', '700'].includes(raw) ? Number(raw) : 'auto',
+      });
+      openAffixStyleModal(target.fieldKey, target.side, { replace: true });
+      break;
+    }
     case 'save-preset':
       void saveCurrentPreset();
       break;
@@ -6669,6 +8125,12 @@ function handleModalClick(event) {
       break;
     case 'apply-preset':
       openApplyPresetModal(actionEl.dataset.value);
+      break;
+    case 'rename-preset':
+      openRenamePresetModal(actionEl.dataset.value);
+      break;
+    case 'confirm-rename-preset':
+      void renamePresetFromModal(actionEl.dataset.value);
       break;
     case 'confirm-apply-preset': {
       const presetId = actionEl.dataset.value;
@@ -7097,7 +8559,7 @@ async function initUserFonts() {
     saveConfigNow();
   }
   let removedFieldFont = false;
-  for (const style of Object.values(state.config.fieldStyles || {})) {
+  const cleanRemovedUserFont = (style) => {
     if (
       style &&
       typeof style.font === 'string' &&
@@ -7108,7 +8570,11 @@ async function initUserFonts() {
       delete style.font;
       removedFieldFont = true;
     }
+  };
+  for (const style of Object.values(state.config.fieldStyles || {})) {
+    cleanRemovedUserFont(style);
   }
+  eachAffixStyle(state.config, cleanRemovedUserFont);
   if (removedFieldFont) {
     state.configVersion += 1;
     saveConfigNow();
@@ -7144,6 +8610,36 @@ async function initUserPresets() {
   } catch {
     state.userPresets = [];
   }
+}
+
+function installUserLogoAsset(asset) {
+  if (!asset?.dataUrl) return false;
+  let previewUrl = asset.dataUrl;
+  try {
+    previewUrl = URL.createObjectURL(dataUrlToBlob(asset.dataUrl));
+  } catch {
+    previewUrl = asset.dataUrl;
+  }
+  const previous = state.userLogo;
+  state.userLogoVersion += 1;
+  const next = {
+    dataUrl: asset.dataUrl,
+    aspect: Number(asset.aspect) || 1,
+    name: asset.name || '自定义标识',
+    kind: asset.kind || 'image',
+    previewUrl,
+  };
+  state.userLogo = next;
+  if (previous?.previewUrl && previous.previewUrl !== previewUrl) {
+    safeRevokeUrl(previous.previewUrl);
+  }
+  void saveUserLogo({
+    dataUrl: next.dataUrl,
+    aspect: next.aspect,
+    name: next.name,
+    kind: next.kind,
+  });
+  return true;
 }
 
 async function initUserLogo() {
@@ -7557,14 +9053,19 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
       const probeEnd = performance.now();
       timings.probeMs = probeEnd - prepareEnd;
       throwIfExportAborted(signal);
-      const encodeWidth = probe.width + (probe.width % 2);
-      const encodeHeight = probe.height + (probe.height % 2);
-      const quality = clampNumber(state.config.output?.quality, 0.6, 1);
+      const target = resolveVideoOutputResolution(
+        probe.width,
+        probe.height,
+        state.config.output,
+      );
+      const encodeWidth = target.width;
+      const encodeHeight = target.height;
+      const bitrate = videoBitrateBps();
       const result = await exportVideoWatermark({
         file: item.file,
         width: encodeWidth,
         height: encodeHeight,
-        quality,
+        bitrate,
         videoCodec: state.config.output?.videoCodec === 'hevc' ? 'hevc' : 'h264',
         onProgress,
         signal,
@@ -7643,14 +9144,19 @@ async function exportVideoItem(item, { onProgress, signal = null, maskOnly = fal
     const probeEnd = performance.now();
     timings.probeMs = probeEnd - prepareEnd;
     throwIfExportAborted(signal);
-    const encodeWidth = probe.width + (probe.width % 2);
-    const encodeHeight = probe.height + (probe.height % 2);
-    const quality = clampNumber(state.config.output?.quality, 0.6, 1);
+    const target = resolveVideoOutputResolution(
+      probe.width,
+      probe.height,
+      state.config.output,
+    );
+    const encodeWidth = target.width;
+    const encodeHeight = target.height;
+    const bitrate = videoBitrateBps();
     const result = await exportVideoWatermark({
       file: item.file,
       width: encodeWidth,
       height: encodeHeight,
-      quality,
+      bitrate,
       videoCodec: renderConfig.output?.videoCodec === 'hevc' ? 'hevc' : 'h264',
       onProgress,
       signal,
@@ -7731,7 +9237,7 @@ async function streamBlobChunks(blob, writeChunk, signal = null) {
 }
 
 async function saveBlobToAndroidDirect(blob, filename, mime, signal = null) {
-  const bridge = window.LuokuanAndroid;
+  const bridge = window.VersoMarkAndroid;
   if (
     !bridge ||
     typeof bridge.beginDirectFile !== 'function' ||
@@ -7767,7 +9273,7 @@ async function saveBlobToAndroidDirect(blob, filename, mime, signal = null) {
 }
 
 async function saveBlobToAndroidChunked(blob, filename, mime, signal = null) {
-  const bridge = window.LuokuanAndroid;
+  const bridge = window.VersoMarkAndroid;
   if (!bridge) return null;
   const canWriteDirect =
     typeof bridge.beginDirectFile === 'function' &&
@@ -7896,6 +9402,47 @@ function isTauriDesktopApp() {
   );
 }
 
+function versionDisplayLabel(version) {
+  const text = String(version || '').trim().replace(/^v/i, '');
+  return text ? `v${text}` : '';
+}
+
+function prefersReducedMotion() {
+  return Boolean(
+    typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+}
+
+/**
+ * Reads the installed version from the host on Android and desktop. The web
+ * build carries its version and source revision from Vite's build metadata.
+ */
+async function initAppVersion() {
+  let version = '';
+  try {
+    if (
+      ANDROID_APP &&
+      window.VersoMarkAndroid &&
+      typeof window.VersoMarkAndroid.getVersionName === 'function'
+    ) {
+      version = String(window.VersoMarkAndroid.getVersionName() || '').trim();
+    } else if (isTauriDesktopApp()) {
+      version = String(
+        (await window.__TAURI_INTERNALS__.invoke('app_version')) || '',
+      ).trim();
+    }
+  } catch (error) {
+    console.warn('无法读取应用版本号', error);
+  }
+  const label = versionDisplayLabel(version || WEB_BUILD_VERSION);
+  document.querySelectorAll('[data-app-version]').forEach((element) => {
+    element.textContent = label;
+    element.hidden = !label;
+    if (label) element.title = `应用版本 ${label}`;
+  });
+}
+
 function setupWebRepoLink() {
   if (!ANDROID_APP && !isTauriDesktopApp()) return;
   const brand = document.querySelector('.site-header .brand');
@@ -7904,7 +9451,7 @@ function setupWebRepoLink() {
   brand.removeAttribute('target');
   brand.removeAttribute('rel');
   brand.removeAttribute('title');
-  brand.setAttribute('aria-label', '落•款');
+  brand.setAttribute('aria-label', 'VersoMark');
 }
 
 function setupSourceRepoLinks() {
@@ -7921,10 +9468,10 @@ function setupSourceRepoLinks() {
 
 function openSourceRepository() {
   if (
-    window.LuokuanAndroid &&
-    typeof window.LuokuanAndroid.openExternalUrl === 'function'
+    window.VersoMarkAndroid &&
+    typeof window.VersoMarkAndroid.openExternalUrl === 'function'
   ) {
-    window.LuokuanAndroid.openExternalUrl(SOURCE_REPO_URL);
+    window.VersoMarkAndroid.openExternalUrl(SOURCE_REPO_URL);
     return;
   }
   if (isTauriDesktopApp()) {
@@ -7945,12 +9492,12 @@ function chooseAndroidExportFolder() {
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      delete window.__luokuanAndroidExportFolderResult;
+      delete window.__versomarkAndroidExportFolderResult;
       resolve(result);
     };
-    window.__luokuanAndroidExportFolderResult = finish;
+    window.__versomarkAndroidExportFolderResult = finish;
     try {
-      window.LuokuanAndroid.chooseExportFolder();
+      window.VersoMarkAndroid.chooseExportFolder();
     } catch (error) {
       console.warn('Android export folder picker unavailable.', error);
       finish('fallback');
@@ -7960,20 +9507,20 @@ function chooseAndroidExportFolder() {
 
 function isAndroidSaveBridgeAvailable() {
   return Boolean(
-    window.LuokuanAndroid &&
-      typeof window.LuokuanAndroid.saveFile === 'function',
+    window.VersoMarkAndroid &&
+      typeof window.VersoMarkAndroid.saveFile === 'function',
   );
 }
 
 function isAndroidFolderPickerAvailable() {
   return Boolean(
     isAndroidSaveBridgeAvailable() &&
-      typeof window.LuokuanAndroid.chooseExportFolder === 'function',
+      typeof window.VersoMarkAndroid.chooseExportFolder === 'function',
   );
 }
 
 function androidHasSavedExportFolder() {
-  const bridge = window.LuokuanAndroid;
+  const bridge = window.VersoMarkAndroid;
   if (bridge && typeof bridge.hasExportFolder === 'function') {
     try {
       return Boolean(bridge.hasExportFolder());
@@ -8086,7 +9633,7 @@ async function initExportFolder() {
   renderExportFolderControl();
 }
 
-const SHUTTER_SOUND_KEY = 'luokuan-shutter-sound';
+const SHUTTER_SOUND_KEY = 'versomark-shutter-sound';
 let shutterAudio = null;
 let shutterSoundPromptQueued = false;
 
@@ -8183,10 +9730,10 @@ function queueShutterSoundPreferencePrompt() {
   window.setTimeout(openWhenReady, 220);
 }
 
-const EXPORT_PREFER_DOWNLOAD_KEY = 'luokuan-export-prefer-download';
-const EXPORT_PREFER_ZIP_KEY = 'luokuan-export-prefer-zip';
-const EXPORT_FALLBACK_REMINDER_KEY = 'luokuan-export-fallback-reminder';
-const EXPORT_FALLBACK_CANCEL_COUNT_KEY = 'luokuan-export-fallback-cancel-count';
+const EXPORT_PREFER_DOWNLOAD_KEY = 'versomark-export-prefer-download';
+const EXPORT_PREFER_ZIP_KEY = 'versomark-export-prefer-zip';
+const EXPORT_FALLBACK_REMINDER_KEY = 'versomark-export-fallback-reminder';
+const EXPORT_FALLBACK_CANCEL_COUNT_KEY = 'versomark-export-fallback-cancel-count';
 const EXPORT_FALLBACK_REPROMPT_CANCELS = 3;
 
 function readExportFallbackFlag(key) {
@@ -8419,7 +9966,7 @@ async function prepareExportDestinationCore() {
       if (result === 'folder') setExportFolder({ type: 'android' });
     }
     // "fallback" means the picker itself is unavailable; the native save path
-    // then writes to 下载/落•款/ without a remembered directory.
+    // then writes to 下载/VersoMark/ without a remembered directory.
     return { type: 'android' };
   }
   if (isAndroidSaveBridgeAvailable()) {
@@ -8548,7 +10095,7 @@ async function writeBlobToFolder(directory, blob, filename, signal = null) {
 }
 
 function setAndroidKeepScreenOn(active) {
-  const bridge = window.LuokuanAndroid;
+  const bridge = window.VersoMarkAndroid;
   if (!bridge || typeof bridge.setExportActive !== 'function') return false;
   try {
     bridge.setExportActive(Boolean(active));
@@ -8632,13 +10179,13 @@ async function triggerDownload(blob, filename, destination = null, signal = null
   throwIfExportAborted(signal);
   let target = destination;
   if (!target) {
-    target = window.LuokuanAndroid && typeof window.LuokuanAndroid.saveFile === 'function'
+    target = window.VersoMarkAndroid && typeof window.VersoMarkAndroid.saveFile === 'function'
       ? { type: 'android' }
       : { type: 'download' };
   }
 
   if (target.type === 'android') {
-    const androidBridge = window.LuokuanAndroid;
+    const androidBridge = window.VersoMarkAndroid;
     const chunked = await saveBlobToAndroidChunked(
       blob,
       filename,
@@ -9036,7 +10583,7 @@ async function exportAll() {
       const saveStartedAt = performance.now();
       const savedZip = await triggerDownload(
         zip,
-        `Luokuan-${maskOnly ? 'watermark-mask' : 'watermark'}-${stampForFile()}.zip`,
+        `VersoMark-${maskOnly ? 'watermark-mask' : 'watermark'}-${stampForFile()}.zip`,
         destination,
         signal,
       );
@@ -9172,6 +10719,17 @@ function resetZoom() {
   state.zoom = 1;
   dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
   applyStageScale();
+}
+
+function toggleSidebars() {
+  state.sidebarsHidden = !state.sidebarsHidden;
+  dom.workspace.classList.toggle('is-sidebars-hidden', state.sidebarsHidden);
+  const button = dom.sidebarsToggle;
+  if (button) {
+    button.setAttribute('aria-expanded', String(!state.sidebarsHidden));
+    button.title = state.sidebarsHidden ? '显示两侧菜单' : '隐藏两侧菜单';
+    button.setAttribute('aria-label', button.title);
+  }
 }
 
 function toggleCompare() {
@@ -9358,8 +10916,8 @@ function openFolderPicker() {
     void openTauriFolderPicker();
     return;
   }
-  if (ANDROID_APP && typeof window.LuokuanAndroid?.chooseFolder === 'function') {
-    window.LuokuanAndroid.chooseFolder();
+  if (ANDROID_APP && typeof window.VersoMarkAndroid?.chooseFolder === 'function') {
+    window.VersoMarkAndroid.chooseFolder();
     return;
   }
   dom.folderInput?.click();
@@ -9515,6 +11073,7 @@ function bindEvents() {
 
   dom.exifBtn.addEventListener('click', openExifModal);
   dom.compareBtn.addEventListener('click', toggleCompare);
+  dom.sidebarsToggle?.addEventListener('click', toggleSidebars);
   dom.zoomIn.addEventListener('click', () => changeZoom(1));
   dom.zoomOut.addEventListener('click', () => changeZoom(-1));
   dom.zoomReset.addEventListener('click', resetZoom);
@@ -9538,10 +11097,15 @@ function bindEvents() {
   dom.modalRoot.addEventListener('click', handleModalClick);
   dom.modalRoot.addEventListener('input', handleModalInput);
   dom.modalRoot.addEventListener('change', handleModalChange);
+  dom.modalRoot.addEventListener('focusin', handleModalFocusIn);
+  dom.modalRoot.addEventListener('focusout', handleModalFocusOut);
   dom.modalRoot.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && event.target?.id === 'presetNameInput') {
       event.preventDefault();
       void saveCurrentPreset();
+    } else if (event.key === 'Enter' && event.target?.id === 'presetRenameInput') {
+      event.preventDefault();
+      void renamePresetFromModal(event.target.dataset.presetId);
     }
   });
 
@@ -9639,7 +11203,7 @@ function setupResizeObserver() {
 function setupAndroidFolderImport() {
   if (!ANDROID_APP) return;
 
-  window.__luokuanAndroidFolderPicked = async (payload) => {
+  window.__versomarkAndroidFolderPicked = async (payload) => {
     let entries;
     try {
       entries = typeof payload === 'string' ? JSON.parse(payload) : payload;
@@ -9710,7 +11274,10 @@ function setupAndroidExitConfirmation() {
   overlay.hidden = true;
   overlay.innerHTML = `
     <div class="android-exit-card" role="dialog" aria-modal="true" aria-labelledby="androidExitTitle">
-      <div class="android-exit-mark" aria-hidden="true">落</div>
+      <div class="android-exit-mark" aria-hidden="true">
+        <span class="brand-glyph">V</span>
+        <span class="brand-period"></span>
+      </div>
       <h2 id="androidExitTitle">确定要退出？</h2>
       <div class="android-exit-actions">
         <button type="button" class="btn btn-quiet" data-exit-action="cancel">取消</button>
@@ -9723,19 +11290,31 @@ function setupAndroidExitConfirmation() {
   const cancelBtn = overlay.querySelector('[data-exit-action="cancel"]');
   const confirmBtn = overlay.querySelector('[data-exit-action="confirm"]');
   let allowExit = false;
+  let hideTimer = 0;
 
   const hide = () => {
-    overlay.hidden = true;
+    if (overlay.hidden || overlay.classList.contains('is-closing')) return;
+    const finish = () => {
+      hideTimer = 0;
+      overlay.hidden = true;
+      overlay.classList.remove('is-closing');
+    };
+    overlay.classList.add('is-closing');
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(finish, prefersReducedMotion() ? 0 : 180);
   };
   const arm = () => {
     try {
-      history.pushState({ luokuanExitGuard: Date.now() }, '', location.href);
+      history.pushState({ versomarkExitGuard: Date.now() }, '', location.href);
     } catch {
       // Some embedded WebViews do not expose the History API.
     }
   };
   const show = () => {
     if (allowExit) return;
+    window.clearTimeout(hideTimer);
+    hideTimer = 0;
+    overlay.classList.remove('is-closing');
     overlay.hidden = false;
     cancelBtn?.focus({ preventScroll: true });
   };
@@ -9743,7 +11322,7 @@ function setupAndroidExitConfirmation() {
     allowExit = true;
     hide();
     const bridges = [
-      () => window.LuokuanAndroid?.exitApp?.(),
+      () => window.VersoMarkAndroid?.exitApp?.(),
       () => window.Android?.exitApp?.(),
       () => window.Android?.exit?.(),
       () => window.Android?.finish?.(),
@@ -9785,7 +11364,7 @@ function setupAndroidExitConfirmation() {
   });
   // Called by the native Activity's back handler. This works even when the
   // page has no history entry yet (for example immediately after launch).
-  window.__luokuanRequestExit = () => {
+  window.__versomarkRequestExit = () => {
     if (state.exporting) return true;
     if (allowExit) return false;
     show();
@@ -9820,6 +11399,7 @@ function init() {
     if (dom.railFolder) dom.railFolder.hidden = true;
   }
   hydrateIcons();
+  void initAppVersion();
   setupWebRepoLink();
   setupSourceRepoLinks();
   setupContentProtection();

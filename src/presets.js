@@ -4,6 +4,8 @@
  * restored. To ship more defaults later, give the new entries a higher
  * batch number; existing users then receive only the newer batch.
  */
+import { NEW_BUILT_IN_PRESETS } from './new-presets.js';
+
 const elementToken = (id) => ({ type: 'element', id });
 const separatorToken = (id, glyph = '·') => ({ type: 'separator', id, glyph });
 const breakToken = (id) => ({ type: 'break', id });
@@ -654,6 +656,7 @@ export const BUILT_IN_PRESETS = [
     },
   },
 
+  ...NEW_BUILT_IN_PRESETS,
 ];
 
 function presetBatch(preset) {

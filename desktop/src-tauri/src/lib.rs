@@ -89,7 +89,7 @@ fn open_export_part(directory: &Path) -> std::io::Result<(PathBuf, File)> {
         // same-folder rename makes the finished file visible without copying
         // the whole video through a second path.
         let path = directory.join(format!(
-            ".luokuan-export-{}-{}-{}.part",
+            ".versomark-export-{}-{}-{}.part",
             std::process::id(),
             timestamp,
             attempt
@@ -145,6 +145,11 @@ fn write_finished_stream(
     let destination = unique_download_path(directory.to_path_buf(), file_name);
     fs::rename(part_path, &destination)
         .map_err(|error| format!("无法完成导出保存：{error}"))
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 #[tauri::command]
@@ -275,7 +280,7 @@ fn unique_download_path(dir: PathBuf, file_name: &str) -> PathBuf {
 
 #[tauri::command]
 fn open_source_repo() -> Result<(), String> {
-    open::that("https://github.com/lk-wm/lk-wm.github.io").map_err(|error| error.to_string())
+    open::that("https://github.com/VersoMark/VersoMark.github.io").map_err(|error| error.to_string())
 }
 
 
@@ -495,6 +500,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            app_version,
             choose_export_folder,
             current_export_folder,
             choose_import_folder,
@@ -557,5 +563,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running 落•款");
+        .expect("error while running VersoMark");
 }

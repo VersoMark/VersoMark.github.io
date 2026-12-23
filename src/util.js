@@ -22,6 +22,10 @@ export function formatSettingValue(format, value) {
       return `${Math.round(number * 100)}`;
     case 'int':
       return `${Math.round(number)}`;
+    case 'px':
+      return `${Math.round(number)} px`;
+    case 'mbps':
+      return `${number.toFixed(1)} Mbps`;
     default:
       return String(value);
   }
@@ -49,3 +53,24 @@ export function dataUrlToBlob(dataUrl) {
   }
   return new Blob([bytes], { type: meta[1] });
 }
+export const DEFAULT_DATE_SEPARATOR = '.';
+
+/** Keep date separators short, printable, and free of control characters. */
+export function normalizeDateSeparator(value) {
+  const text = Array.from(String(value ?? ''))
+    .filter((character) => character >= ' ' && character !== '\u007f')
+    .slice(0, 3)
+    .join('');
+  return text || DEFAULT_DATE_SEPARATOR;
+}
+
+/** Replace only the separator in a YYYY-MM-DD-like date prefix. */
+export function applyDateSeparator(value, separator) {
+  const text = String(value ?? '');
+  const sign = normalizeDateSeparator(separator);
+  return text.replace(
+    /^(\d{4})[.\-\/:](\d{1,2})[.\-\/:](\d{1,2})/,
+    (_, year, month, day) => `${year}${sign}${month}${sign}${day}`,
+  );
+}
+

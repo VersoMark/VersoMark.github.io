@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: luokuan-build
+  group: versomark-build
   cancel-in-progress: false
 
 jobs:
@@ -93,8 +93,8 @@ jobs:
           set -euo pipefail
           version="${{ needs.version.outputs.build_version }}"
           mkdir -p release
-          cp android/app/build/outputs/apk/release/app-release.apk "release/Luokuan-${version}.apk"
-          ls -lh "release/Luokuan-${version}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release/VersoMark-${version}.apk"
+          ls -lh "release/VersoMark-${version}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

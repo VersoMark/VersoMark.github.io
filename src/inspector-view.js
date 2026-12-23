@@ -1,5 +1,12 @@
 import { icon } from './icons.js';
-import { brandById, resolveLogo } from './logos.js';
+import {
+  VIDEO_BITRATE_MAX,
+  VIDEO_BITRATE_MIN,
+  normalizeVideoResolution,
+  resolveVideoOutputResolution,
+  videoResolutionLabel,
+} from './video-output.js';
+import { brandById, makeBrandName, resolveLogo } from './logos.js';
 import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
@@ -74,7 +81,7 @@ function fieldTileHtml(config, def, disabled = false) {
         <span class="field-label">${esc(def.label)}</span>
         <span class="field-check">${icon('check', 9)}</span>
       </button>
-      ${def.styleKey ? `<button type="button" class="field-aa${customStyle ? ' is-custom' : ''}" data-action="field-style" data-value="${def.styleKey}" aria-label="设置「${esc(def.label)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${disabled ? ' disabled' : ''}>Aa</button>` : ''}
+      ${def.styleKey ? `<button type="button" class="field-aa${customStyle ? ' is-custom' : ''}" data-action="field-style" data-value="${def.styleKey}" aria-label="设置「${esc(def.label)}」的字段设置" title="字段设置：数据 / 前后缀 / 文字样式"${disabled ? ' disabled' : ''}>Aa</button>` : ''}
     </div>`;
 }
 
@@ -551,6 +558,7 @@ function layoutSection(config) {
 
   const isSingle = config.frame.kind === 'single';
   const isWeighted = config.frame.fullMode === 'weighted';
+  const isOpposite = config.frame.fullMode === 'opposite';
   const kindSeg = seg(
     'two',
     [
@@ -587,24 +595,40 @@ function layoutSection(config) {
   }
 
   const modeSeg = seg(
-    'two',
+    'three',
     [
-      segButton('等宽', 'frame-full-mode', 'equal', !isWeighted),
+      segButton('等宽', 'frame-full-mode', 'equal', !isWeighted && !isOpposite),
+      segButton('对边等宽', 'frame-full-mode', 'opposite', isOpposite),
       segButton('信息侧加宽', 'frame-full-mode', 'weighted', isWeighted),
     ].join(''),
   );
   const sideRotation = config.frame.sideRotation === 'upright' ? 'upright' : 'rotate';
   const frameGroups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+  const frameZone = ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
+    ? config.frame.zone
+    : 'bottom';
+  const frameOpposite =
+    frameZone === 'top'
+      ? 'bottom'
+      : frameZone === 'bottom'
+        ? 'top'
+        : frameZone === 'left'
+          ? 'right'
+          : 'left';
+  const framePair = isOpposite ? [frameZone, frameOpposite] : [];
   const hasLeftRightBand =
     config.frame.zone === 'left' ||
     config.frame.zone === 'right' ||
-    (!isWeighted &&
+    (((isOpposite
+      ? framePair.some((side) => side === 'left' || side === 'right')
+      : !isWeighted)) &&
       frameGroups.some(
         (group) =>
           group &&
           group.id !== 'main' &&
           group.detached !== true &&
-          (group.frameSide === 'left' || group.frameSide === 'right'),
+          (group.frameSide === 'left' || group.frameSide === 'right') &&
+          (!isOpposite || framePair.includes(group.frameSide)),
       ));
   const sideRotationControls = hasLeftRightBand
     ? `<div class="field-row">
@@ -621,7 +645,7 @@ function layoutSection(config) {
         <p class="help">旋转沿用边框方向；回正后与上下位置一致。</p>`
       : '';
 
-  if (isWeighted) {
+  if (isWeighted || isOpposite) {
     const rawInfoPercent = Number(config.frame.fullInfoWidth) || 10;
     const infoPercent = clamp(rawInfoPercent, FRAME_FULL_INFO_MIN, FRAME_FULL_INFO_MAX);
     const portrait = config.frame.zone === 'left' || config.frame.zone === 'right';
@@ -633,12 +657,12 @@ function layoutSection(config) {
       ${nestedShadowControls}
       <div class="field-row">
         <label>边框类型</label>
-        <span class="value">全边框 · 信息侧加宽</span>
+        <span class="value">${isOpposite ? '全边框 · 对边等宽' : '全边框 · 信息侧加宽'}</span>
       </div>
       ${kindSeg}
       <div class="field-row">
         <label>边框宽度模式</label>
-        <span class="value">信息侧加宽</span>
+        <span class="value">${isOpposite ? '对边等宽' : '信息侧加宽'}</span>
       </div>
       ${modeSeg}
       <div class="field-row">
@@ -648,24 +672,32 @@ function layoutSection(config) {
       ${zoneSeg(config.frame.zone)}
       ${sideRotationControls}
       <div class="field-row">
-        <label for="fullInfoWidth">信息边框宽度</label>
+        <label for="fullInfoWidth">${isOpposite ? '对边宽度' : '信息边框宽度'}</label>
         <span class="value" data-value-for="frame.fullInfoWidth">${formatSettingValue('percent1', infoPercent)}</span>
       </div>
-      ${rangeInput('frame.fullInfoWidth', infoPercent, FRAME_FULL_INFO_MIN, FRAME_FULL_INFO_MAX, 0.5, 'percent1', '信息边框宽度')}
+      ${rangeInput('frame.fullInfoWidth', infoPercent, FRAME_FULL_INFO_MIN, FRAME_FULL_INFO_MAX, 0.5, 'percent1', isOpposite ? '对边宽度' : '信息边框宽度')}
       <div class="field-row">
         <label for="fullThinWidth">其余边框宽度</label>
         <span class="value" data-value-for="frame.fullThinWidth">${formatSettingValue('percent1', config.frame.fullThinWidth)}</span>
       </div>
-      ${rangeInput('frame.fullThinWidth', config.frame.fullThinWidth, FRAME_FULL_THIN_MIN, FRAME_FULL_THIN_MAX, 0.1, 'percent1', '其余边框宽度')}
-      <p class="help">有水印的一边更宽，切换位置时随之移动。两侧宽度手动设置，水印会在边框范围内自动缩放。</p>
-      <div class="frame-fit-group">
+      ${rangeInput('frame.fullThinWidth', config.frame.fullThinWidth, FRAME_FULL_THIN_MIN, FRAME_FULL_THIN_MAX, 0.5, 'percent1', '其余边框宽度')}
+      <p class="help">${
+        isOpposite
+          ? '所选边与对边等宽；两边都有元素时，会按较宽的一边自动计算宽度。其余两边使用下方宽度。'
+          : '有水印的一边更宽，切换位置时随之移动。两侧宽度手动设置，水印会在边框范围内自动缩放。'
+      }</p>
+      ${
+        isWeighted
+          ? `<div class="frame-fit-group">
         <div class="field-row">
           <label>按比例计算边框</label>
           <span class="value">${portrait ? '竖版 · 比例已翻转' : '横版'}</span>
         </div>
         ${seg('five ratio-fit-seg', ratioButtons)}
         <p class="help">点击比例会保持当前“其余边框宽度”，反算“信息边框宽度”。${portrait ? '当前为竖版，上述比例数字已翻转。' : '当前为横版。'}</p>
-      </div>
+      </div>`
+          : ''
+      }
       ${frameLinerControls(config)}`;
   }
 
@@ -866,19 +898,48 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     }
   } else if (mode === 'text') {
     const fonts = Array.isArray(userFonts) ? userFonts : [];
-    const logoText = String(config.logo.text || '').trim();
+    const autoMake = config.logo.autoMake === true;
+    const makeText = ready ? makeBrandName(meta?.make) : '';
+    const manualText = String(config.logo.text || '').trim();
+    const logoText = autoMake ? makeText : manualText;
     const fontId = config.logo.font || 'mashan';
     const logoFontFamily = resolveLogoFontFamily(fontId, fonts);
-    const selectedBuiltin = TEXT_LOGO_FONTS.find((font) => font.id === fontId);
+    const selectedBuiltin =
+      TEXT_LOGO_FONTS.find((font) => font.id === fontId) ||
+      BUILTIN_FONTS.find((font) => font.id === fontId);
     const selectedUser = fontId.startsWith('user:')
       ? fonts.find((font) => `user:${font.id}` === fontId)
       : null;
     const fontName = selectedBuiltin?.name || selectedUser?.name || '马善政毛笔楷书';
+    const logoWeightValue = ['auto', '300', '400', '500', '600', '700'].includes(
+      String(config.logo.weight),
+    )
+      ? String(config.logo.weight)
+      : 'auto';
+    const logoWeight = logoWeightValue === 'auto' ? 400 : Number(logoWeightValue) || 400;
+    const logoColorFollow = config.logo.colorFollow !== false;
+    const logoColorValue = normalizeHex(
+      config.logo.color || inkColor,
+      inkColor || '#26231F',
+    ).toUpperCase();
+    const logoTextColor = logoColorFollow ? inkColor : logoColorValue;
+    const logoWeightButtons = [
+      ['auto', '自动', '自动'],
+      ['300', '细', '300'],
+      ['400', '常规', '400'],
+      ['500', '中等', '500'],
+      ['600', '半粗', '600'],
+      ['700', '粗', '700'],
+    ]
+      .map(([value, label, title]) =>
+        segButton(label, 'logo-weight', value, logoWeightValue === value, `title="${title}"`),
+      )
+      .join('');
     const previewChars = Array.from(logoText).length;
     const previewSize =
       previewChars > 8 ? 9 : previewChars > 4 ? 12 : previewChars > 3 ? 14 : previewChars > 2 ? 18 : 22;
     const preview = logoText
-      ? `<span class="logo-text-well" style="font-family:${esc(logoFontFamily)};color:${esc(inkColor)};background:${esc(wellBackground)};font-size:${previewSize}px">${esc(logoText)}</span>`
+      ? `<span class="logo-text-well" style="font-family:${esc(logoFontFamily)};color:${esc(logoTextColor)};background:${esc(wellBackground)};font-size:${previewSize}px;font-weight:${logoWeight}">${esc(logoText)}</span>`
       : `<span class="logo-well is-empty">${icon('pen', 20)}</span>`;
     body = `
       <div class="logo-current">
@@ -886,15 +947,20 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         <div class="logo-info">
           <div class="logo-kicker">TEXT WORDMARK</div>
           <div class="logo-name">${logoText ? esc(logoText) : '文字标识'}</div>
-          <div class="logo-note">使用书法字体或上传字体；颜色跟随当前字体颜色。</div>
+          <div class="logo-note">${autoMake ? '自动读取 Make 并显示对应相机品牌；没有映射时直接使用 Make。' : '可选择基础字体、书法字体或已上传字体；可单独设置粗细和颜色。'}</div>
         </div>
       </div>
+      <label class="meta-check logo-auto-make">
+        <input type="checkbox" id="logoAutoMakeInput"${autoMake ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text"><b>自动识别</b><em>自动使用 Make 对应的品牌名；没有映射时直接使用 Make</em></span>
+      </label>
       <div class="field-row">
         <label for="logoTextInput">标识文字</label>
-        <span class="value">${Array.from(config.logo.text || '').length}/40</span>
+        <span class="value">${Array.from(logoText).length}/40${autoMake ? ' · Make' : ''}</span>
       </div>
       <div class="text-field-wrap logo-text-field">
-        <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(config.logo.text || '')}" placeholder="输入文字标识，例如：落•款 / Nikon" autocomplete="off" spellcheck="false">
+        <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(logoText)}" placeholder="${autoMake ? '当前照片没有 Make 字段' : '输入文字标识，例如：VersoMark / Nikon'}" autocomplete="off" spellcheck="false"${autoMake ? ' disabled' : ''}>
       </div>
       <div class="field-row">
         <label>标识字体</label>
@@ -905,7 +971,26 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
           <span class="font-picker-value" style="font-family:${esc(logoFontFamily)}">${esc(fontName)}</span>
           <span class="font-picker-chevron">${icon('chevronRight', 15)}</span>
         </button>
-        <button type="button" class="link-btn logo-font-upload" data-action="upload-logo-font">${icon('upload', 12)}上传字体</button>
+      </div>
+      <div class="field-style-block logo-text-block">
+        <div class="field-style-label"><span>字重</span><span class="value">${logoWeightValue === 'auto' ? '自动' : logoWeightValue}</span></div>
+        ${seg('six field-weight-seg logo-weight-seg', logoWeightButtons)}
+        <div class="field-style-scale"><span>细</span><span>常规</span><span>粗</span></div>
+      </div>
+      <div class="field-style-block logo-text-block">
+        <div class="field-style-label"><span>颜色</span><span class="value">${logoColorFollow ? '跟随字体颜色' : '自定义'}</span></div>
+        <label class="meta-check field-follow-check">
+          <input type="checkbox" id="logoColorFollowInput"${logoColorFollow ? ' checked' : ''}>
+          <span class="meta-check-box">${icon('check', 11)}</span>
+          <span class="meta-check-text"><b>跟随字体颜色</b><em>取消勾选后可单独为文字标识取色</em></span>
+        </label>
+        <div class="custom-color-row field-style-color-row${logoColorFollow ? ' is-disabled' : ''}">
+          ${colorSwatchButton({ id: 'logoTextColorInput', target: 'logo-text', color: logoTextColor, label: '文字标识颜色', disabled: logoColorFollow })}
+          <div class="custom-color-info">
+            <span>自定义标识颜色</span>
+            <code>${esc(logoTextColor)}</code>
+          </div>
+        </div>
       </div>
 `;
   } else {
@@ -1092,7 +1177,7 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
         <div class="custom-text-item${enabled ? '' : ' is-off'}${blocked ? ' is-disabled' : ''}">
           <button type="button" class="custom-text-toggle" data-action="toggle-custom-text" data-value="${esc(entry.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这段自定义文本`}"${blocked ? ' disabled' : ''}><span class="field-check">${icon('check', 9)}</span></button>
           <input type="text" class="text-input text-input-inline" maxlength="48" value="${esc(entry.text)}" data-custom-id="${esc(entry.id)}" aria-label="自定义文本 ${index + 1}" placeholder="输入署名或补充文字…" autocomplete="off" spellcheck="false"${blocked ? ' disabled' : ''}>
-          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${blocked ? ' disabled' : ''}>Aa</button>
+          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的字段设置" title="字段设置：数据 / 前后缀 / 文字样式"${blocked ? ' disabled' : ''}>Aa</button>
           <button type="button" class="row-remove" data-action="remove-custom-text" data-value="${esc(entry.id)}" aria-label="删除自定义文本 ${index + 1}" title="删除这段文本"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
         </div>`;
     })
@@ -1145,7 +1230,7 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
               <em>${value ? esc(value) : '当前素材无此字段 · 有则自动显示'}</em>
             </span>
           </button>
-          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置「${esc(field.label || field.key)}」的文字样式" title="文字样式：字号 / 字重 / 颜色 / 字体"${blocked ? ' disabled' : ''}>Aa</button>
+          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置「${esc(field.label || field.key)}」的字段设置" title="字段设置：数据 / 前后缀 / 文字样式"${blocked ? ' disabled' : ''}>Aa</button>
           <button type="button" class="row-remove" data-action="remove-extra-field" data-value="${esc(field.id)}" aria-label="删除字段 ${esc(field.label || field.key)}" title="删除字段"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
         </div>`;
     })
@@ -1309,8 +1394,31 @@ function positionSection(config, meta, groupLayouts) {
   const isFrame = config.style === 'frame';
   const isBoard = config.style === 'board';
   const multiEditing = config.layoutMode === 'multi' && Boolean(config.activeLayoutId);
+  const frameFullMode =
+    config.frame?.fullMode === 'opposite'
+      ? 'opposite'
+      : config.frame?.fullMode === 'weighted'
+        ? 'weighted'
+        : 'equal';
+  const frameZone = ['top', 'right', 'bottom', 'left'].includes(config.frame?.zone)
+    ? config.frame.zone
+    : 'bottom';
+  const frameOpposite =
+    frameZone === 'top'
+      ? 'bottom'
+      : frameZone === 'bottom'
+        ? 'top'
+        : frameZone === 'left'
+          ? 'right'
+          : 'left';
+  const frameSideValues =
+    frameFullMode === 'equal'
+      ? ['top', 'right', 'bottom', 'left']
+      : frameFullMode === 'opposite'
+        ? [frameZone, frameOpposite]
+        : [];
   const canChooseFrameSide =
-    isFrame && config.frame?.kind === 'full' && config.frame?.fullMode === 'equal';
+    isFrame && config.frame?.kind === 'full' && frameSideValues.length > 0;
   const boardRatio = config.board?.ratio || 'original';
   const boardZone = normalizeBoardZone(config.board?.zone, boardRatio);
   const boardSideMode =
@@ -1341,15 +1449,15 @@ function positionSection(config, meta, groupLayouts) {
         field: 'frameSide',
         action: 'group-frame-side',
         label: '边框位置',
-        values: ['follow', 'top', 'right', 'bottom', 'left'],
+        values: ['follow', ...frameSideValues],
         buttons: [
           ['follow', '跟随'],
-          ['top', '上'],
-          ['right', '右'],
-          ['bottom', '下'],
-          ['left', '左'],
+          ...frameSideValues.map((side) => [
+            side,
+            { top: '上', right: '右', bottom: '下', left: '左' }[side],
+          ]),
         ],
-        segClass: 'five group-placement-seg',
+        segClass: `${frameSideValues.length === 4 ? 'five' : 'three'} group-placement-seg`,
       }
     : canChooseBoardSide
       ? {
@@ -1378,10 +1486,9 @@ function positionSection(config, meta, groupLayouts) {
       const isFrameFull = isFrame && config.frame?.kind === 'full';
       const boardHasSideBands = isBoard && canChooseBoardSide;
       const groupBandSide = isFrameFull
-        ? canChooseFrameSide &&
-          ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
+        ? canChooseFrameSide && frameSideValues.includes(group.frameSide)
           ? group.frameSide
-          : config.frame.zone
+          : frameZone
         : isBoard
           ? boardHasSideBands && boardSideValues.includes(group.boardSide)
             ? group.boardSide
@@ -1421,13 +1528,88 @@ function positionSection(config, meta, groupLayouts) {
             ? Number(group.frameY) || 0
             : 50
           : Number(group.y) || 0;
-      const quickPositionList = QUICK_POSITIONS;
-      const quickButtons = quickPositionList.map(([label, x, y]) => {
-        const active =
-          Math.abs((Number(group.x) || 0) - x) < 0.05 &&
-          Math.abs(activeY - y) < 0.05;
-        return `<button type="button" class="quick-pos${active ? ' is-active' : ''}" data-action="group-position" data-group-id="${esc(group.id)}" data-x="${x}" data-y="${y}" title="放到${label}" aria-label="放到${label}" aria-pressed="${active}"><span>${label}</span></button>`;
-      }).join('');
+      const positionMode = group.positionMode === 'sparse' ? 'sparse' : 'compact';
+      const sparse = positionMode === 'sparse';
+      const sparseAlign = group.sparseAlign === 'around' ? 'around' : 'between';
+      const sparseUpright = sparse && layoutBox?.upright === true;
+      const sparseAxis = sparse ? (sparseUpright ? 'x' : 'y') : '';
+      const sparseAxisEnabled = !sparse
+        ? true
+        : sparseAxis === 'x'
+          ? !layoutBox ||
+            !Number.isFinite(Number(layoutBox.slackU)) ||
+            Number(layoutBox.slackU) > 1
+          : isFrame && !isDetached
+            ? frameYEnabled
+            : true;
+      const sideBand = ['left', 'right'].includes(groupBandSide);
+      const sparseAxisIsVertical = sparseAxis === (sideBand ? 'x' : 'y');
+      const quickPositionList = !sparse
+        ? QUICK_POSITIONS
+        : sparseAxis === 'x'
+          ? [
+              ['上方', 0, 50],
+              ['居中', 50, 50],
+              ['下方', 100, 50],
+            ]
+          : [
+              ['上方', 50, 0],
+              ['居中', 50, 50],
+              ['下方', 50, 100],
+            ];
+      const quickButtons = quickPositionList
+        .map(([label, x, y]) => {
+          const active = sparse
+            ? sparseAxis === 'x'
+              ? Math.abs((Number(group.x) || 0) - x) < 0.05
+              : Math.abs(activeY - y) < 0.05
+            : Math.abs((Number(group.x) || 0) - x) < 0.05 &&
+              Math.abs(activeY - y) < 0.05;
+          return `<button type="button" class="quick-pos${active ? ' is-active' : ''}" data-action="group-position" data-group-id="${esc(group.id)}" data-x="${x}" data-y="${y}"${sparse ? ` data-sparse-axis="${sparseAxis}"` : ''} title="放到${label}" aria-label="放到${label}" aria-pressed="${active}"><span>${label}</span></button>`;
+        })
+        .join('');
+      const sparseAxisValue = sparseAxis === 'x' ? Number(group.x) || 0 : activeY;
+      const sparseAxisLabel = sparseAxisIsVertical ? '垂直位置' : '水平位置';
+      const quickHeadLabel = sparse
+        ? sparseAxisEnabled
+          ? sparseAxisLabel
+          : '位置'
+        : isFrame && !frameYEnabled && !isDetached
+          ? '水平位置'
+          : '快捷定位';
+      const quickCoordinates = sparse
+        ? `${sparseAxis === 'x' ? 'X' : 'Y'} ${groupPercent(sparseAxisValue)}%`
+        : isFrame && !frameYEnabled && !isDetached
+          ? `X ${groupPercent(group.x)}%`
+          : `X ${groupPercent(group.x)}% · Y ${groupPercent(activeY)}%`;
+      const percentInputX = sparse && sparseAxis !== 'x'
+        ? ''
+        : `<label class="group-percent">
+            <span>X</span>
+            <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(group.x)}" data-group-id="${esc(group.id)}" data-group-axis="x" aria-label="元素组 X 位置百分比">
+            <span>%</span>
+          </label>`;
+      const percentInputY = sparse && sparseAxis !== 'y'
+        ? ''
+        : `<label class="group-percent group-percent-y">
+            <span>Y</span>
+            <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(activeY)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比"${!sparse && isFrame && !frameYEnabled && !isDetached ? ' disabled' : ''}>
+            <span>%</span>
+          </label>`;
+      const quickHtml =
+        sparse && !sparseAxisEnabled
+          ? ''
+          : `<div class="group-quick${sparse ? ' is-sparse' : ''}"${sparse ? ` data-sparse-axis="${sparseAxis}"` : ''}>
+            <div class="group-quick-head">
+              <span>${quickHeadLabel}</span>
+              <span class="group-coordinates">${quickCoordinates}</span>
+            </div>
+            <div class="group-quick-grid" role="group" aria-label="快捷定位">${quickButtons}</div>
+            <div class="group-percent-row">
+              ${percentInputX}
+              ${percentInputY}
+            </div>
+          </div>`;
       const tokenCount = tokens.filter((token) => token.type === 'element').length;
       const orientation = group.orientation === 'vertical' ? 'vertical' : 'horizontal';
       const align = ['left', 'center', 'right'].includes(group.align) ? group.align : 'left';
@@ -1460,7 +1642,7 @@ function positionSection(config, meta, groupLayouts) {
           )
         : '';
       return `
-        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}${isDetached ? ' is-detached' : ''}${hidden ? ' is-hidden' : ''}" data-group-card="${esc(group.id)}">
+        <section class="group-card${collapsed ? ' is-collapsed' : ''}${isFrame && !frameYEnabled ? ' is-y-locked' : ''}${isDetached ? ' is-detached' : ''}${hidden ? ' is-hidden' : ''}${sparse ? ' is-sparse' : ''}" data-group-card="${esc(group.id)}">
           <div class="group-card-head">
             <div class="group-card-title">
               <span class="group-index">${String(index + 1).padStart(2, '0')}</span>
@@ -1485,7 +1667,8 @@ function positionSection(config, meta, groupLayouts) {
               }
             </div>
           </div>
-          <div class="group-card-body">
+          <div class="group-card-body"${collapsed ? ' inert' : ''}>
+          <div class="group-card-body-inner">
           ${
             canDetach
               ? `<label class="meta-check group-detach-check">
@@ -1498,25 +1681,23 @@ function positionSection(config, meta, groupLayouts) {
                 </label>`
               : ''
           }
-          <div class="group-quick">
-            <div class="group-quick-head">
-              <span>${isFrame && !frameYEnabled && !isDetached ? '水平位置' : '快捷定位'}</span>
-              <span class="group-coordinates">${isFrame && !frameYEnabled && !isDetached ? `X ${groupPercent(group.x)}%` : `X ${groupPercent(group.x)}% · Y ${groupPercent(activeY)}%`}</span>
-            </div>
-            <div class="group-quick-grid" role="group" aria-label="快捷定位">${quickButtons}</div>
-            <div class="group-percent-row">
-              <label class="group-percent">
-                <span>X</span>
-                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(group.x)}" data-group-id="${esc(group.id)}" data-group-axis="x" aria-label="元素组 X 位置百分比">
-                <span>%</span>
-              </label>
-              <label class="group-percent group-percent-y">
-                <span>Y</span>
-                <input class="group-percent-input" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${groupPercent(activeY)}" data-group-id="${esc(group.id)}" data-group-axis="y" aria-label="元素组 Y 位置百分比"${isFrame && !frameYEnabled && !isDetached ? ' disabled' : ''}>
-                <span>%</span>
-              </label>
-            </div>
+          <div class="field-row group-position-mode-row">
+            <label>位置</label>
+            <span class="value">${sparse ? '稀疏' : '紧凑'}</span>
           </div>
+          ${seg(
+            'two group-position-mode-seg',
+            [
+              segButton('紧凑', 'group-position-mode', 'compact', !sparse, `data-group-id="${esc(group.id)}"`),
+              segButton('稀疏', 'group-position-mode', 'sparse', sparse, `data-group-id="${esc(group.id)}"`),
+            ].join(''),
+          )}
+          ${
+            sparse
+              ? `<p class="help">稀疏模式下组宽占满所在边框，各部分按行上下排列；各行元素按分布模式分配，单元素行居中。</p>`
+              : ''
+          }
+          ${quickHtml}
           <div class="field-row group-scale-row">
             <label>等比缩小</label>
             <span class="value" data-group-scale-value="${esc(group.id)}">${groupScale}%</span>
@@ -1581,7 +1762,10 @@ function positionSection(config, meta, groupLayouts) {
                 <input class="group-rotation-input" type="range" min="0" max="360" step="1" value="${Math.round(rotationAngle)}" data-group-id="${esc(group.id)}" data-group-prop="rotation" aria-label="元素组旋转角度">`
               : ''
           }
-          <div class="field-row group-orientation-row">
+          ${
+            sparse
+              ? ''
+              : `<div class="field-row group-orientation-row">
             <label>${showDirection ? '内部排列' : '排列方向'}</label>
             <span class="value">${orientation === 'vertical' ? '竖排 · 各部分上下排列' : '横排 · 各部分左右并列'}</span>
           </div>
@@ -1603,8 +1787,23 @@ function positionSection(config, meta, groupLayouts) {
                 `data-group-id="${esc(group.id)}"`,
               ),
             ].join(''),
+          )}`
+          }
+          ${
+            sparse
+              ? `<div class="field-row group-align-row">
+            <label>对齐模式</label>
+            <span class="value">${sparseAlign === 'around' ? '环绕分布' : '两端分布'}</span>
+          </div>
+          ${seg(
+            'two group-align-seg',
+            [
+              segButton('两端分布', 'group-sparse-align', 'between', sparseAlign === 'between', `data-group-id="${esc(group.id)}"`),
+              segButton('环绕分布', 'group-sparse-align', 'around', sparseAlign === 'around', `data-group-id="${esc(group.id)}"`),
+            ].join(''),
           )}
-          <div class="field-row group-align-row">
+          <p class="help">两端分布首尾贴边、中间等距；环绕分布让每个元素两侧留白相等。单元素行始终居中。</p>`
+              : `<div class="field-row group-align-row">
             <label>内部对齐</label>
             <span class="value">${esc(alignLabel)}</span>
           </div>
@@ -1615,7 +1814,8 @@ function positionSection(config, meta, groupLayouts) {
               segButton('中', 'group-align', 'center', align === 'center', `data-group-id="${esc(group.id)}"`),
               segButton('右', 'group-align', 'right', align === 'right', `data-group-id="${esc(group.id)}"`),
             ].join(''),
-          )}
+          )}`
+          }
           <div class="group-tokens" data-group-tokens="${esc(group.id)}">
             ${chips || '<span class="group-empty">把其他组的元素拖到这里，或先添加一个分隔符</span>'}
           </div>
@@ -1630,6 +1830,7 @@ function positionSection(config, meta, groupLayouts) {
               <button type="button" class="group-add-separator group-add-break" data-action="add-break" data-value="${esc(group.id)}" title="在组内加入一个强制换行">↵ <span>换行</span></button>
             </div>
             <span class="group-drag-hint">拖动左侧手柄排序 / 换组</span>
+          </div>
           </div>
           </div>
         </section>`;
@@ -1651,7 +1852,9 @@ function positionSection(config, meta, groupLayouts) {
       <div class="group-toolbar">
         <p class="help">${
           isFrame
-            ? '默认垂直居中；等比缩小低于 100% 后可调整 Y 轴位置。'
+            ? config.frame?.kind === 'full' && config.frame?.fullMode === 'opposite'
+              ? '对边等宽；非主元素组可选择水印侧或其对边。'
+              : '默认垂直居中；等比缩小低于 100% 后可调整 Y 轴位置。'
             : isBoard
               ? canChooseBoardSide
                 ? boardSideMode === 'equal'
@@ -1720,7 +1923,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
       return `
         <div class="font-row${active ? ' is-active' : ''}">
           <button type="button" class="font-row-main" data-action="font-select" data-value="${esc(value)}" aria-pressed="${active}" title="使用字体：${esc(font.name)}">
-            <span class="font-row-sample" style="font-family:'${family}', 'Noto Sans SC', sans-serif">${esc(font.sample || '落•款 Aa')}</span>
+            <span class="font-row-sample" style="font-family:'${family}', 'Noto Sans SC', sans-serif">${esc(font.sample || 'VersoMark Aa')}</span>
             <span class="font-row-info">
               <b>${esc(font.name)}</b>
               <em>${esc(formatFileSize(font.size))} · 本地字体</em>
@@ -1744,6 +1947,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
   let colorControls;
   let fontHintSuffix;
   let colorHelp;
+  const inkFollowPaper = config.inkFollowPaper !== false;
   if (overlay) {
     const rawTone = config.overlay?.tone;
     const tone = ['auto', 'light', 'dark', 'custom'].includes(rawTone) ? rawTone : 'auto';
@@ -1753,11 +1957,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
     ).toUpperCase();
     const toneLabels = { auto: '自动对比', light: '浅色', dark: '深色', custom: '自定义' };
     const toneHint =
-      tone === 'auto'
-        ? `自动 · 当前${isLightColor(ink) ? '浅色' : '深色'}`
-        : tone === 'custom'
-          ? `自定义 · ${ink}`
-          : toneLabels[tone];
+      tone === 'auto' ? '自动' : tone === 'custom' ? '自定义' : toneLabels[tone];
     fontHintSuffix = toneLabels[tone];
     colorHelp = '自动按画面明暗选择浅色或深色；自定义会覆盖自动。';
     colorControls = `
@@ -1783,23 +1983,28 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
       <p class="help">${esc(colorHelp)}</p>`;
   } else {
     const ink = normalizeHex(config.inkColor, '#26231F').toUpperCase();
-    fontHintSuffix = ink;
+    const inkMode = inkFollowPaper ? '自动' : '自定义';
+    fontHintSuffix = inkMode;
     colorHelp = isBoard
-      ? '点击可恢复与背景对比更清晰的文字颜色。'
-      : '点击可恢复与纸张对比更清晰的文字颜色。';
+      ? '勾选后，更换背景配色会自动匹配文字颜色；取消勾选后可手动选择文字颜色。'
+      : '勾选后，更换纸张配色会自动匹配文字颜色；取消勾选后可手动选择文字颜色。';
     colorControls = `
       <div class="field-row palette-heading">
         <label>字体颜色</label>
-        <span class="value">${esc(ink)}</span>
+        <span class="value">${esc(inkMode)}</span>
       </div>
-      <div class="custom-color-row font-color-row">
-        ${colorSwatchButton({ id: 'fontColorInput', target: 'font', color: ink, label: '自定义字体颜色' })}
+      <div class="custom-color-row font-color-row${inkFollowPaper ? ' is-disabled' : ''}">
+        ${colorSwatchButton({ id: 'fontColorInput', target: 'font', color: ink, label: '自定义字体颜色', disabled: inkFollowPaper })}
         <div class="custom-color-info">
           <span>自定义文字颜色</span>
           <code>${esc(ink)}</code>
         </div>
-        <button type="button" class="link-btn auto-color-btn" data-action="font-color-auto">${isBoard ? '随背景自动' : '随纸张自动'}</button>
       </div>
+      <label class="meta-check ink-follow-check">
+        <input type="checkbox" id="inkFollowPaperInput"${inkFollowPaper ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text"><b>${isBoard ? '随背景自动' : '随纸张自动'}</b><em>${isBoard ? '更换背景时自动匹配文字颜色' : '更换纸张时自动匹配文字颜色'}</em></span>
+      </label>
       <p class="help">${esc(colorHelp)}</p>`;
   }
 
@@ -1875,7 +2080,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
       <div class="custom-color-row">
         ${colorSwatchButton({ id: 'paperColorInput', target: 'paper', color: config.paperColor, label: '自定义纸张底色' })}
         <div class="custom-color-info">
-          <span>自定义纯色底 · 文字自动反色</span>
+          <span>自定义纯色底 · ${inkFollowPaper ? '文字自动反色' : '文字颜色固定'}</span>
           <code>${esc(config.paperColor)}</code>
         </div>
       </div>`;
@@ -1904,10 +2109,7 @@ function videoOutputResolution(meta, config, compOverride = null) {
   if (!meta || !Number(meta.width) || !Number(meta.height)) return null;
   try {
     const comp = compOverride || getComposition(meta, config);
-    return {
-      width: comp.canvasW + (comp.canvasW % 2),
-      height: comp.canvasH + (comp.canvasH % 2),
-    };
+    return resolveVideoOutputResolution(comp.canvasW, comp.canvasH, config.output);
   } catch {
     return null;
   }
@@ -1945,6 +2147,14 @@ function outputSection(
   if (isVideo) {
     const videoCodec = config.output.videoCodec === 'hevc' ? 'hevc' : 'h264';
     const codecLabel = videoCodec === 'hevc' ? 'H.265' : 'H.264';
+    const resolutionMode = normalizeVideoResolution(config.output.videoResolution);
+    const resolutionLabel = videoResolutionLabel(resolutionMode);
+    const videoLongEdge = Number(config.output.videoLongEdge) || 1920;
+    const bitrate = Math.min(
+      VIDEO_BITRATE_MAX,
+      Math.max(VIDEO_BITRATE_MIN, Number(config.output.videoBitrate) || 12),
+    );
+    const bitrateBps = Math.round(bitrate * 1_000_000);
     const resolution = videoOutputResolution(meta, config, previewComp);
     const resolutionText = resolution
       ? `${resolution.width} × ${resolution.height}`
@@ -1958,7 +2168,8 @@ function outputSection(
         videoPlan &&
         videoPlan.targetWidth === resolution.width &&
         videoPlan.targetHeight === resolution.height &&
-        videoPlan.requestedVideoCodec === videoCodec,
+        videoPlan.requestedVideoCodec === videoCodec &&
+        Number(videoPlan.requestedBitrate) === bitrateBps,
     );
     let actualResolutionText = '检测中…';
     if (planApplies) {
@@ -2003,6 +2214,22 @@ function outputSection(
         </div>
         ${seg('two', codecButtons)}
         <p class="help">${codecHelp}</p>
+        <div class="field-row custom-select-row">
+          <label for="videoResolutionTrigger">视频分辨率</label>
+          <button type="button" id="videoResolutionTrigger" class="custom-select-trigger" data-action="video-resolution-menu" aria-haspopup="listbox" aria-expanded="false">
+            <span>${esc(resolutionLabel)}</span>
+            <span class="custom-select-caret">${icon('chevronDown', 14)}</span>
+          </button>
+        </div>
+        ${
+          resolutionMode === 'custom'
+            ? `<div class="field-row">
+                <label for="videoLongEdgeInput">自定义长边</label>
+                <span class="value" data-value-for="output.videoLongEdge">${formatSettingValue('px', videoLongEdge)}</span>
+              </div>
+              <input id="videoLongEdgeInput" class="video-long-edge-input" type="number" min="240" max="7680" step="10" inputmode="numeric" value="${Math.round(videoLongEdge)}" data-config="output.videoLongEdge" data-format="px" aria-label="视频自定义长边">`
+            : ''
+        }
         <div class="field-row">
           <label>目标分辨率</label>
           <span class="value" data-video-resolution>${resolutionText}</span>
@@ -2011,19 +2238,20 @@ function outputSection(
           <label>实际输出</label>
           <span class="value" data-video-actual-resolution>${actualResolutionText}</span>
         </div>
-        <p class="help">实际输出按所选编码器和设备能力计算；超出上限时会自动降低，H.265 不可用时会回退 H.264。</p>
+        <p class="help">常用档位按短边等比计算，自定义按长边等比计算，不会拉伸画面；实际输出会按所选编码器和设备能力决定，超出上限时自动降低，H.265 不可用时会回退 H.264。</p>
         <div class="field-row">
-          <label for="qualityRange">画质</label>
-          <span class="value" data-value-for="output.quality">${quality}</span>
+          <label for="videoBitrateRange">视频码率</label>
+          <span class="value" data-value-for="output.videoBitrate">${formatSettingValue('mbps', bitrate)}</span>
         </div>
-        ${rangeInput('output.quality', config.output.quality, 0.7, 1, 0.01, 'quality', '视频导出画质')}`;
+        ${rangeInput('output.videoBitrate', bitrate, VIDEO_BITRATE_MIN, VIDEO_BITRATE_MAX, 0.5, 'mbps', '视频码率')}
+        <p class="help">码率单位为 Mbps。分辨率越高，需要的码率通常越大。</p>`;
 
     return `
       <div class="panel-section" data-section="output">
         <div class="section-head">
           <span class="section-num">06</span>
           <h3>导出设置</h3>
-          <span class="section-hint">${maskOnly ? 'PNG · 首帧遮罩' : `${codecLabel} · ${quality}%`}</span>
+          <span class="section-hint">${maskOnly ? 'PNG · 首帧遮罩' : `${codecLabel} · ${resolutionLabel} · ${formatSettingValue('mbps', bitrate)}`}</span>
         </div>
         ${maskOnlyOption(config)}
         ${videoBody}
@@ -2129,6 +2357,7 @@ export function buildInspectorHtml({
   const isBoard = config.style === 'board';
   const isSingle = config.style === 'frame' && config.frame.kind === 'single';
   const isWeighted = config.style === 'frame' && config.frame.kind === 'full' && config.frame.fullMode === 'weighted';
+  const isOpposite = config.style === 'frame' && config.frame.kind === 'full' && config.frame.fullMode === 'opposite';
   const isMultiMode = config.layoutMode === 'multi';
   const multiEditing = isMultiMode && Boolean(config.activeLayoutId);
   const multiOverview = isMultiMode && !multiEditing;
@@ -2138,9 +2367,11 @@ export function buildInspectorHtml({
   const sourceFormat = formatKeyFromMime(meta?.mime || item?.file?.type, item?.name);
   const frameDescription = isSingle
     ? '单边框 · 一侧留边'
-    : !isOverlay && isWeighted
-      ? '全边框 · 信息侧加宽'
-      : '全边框 · 四周等宽';
+    : !isOverlay && isOpposite
+      ? '全边框 · 对边等宽'
+      : !isOverlay && isWeighted
+        ? '全边框 · 信息侧加宽'
+        : '全边框 · 四周等宽';
   const overlayDescription = isOverlay ? '直接叠加 · 不加边框' : '直接叠加 · 不占画面';
 
   const styleOptions = `
@@ -2160,9 +2391,11 @@ export function buildInspectorHtml({
           ? '背景板'
           : isSingle
             ? '单边框'
-            : isWeighted
-              ? '全边框 · 信息侧加宽'
-              : '全边框 · 等宽';
+            : isOpposite
+              ? '全边框 · 对边等宽'
+              : isWeighted
+                ? '全边框 · 信息侧加宽'
+                : '全边框 · 等宽';
 
   const mobileTabDefs = [
     ['layout', '版式', 'frame'],
@@ -2353,8 +2586,8 @@ export function buildAddFieldModalHtml({ candidates, addedIds }) {
           ${body}
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">选择后会立即加入水印；最多可添加 24 个附加字段。GPS 字段同样会以原始字段名列出，是否加入水印由你决定；导出 JPG 时另有两个复选框。</span>
-          <button type="button" class="btn btn-quiet" data-action="close-modal">完成</button>
+          <span class="modal-footer-note">选择后点击「完成」才会加入水印；点击叉号会丢弃本次选择；最多可添加 24 个附加字段。GPS 字段同样会以原始字段名列出，是否加入水印由你决定；导出 JPG 时另有两个复选框。</span>
+          <button type="button" class="btn btn-quiet" data-action="add-field-confirm">完成</button>
         </div>
       </div>
     </div>`;
@@ -2424,7 +2657,9 @@ function fontPickerSeriesRows(fonts, isLogo, current) {
             </span>
             <span class="font-series-chevron">${icon('chevronRight', 16)}</span>
           </button>
-          <div class="font-series-options"${open ? '' : ' hidden'}>${styleOptions}</div>
+          <div class="font-series-options${open ? ' is-open' : ''}"${open ? '' : ' inert'}>
+            <div class="font-series-options-inner">${styleOptions}</div>
+          </div>
         </div>`;
     })
     .join('');
@@ -2440,16 +2675,14 @@ export function buildFontPickerModalHtml({ target = 'logo', current = '', userFo
   const fonts = Array.isArray(userFonts) ? userFonts : [];
   const sections = [];
 
-  if (!isLogo) {
-    sections.push(
-      fontPickerSection(
-        '基础字体',
-        BUILTIN_FONTS.map((font) =>
-          fontPickerOption(font.id, font.name, font.sans, current === font.id),
-        ).join(''),
-      ),
-    );
-  }
+  sections.push(
+    fontPickerSection(
+      '基础字体',
+      BUILTIN_FONTS.map((font) =>
+        fontPickerOption(font.id, font.name, font.sans, current === font.id),
+      ).join(''),
+    ),
+  );
 
   const logoGroups = [
     ['chinese-calligraphy', '中文书法字体'],
@@ -2515,15 +2748,45 @@ export function fieldFontName(fontId, userFonts = []) {
   return BUILTIN_FONTS.find((font) => font.id === fontId)?.name || '默认搭配';
 }
 
+function verticalPositionControl({ id, action, label, value, enabled }) {
+  const percent = Math.round(Number.isFinite(Number(value)) ? Number(value) : 50);
+  const button = (text, next) =>
+    segButton(
+      text,
+      action,
+      String(next),
+      Math.abs(percent - next) < 0.5,
+    );
+  return `
+    <div class="field-style-block" id="${id}"${enabled ? '' : ' hidden'}>
+      <div class="field-style-label"><span>${esc(label)}</span><span class="value" data-vertical-value="${id}">${percent}%</span></div>
+      ${seg('three', [button('上', 0), button('中', 50), button('下', 100)].join(''))}
+      <input id="${id}Input" type="range" min="0" max="100" step="1" value="${percent}" aria-label="${esc(label)}">
+      <div class="field-style-scale"><span>上 0%</span><span>中 50%</span><span>下 100%</span></div>
+    </div>`;
+}
+
 export function buildFieldStyleModalHtml({
   title,
   style,
+  content = null,
+  verticalEnabled = false,
   globalInk,
   userFonts = [],
   globalFontId = 'mixed',
+  dateSeparator = null,
 }) {
+  const isDateField = typeof dateSeparator === 'string';
+  const dateSign = isDateField && dateSeparator ? dateSeparator : '.';
   const size = Number.isFinite(Number(style?.size)) ? Number(style.size) : 1;
   const sizePercent = Math.round(size * 100);
+  const opacity = Number.isFinite(Number(style?.opacity))
+    ? Math.min(1, Math.max(0, Number(style.opacity)))
+    : 1;
+  const opacityPercent = Math.round(opacity * 100);
+  const vertical = Number.isFinite(Number(style?.vertical))
+    ? Math.min(100, Math.max(0, Number(style.vertical)))
+    : 50;
   const rawWeight = style?.weight;
   const weight = ['300', '400', '500', '600', '700'].includes(String(rawWeight))
     ? String(rawWeight)
@@ -2568,13 +2831,73 @@ export function buildFieldStyleModalHtml({
       <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="fieldStyleModalTitle">
         <div class="modal-head">
           <div>
-            <div class="eyebrow">FIELD TYPOGRAPHY</div>
-            <h2 id="fieldStyleModalTitle">${esc(title)} · 文字样式</h2>
-            <p>单独调整这个字段的字体、字号、字重与颜色。</p>
+            <div class="eyebrow">FIELD SETTINGS</div>
+            <h2 id="fieldStyleModalTitle">${esc(title)} · 字段设置</h2>
+            <p>设置这个字段的显示数据、前后缀与文字样式。</p>
           </div>
           ${modalCloseButton()}
         </div>
         <div class="modal-body field-style-body">
+          <div class="field-style-block field-content-block">
+            <div class="field-style-label">
+              <span>数据</span>
+              <span class="value" data-field-content-state>${content?.hasOverride ? '当前照片已改写' : '当前照片识别值'}</span>
+            </div>
+            <div class="field-content-row">
+              <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="仅当前照片" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据">
+              <button type="button" class="btn btn-quiet field-content-reset" data-action="field-content-reset"${content?.hasOverride ? '' : ' disabled'}>重置</button>
+            </div>
+            <p class="help">这里只填写数据本身，不包含下面的前后缀。数据改写仅对当前照片生效，不会写入预设。</p>
+          </div>
+
+          ${
+            isDateField
+              ? `<div class="field-style-block field-date-block">
+            <div class="field-style-label">
+              <span>日期分隔符</span>
+              <span class="value">随预设保存</span>
+            </div>
+            ${seg(
+              'three',
+              [
+                segButton('点 .', 'date-separator-quick', '.', dateSign === '.'),
+                segButton('横线 -', 'date-separator-quick', '-', dateSign === '-'),
+                segButton('斜杠 /', 'date-separator-quick', '/', dateSign === '/'),
+              ].join(''),
+            )}
+            <label class="field-date-custom" for="dateSeparatorInput">
+              <span>自定义</span>
+              <input id="dateSeparatorInput" class="field-text-input field-date-input" type="text" value="${esc(dateSign)}" maxlength="3" placeholder="." autocomplete="off" spellcheck="false" aria-label="自定义日期分隔符">
+            </label>
+            <p class="help">日期显示为 <b data-date-separator-preview>2026${esc(dateSign)}12${esc(dateSign)}23</b>。默认使用点号，可改为横线、斜杠或自定义分隔符。</p>
+          </div>`
+              : ''
+          }
+
+          <div class="field-style-block">
+            <div class="field-style-label">
+              <span>前缀 / 后缀</span>
+              <span class="value">随预设保存</span>
+            </div>
+            <div class="field-affix-inputs">
+              <div class="field-affix-field">
+                <div class="field-affix-head">
+                  <span>前缀</span>
+                  <button type="button" class="field-aa field-affix-aa${content?.hasPrefixStyle ? ' is-custom' : ''}" data-action="field-affix-style" data-affix="prefix" aria-label="设置前缀文字样式" title="设置前缀文字样式：大小 / 字体 / 字重 / 颜色">Aa</button>
+                </div>
+                <input id="fieldPrefixInput" class="field-text-input" type="text" value="${esc(content?.prefix || '')}" placeholder="无" maxlength="80" autocomplete="off" spellcheck="false" aria-label="字段前缀">
+              </div>
+              <div class="field-affix-field">
+                <div class="field-affix-head">
+                  <span>后缀</span>
+                  <button type="button" class="field-aa field-affix-aa${content?.hasSuffixStyle ? ' is-custom' : ''}" data-action="field-affix-style" data-affix="suffix" aria-label="设置后缀文字样式" title="设置后缀文字样式：大小 / 字体 / 字重 / 颜色">Aa</button>
+                </div>
+                <input id="fieldSuffixInput" class="field-text-input" type="text" value="${esc(content?.suffix || '')}" placeholder="无" maxlength="80" autocomplete="off" spellcheck="false" aria-label="字段后缀">
+              </div>
+            </div>
+            <p class="help">显示为：前缀 + 数据 + 后缀。前缀和后缀会随预设保存，换到其他照片仍会生效。</p>
+          </div>
+
           <div class="field-style-block">
             <div class="field-style-label"><span>字体</span><span class="value" data-field-font-mode>${fontFollow ? `跟随全局（${esc(fieldFontName(globalFontId, availableFonts))}）` : esc(fieldFontName(selectedFont, availableFonts))}</span></div>
             <label class="meta-check field-follow-check">
@@ -2593,6 +2916,14 @@ export function buildFieldStyleModalHtml({
             <input id="fieldSizeInput" type="range" min="20" max="500" step="5" value="${sizePercent}" aria-label="字段字号比例" data-autofocus>
             <div class="field-style-scale"><span>20%</span><span>100%</span><span>500%</span></div>
           </div>
+
+          ${verticalPositionControl({
+            id: 'fieldVertical',
+            action: 'field-vertical',
+            label: '数据垂直位置',
+            value: vertical,
+            enabled: verticalEnabled,
+          })}
 
           <div class="field-style-block">
             <div class="field-style-label"><span>字重</span><span class="value" data-field-weight-value>${weight === 'auto' ? '跟随默认' : weight}</span></div>
@@ -2616,10 +2947,162 @@ export function buildFieldStyleModalHtml({
             </div>
           </div>
 
+          <div class="field-style-block">
+            <div class="field-style-label"><span>透明度</span><span class="value" data-field-opacity-value>${opacityPercent}%</span></div>
+            <input id="fieldOpacityInput" type="range" min="0" max="100" step="1" value="${opacityPercent}" aria-label="字段透明度">
+            <div class="field-style-scale"><span>透明 0%</span><span>100%</span></div>
+          </div>
+
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-quiet" data-action="field-style-reset">恢复默认</button>
-          <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+          <button type="button" class="btn btn-quiet" data-action="field-style-reset">恢复字段默认</button>
+          <button type="button" class="btn btn-primary" data-action="field-style-confirm">完成</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function buildAffixStyleModalHtml({
+  title,
+  side = 'prefix',
+  style = {},
+  fallback = {},
+  verticalEnabled = false,
+  globalInk = '#26231F',
+  globalFontId = 'mixed',
+  userFonts = [],
+}) {
+  const fallbackFont =
+    fallback?.fontFollow === false && fallback?.font ? fallback.font : globalFontId || 'mixed';
+  const fontFollow = style?.fontFollow !== false;
+  const selectedFont =
+    fontFollow || typeof style?.font !== 'string' ? fallbackFont : style.font;
+  const sizeRaw = Number(style?.size);
+  const hasSize = Number.isFinite(sizeRaw) && sizeRaw > 0;
+  const size = hasSize ? Math.min(5, Math.max(0.2, sizeRaw)) : Number(fallback?.size) || 1;
+  const sizePercent = Math.round(size * 100);
+  const weightRaw = Number(style?.weight);
+  const weight = [300, 400, 500, 600, 700].includes(weightRaw)
+    ? String(weightRaw)
+    : 'auto';
+  const colorFollow = style?.colorFollow !== false;
+  const fallbackColor =
+    fallback?.colorFollow === false && fallback?.color
+      ? String(fallback.color).toUpperCase()
+      : String(globalInk || '#26231F').toUpperCase();
+  const ink = colorFollow ? fallbackColor : String(style?.color || fallbackColor).toUpperCase();
+  const opacityFollow = style?.opacity === undefined;
+  const fallbackOpacity = Number.isFinite(Number(fallback?.opacity))
+    ? Math.min(1, Math.max(0, Number(fallback.opacity)))
+    : 1;
+  const opacity = opacityFollow
+    ? fallbackOpacity
+    : Math.min(1, Math.max(0, Number(style.opacity)));
+  const opacityPercent = Math.round(opacity * 100);
+  const vertical = Number.isFinite(Number(style?.vertical))
+    ? Math.min(100, Math.max(0, Number(style.vertical)))
+    : 50;
+  const label = side === 'suffix' ? '后缀' : '前缀';
+  const weightOptions = [
+    ['auto', '跟随', '跟随字段数据字重'],
+    ['300', '细', '300'],
+    ['400', '常规', '400'],
+    ['500', '中等', '500'],
+    ['600', '半粗', '600'],
+    ['700', '粗', '700'],
+  ];
+  const weightButtons = weightOptions
+    .map(([value, text, title]) =>
+      segButton(text, 'affix-weight', value, weight === value, `title="${title}"`),
+    )
+    .join('');
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="affixStyleModalTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">AFFIX STYLE</div>
+            <h2 id="affixStyleModalTitle">${esc(title)} · ${label}样式</h2>
+            <p>单独设置这个${label}的字体、字号、字重与颜色；默认跟随字段数据。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body field-style-body">
+          <div class="field-style-block">
+            <div class="field-style-label">
+              <span>字体</span>
+              <span class="value" data-affix-font-mode>${fontFollow ? `跟随数据（${esc(fieldFontName(fallbackFont, userFonts))}）` : esc(fieldFontName(selectedFont, userFonts))}</span>
+            </div>
+            <label class="meta-check field-follow-check">
+              <input type="checkbox" id="affixFontFollow"${fontFollow ? ' checked' : ''}>
+              <span class="meta-check-box">${icon('check', 11)}</span>
+              <span class="meta-check-text"><b>跟随数据字体</b><em>取消勾选后可单独选择${label}字体</em></span>
+            </label>
+            <button type="button" id="affixFontTrigger" class="font-picker-trigger field-font-trigger" data-action="open-font-picker" data-value="affix" aria-label="选择${label}字体"${fontFollow ? ' disabled' : ''}>
+              <span class="font-picker-value" data-affix-font-name style="font-family:${esc(fieldFontPreviewFamily(selectedFont, userFonts))}">${esc(fieldFontName(selectedFont, userFonts))}</span>
+              <span class="font-picker-chevron">${icon('chevronRight', 15)}</span>
+            </button>
+          </div>
+
+          <div class="field-style-block">
+            <div class="field-style-label">
+              <span>字号</span>
+              <span class="value" data-affix-size-value>${sizePercent}%${hasSize ? '' : ' · 跟随数据'}</span>
+            </div>
+            <label class="meta-check field-follow-check">
+              <input type="checkbox" id="affixSizeFollow"${hasSize ? '' : ' checked'}>
+              <span class="meta-check-box">${icon('check', 11)}</span>
+              <span class="meta-check-text"><b>跟随数据字号</b><em>取消勾选后可单独设置${label}字号</em></span>
+            </label>
+            <input id="affixSizeInput" type="range" min="20" max="500" step="5" value="${sizePercent}" aria-label="${label}字号比例"${hasSize ? '' : ' disabled'}>
+            <div class="field-style-scale"><span>20%</span><span>跟随数据</span><span>500%</span></div>
+          </div>
+
+          ${verticalPositionControl({
+            id: 'affixVertical',
+            action: 'affix-vertical',
+            label: `${label}垂直位置`,
+            value: vertical,
+            enabled: verticalEnabled,
+          })}
+
+          <div class="field-style-block">
+            <div class="field-style-label"><span>字重</span><span class="value" data-affix-weight-value>${weight === 'auto' ? '跟随数据' : weight}</span></div>
+            ${seg('six field-weight-seg affix-weight-seg', weightButtons)}
+            <div class="field-style-scale"><span>细</span><span>跟随</span><span>粗</span></div>
+          </div>
+
+          <div class="field-style-block">
+            <div class="field-style-label"><span>颜色</span><span class="value" data-affix-color-mode>${colorFollow ? '跟随数据' : ink}</span></div>
+            <label class="meta-check field-follow-check">
+              <input type="checkbox" id="affixColorFollow"${colorFollow ? ' checked' : ''}>
+              <span class="meta-check-box">${icon('check', 11)}</span>
+              <span class="meta-check-text"><b>跟随数据颜色</b><em>取消勾选后可单独为${label}取色</em></span>
+            </label>
+            <div class="custom-color-row field-style-color-row${colorFollow ? ' is-disabled' : ''}">
+              ${colorSwatchButton({ id: 'affixColorInput', target: 'affix', color: ink, label: `${label}独立颜色`, disabled: colorFollow })}
+              <div class="custom-color-info">
+                <span>独立颜色</span>
+                <code data-affix-color-code>${esc(ink)}</code>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-style-block">
+            <div class="field-style-label"><span>透明度</span><span class="value" data-affix-opacity-value>${opacityFollow ? '跟随数据' : `${opacityPercent}%`}</span></div>
+            <label class="meta-check field-follow-check">
+              <input type="checkbox" id="affixOpacityFollow"${opacityFollow ? ' checked' : ''}>
+              <span class="meta-check-box">${icon('check', 11)}</span>
+              <span class="meta-check-text"><b>跟随数据透明度</b><em>取消勾选后可单独设置${label}透明度</em></span>
+            </label>
+            <input id="affixOpacityInput" type="range" min="0" max="100" step="1" value="${opacityPercent}" aria-label="${label}透明度"${opacityFollow ? ' disabled' : ''}>
+            <div class="field-style-scale"><span>透明 0%</span><span>100%</span></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-quiet" data-action="affix-style-reset">恢复跟随数据</button>
+          <button type="button" class="btn btn-primary" data-action="affix-style-confirm">完成</button>
         </div>
       </div>
     </div>`;
@@ -2653,6 +3136,8 @@ function presetSummary(config) {
     } · ${modeText}`;
   } else if (config.frame?.kind === 'single') {
     styleText = `单边框 · ${ZONE_LABELS[config.frame.side] || '下边'}`;
+  } else if (config.frame?.fullMode === 'opposite') {
+    styleText = '全边框 · 对边等宽';
   } else if (config.frame?.fullMode === 'weighted') {
     styleText = '全边框 · 信息侧加宽';
   } else {
@@ -2713,6 +3198,7 @@ export function buildPresetsModalHtml({ presets }) {
           </div>
           <button type="button" class="btn btn-quiet preset-apply" data-action="apply-preset" data-value="${esc(preset.id)}">套用</button>
           <button type="button" class="btn btn-quiet preset-export" data-action="export-preset" data-value="${esc(preset.id)}" title="导出这个预设" aria-label="导出预设 ${esc(preset.name)}">导出</button>
+          <button type="button" class="btn btn-quiet preset-rename" data-action="rename-preset" data-value="${esc(preset.id)}" title="重命名这个预设" aria-label="重命名预设 ${esc(preset.name)}">改名</button>
           <button type="button" class="icon-btn preset-delete" data-action="delete-preset" data-value="${esc(preset.id)}" title="删除预设（不可恢复）" aria-label="删除预设 ${esc(preset.name)}">${icon('trash', 15)}</button>
         </div>`;
     })

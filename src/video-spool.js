@@ -1,4 +1,4 @@
-const SPOOL_PREFIX = 'luokuan-video-segment-';
+const SPOOL_PREFIX = 'versomark-video-segment-';
 const CHUNK_HEADER_SIZE = 21;
 
 function spoolFileName(exportId, segmentIndex) {

@@ -558,21 +558,32 @@ export function detectHevcEncoderSupport() {
   return hevcSupportPromise;
 }
 
-async function chooseEncoderConfig(width, height, qualityValue, frameRate, videoCodec = 'h264') {
+async function chooseEncoderConfig(
+  width,
+  height,
+  qualityValue,
+  frameRate,
+  videoCodec = 'h264',
+  bitrateOverride = 0,
+) {
   if (typeof VideoEncoder === 'undefined') {
     throw new Error('当前环境不支持视频编码，请使用新版 Chrome 或 Edge');
   }
   const targetCodec = videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const requestedBitrate = Number(bitrateOverride);
   const attempt = async (targetWidth, targetHeight) => {
-    const bitrate = Math.min(
-      30_000_000,
-      Math.max(
-        1_500_000,
-        Math.round(
-          targetWidth * targetHeight * frameRate * 0.12 * (0.6 + qualityValue * 0.8),
-        ),
-      ),
-    );
+    const bitrate =
+      requestedBitrate > 0
+        ? Math.min(100_000_000, Math.max(200_000, Math.round(requestedBitrate)))
+        : Math.min(
+            30_000_000,
+            Math.max(
+              1_500_000,
+              Math.round(
+                targetWidth * targetHeight * frameRate * 0.12 * (0.6 + qualityValue * 0.8),
+              ),
+            ),
+          );
     for (const codec of encoderCodecCandidates(
       targetWidth,
       targetHeight,
@@ -629,7 +640,14 @@ function muxerVideoCodec(encoderConfig) {
   return codec.startsWith('hvc1') || codec.startsWith('hev1') ? 'hevc' : 'avc';
 }
 
-async function resolveEncoderTarget(width, height, qualityValue, frameRate, videoCodec = 'h264') {
+async function resolveEncoderTarget(
+  width,
+  height,
+  qualityValue,
+  frameRate,
+  videoCodec = 'h264',
+  bitrateOverride = 0,
+) {
   const requestedVideoCodec = videoCodec === 'hevc' ? 'hevc' : 'h264';
   try {
     const target = await chooseEncoderConfig(
@@ -638,13 +656,21 @@ async function resolveEncoderTarget(width, height, qualityValue, frameRate, vide
       qualityValue,
       frameRate,
       requestedVideoCodec,
+      bitrateOverride,
     );
     return { ...target, requestedVideoCodec, codecFallback: false };
   } catch (error) {
     if (requestedVideoCodec !== 'hevc') throw error;
     // A saved H.265 preference must still export on devices that only expose
     // an H.264 encoder; make that switch visible in the result warning.
-    const target = await chooseEncoderConfig(width, height, qualityValue, frameRate, 'h264');
+    const target = await chooseEncoderConfig(
+      width,
+      height,
+      qualityValue,
+      frameRate,
+      'h264',
+      bitrateOverride,
+    );
     return { ...target, requestedVideoCodec, codecFallback: true };
   }
 }
@@ -659,6 +685,7 @@ export async function inspectVideoOutputPlan({
   quality = 0.9,
   frameRate = 30,
   videoCodec = 'h264',
+  bitrate = 0,
 }) {
   if (typeof VideoEncoder === 'undefined') {
     return {
@@ -675,6 +702,7 @@ export async function inspectVideoOutputPlan({
       qualityValue,
       Math.max(1, Number(frameRate) || 30),
       videoCodec,
+      bitrate,
     );
     return {
       supported: true,
@@ -683,6 +711,7 @@ export async function inspectVideoOutputPlan({
       requestedVideoCodec: target.requestedVideoCodec,
       videoCodec: target.videoCodec,
       codecFallback: target.codecFallback,
+      bitrate: target.config?.bitrate || bitrate || 0,
     };
   } catch (error) {
     return {
@@ -746,7 +775,7 @@ async function createVideoOutputSink(exportId) {
       typeof FileSystemWritableFileStreamTarget !== 'undefined'
     ) {
       const dir = await navigator.storage.getDirectory();
-      const name = `luokuan-video-${exportId}.mp4`;
+      const name = `versomark-video-${exportId}.mp4`;
       const handle = await dir.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
       let settled = false;
@@ -1480,6 +1509,7 @@ export async function exportVideoWatermark({
   onProgress,
   quality = 0.9,
   videoCodec = 'h264',
+  bitrate = 0,
   parallel = true,
   maxParallelSegments = 0,
   workerRender = null,
@@ -1532,6 +1562,7 @@ export async function exportVideoWatermark({
     qualityValue,
     frameRate,
     videoCodec,
+    bitrate,
   );
   throwIfAborted(signal);
   const encoderConfig = encoderTarget.config;

@@ -9,7 +9,7 @@ import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import { HARDWARE_FONTS } from './hardware-fonts.js';
 
 /* ------------------------------------------------------------------ */
-/* 落•款 · canvas watermark renderer                                    */
+/* VersoMark · canvas watermark renderer                                    */
 /* ------------------------------------------------------------------ */
 
 export const FONT_SANS =
@@ -27,7 +27,7 @@ export const BUILTIN_FONTS = [
     id: 'mixed',
     name: '默认搭配',
     note: '黑体参数 + 宋体署名',
-    sample: '落•款 Aa',
+    sample: 'VersoMark Aa',
     sans: FONT_SANS,
     serif: FONT_SERIF,
   },
@@ -35,7 +35,7 @@ export const BUILTIN_FONTS = [
     id: 'sans',
     name: '现代黑体',
     note: '干净、克制',
-    sample: '落•款 Aa',
+    sample: 'VersoMark Aa',
     sans: FONT_SANS,
     serif: FONT_SANS,
   },
@@ -43,7 +43,7 @@ export const BUILTIN_FONTS = [
     id: 'serif',
     name: '文艺衬线',
     note: '书卷、编辑感',
-    sample: '落•款 Aa',
+    sample: 'VersoMark Aa',
     sans: FONT_SERIF,
     serif: FONT_SERIF,
   },
@@ -51,7 +51,7 @@ export const BUILTIN_FONTS = [
     id: 'mono',
     name: '等宽字体',
     note: '参数、技术感',
-    sample: '落•款 Aa',
+    sample: 'VersoMark Aa',
     sans: FONT_MONO,
     serif: FONT_MONO,
   },
@@ -104,6 +104,8 @@ export const TEXT_LOGO_FONTS = [
  */
 export function resolveLogoFontFamily(fontId, userFonts = []) {
   const fallback = TEXT_LOGO_FONTS[0].family;
+  const basic = BUILTIN_FONTS.find((candidate) => candidate.id === fontId);
+  if (basic) return basic.sans;
   if (typeof fontId === 'string' && fontId.startsWith('user:')) {
     const id = fontId.slice(5);
     const record = Array.isArray(userFonts) ? userFonts.find((font) => font.id === id) : null;
@@ -119,6 +121,7 @@ export function resolveLogoFontFamily(fontId, userFonts = []) {
 
 /** Primary family name of a logo font, useful for `document.fonts.load`. */
 export function logoFontLoadFamily(fontId, userFonts = []) {
+  if (BUILTIN_FONTS.some((candidate) => candidate.id === fontId)) return '';
   if (typeof fontId === 'string' && fontId.startsWith('user:')) {
     const id = fontId.slice(5);
     const record = Array.isArray(userFonts) ? userFonts.find((font) => font.id === id) : null;
@@ -641,7 +644,12 @@ export function getComposition(meta, config) {
     const zone = ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
       ? config.frame.zone
       : 'bottom';
-    const fullMode = config.frame.fullMode === 'weighted' ? 'weighted' : 'equal';
+    const fullMode =
+      config.frame.fullMode === 'weighted'
+        ? 'weighted'
+        : config.frame.fullMode === 'opposite'
+          ? 'opposite'
+          : 'equal';
     let margins;
     let referenceMargins;
     if (fullMode === 'equal') {
@@ -668,6 +676,18 @@ export function getComposition(meta, config) {
       margins[zone] = info;
       referenceMargins = { top: thin, right: thin, bottom: thin, left: thin };
       referenceMargins[zone] = baseInfo;
+      if (fullMode === 'opposite') {
+        const opposite =
+          zone === 'top'
+            ? 'bottom'
+            : zone === 'bottom'
+              ? 'top'
+              : zone === 'left'
+                ? 'right'
+                : 'left';
+        margins[opposite] = info;
+        referenceMargins[opposite] = baseInfo;
+      }
     }
     const { top, right, bottom, left } = margins;
     const canvasW = W + left + right + linerInset * 2;
@@ -922,7 +942,49 @@ function readFieldStyle(config, key) {
   const fontFollow = source.fontFollow !== false;
   const font =
     typeof source.font === 'string' && FIELD_FONT_CHOICE.test(source.font) ? source.font : null;
-  return { size, weight, color, fontFollow, font };
+  const opacityNumber = Number(source.opacity);
+  const opacity =
+    Number.isFinite(opacityNumber) && opacityNumber >= 0 ? clamp(opacityNumber, 0, 1) : 1;
+  const verticalNumber = Number(source.vertical);
+  const vertical = Number.isFinite(verticalNumber) ? clamp(verticalNumber, 0, 100) : 50;
+  return { size, weight, color, fontFollow, font, opacity, vertical };
+}
+
+/** Per-side prefix/suffix override. Null means follow the field's data style. */
+function readAffixStyle(config, key, side) {
+  const source =
+    config.fieldAffixes &&
+    config.fieldAffixes[key] &&
+    typeof config.fieldAffixes[key][`${side}Style`] === 'object'
+      ? config.fieldAffixes[key][`${side}Style`]
+      : {};
+  const sizeNumber = Number(source.size);
+  const size =
+    Number.isFinite(sizeNumber) && sizeNumber > 0 ? clamp(sizeNumber, 0.2, 5) : null;
+  const weightNumber = Number(source.weight);
+  const weight = [300, 400, 500, 600, 700].includes(weightNumber)
+    ? weightNumber
+    : null;
+  const colorFollow = source.colorFollow !== false;
+  const color =
+    !colorFollow && /^#[0-9a-f]{6}$/i.test(String(source.color || ''))
+      ? String(source.color).toUpperCase()
+      : null;
+  const fontFollow = source.fontFollow !== false;
+  const font =
+    !fontFollow &&
+    typeof source.font === 'string' &&
+    FIELD_FONT_CHOICE.test(source.font)
+      ? source.font
+      : null;
+  const opacityNumber = Number(source.opacity);
+  const opacity =
+    Number.isFinite(opacityNumber) && opacityNumber >= 0
+      ? clamp(opacityNumber, 0, 1)
+      : null;
+  const verticalNumber = Number(source.vertical);
+  const vertical = Number.isFinite(verticalNumber) ? clamp(verticalNumber, 0, 100) : 50;
+  return { size, weight, color, font, opacity, vertical };
 }
 
 function resolveFieldFontFamily(config, style, roleFamily) {
@@ -984,6 +1046,13 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     config._patternImages instanceof Map ? config._patternImages : new Map();
   const fontFamilies = config._fonts || { sans: FONT_SANS, serif: FONT_SERIF };
   const ink = config.inkColor || '#26231F';
+  const logoTextWeight = (() => {
+    const weight = Number(logo?.weight);
+    return Number.isFinite(weight) && weight > 0
+      ? Math.min(900, Math.max(100, Math.round(weight)))
+      : 400;
+  })();
+  const logoTextColor = logo?.color || ink;
   const overlay = comp.type === 'overlay';
   const detachedPlacement = options.placementMode === 'detached';
   const hasLogo = Boolean(logo && (logo.img || (logo.type === 'text' && logo.text)));
@@ -991,7 +1060,12 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   let logoAspect = 1;
   if (hasLogo) {
     if (logoIsText) {
-      useFont(ctx, { family: logo.fontFamily || FONT_SERIF, weight: 400, size: 100, tracking: 0 });
+      useFont(ctx, {
+        family: logo.fontFamily || FONT_SERIF,
+        weight: logoTextWeight,
+        size: 100,
+        tracking: 0,
+      });
       logoAspect = clamp(ctx.measureText(logo.text).width / 100, 0.15, 20);
     } else {
       logoAspect = clamp(Number(logo.aspect) || 1, 0.15, 20);
@@ -1091,7 +1165,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     return visible;
   };
 
-  const segmentFor = (entry, fit) => {
+  const segmentFor = (entry, fit, widthLimit = availU) => {
     if (entry.type === 'separator') {
       const style = entry.style || {};
       if (entry.glyph === VERTICAL_FIELD_GLYPH) {
@@ -1124,7 +1198,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     if (entry.logo) {
       let height = base.logo * fit;
       let width = height * logoAspect;
-      const maxWidth = availU * (logoIsText ? 0.42 : 0.34);
+      const maxWidth = widthLimit * (logoIsText ? 0.42 : 0.34);
       if (width > maxWidth) {
         width = maxWidth;
         height = width / logoAspect;
@@ -1136,7 +1210,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       const aspect = clamp(Number(entry.patternImage?.aspect) || 1, 0.05, 20);
       let height = base.logo * fit * scale;
       let width = height * aspect;
-      const maxWidth = availU * 0.42;
+      const maxWidth = widthLimit * 0.42;
       if (width > maxWidth) {
         width = maxWidth;
         height = width / aspect;
@@ -1152,10 +1226,41 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     const role = TEXT_ROLE_STYLES[item.role] || TEXT_ROLE_STYLES.detail;
     const style = readFieldStyle(config, item.key);
     const unit = item.role === 'model' || item.role === 'custom' ? base.primary : base.secondary;
+    const dataFamily = resolveFieldFontFamily(config, style, role.family);
+    const dataWeight = style.weight === 'auto' ? role.weight : style.weight;
+    const makeRun = (text, side = null) => {
+      const affix = side ? readAffixStyle(config, item.key, side) : null;
+      const fontSize = unit * fit * role.scale * (affix?.size ?? style.size);
+      const font = {
+        family: affix?.font
+          ? resolveFieldFontFamily(
+              config,
+              { fontFollow: false, font: affix.font },
+              role.family,
+            )
+          : dataFamily,
+        weight: affix?.weight ?? dataWeight,
+        size: fontSize,
+        tracking: fontSize * role.tracking,
+      };
+      return {
+        text,
+        font,
+        color: affix?.color ?? style.color,
+        opacity: affix?.opacity ?? style.opacity,
+        vertical: affix?.vertical ?? style.vertical,
+        width: measureWidth(ctx, font, text),
+        height: fontSize * role.lineHeight,
+      };
+    };
+    const runs = [];
+    if (item.prefix) runs.push({ ...makeRun(item.prefix, 'prefix'), kind: 'prefix' });
+    if (item.data) runs.push({ ...makeRun(item.data), kind: 'data' });
+    if (item.suffix) runs.push({ ...makeRun(item.suffix, 'suffix'), kind: 'suffix' });
     const fontSize = unit * fit * role.scale * style.size;
     const font = {
-      family: resolveFieldFontFamily(config, style, role.family),
-      weight: style.weight === 'auto' ? role.weight : style.weight,
+      family: dataFamily,
+      weight: dataWeight,
       size: fontSize,
       tracking: fontSize * role.tracking,
     };
@@ -1164,19 +1269,20 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       tokenId: item.key,
       role: item.role,
       text: item.text,
+      runs,
       font,
-      width: measureWidth(ctx, font, item.text),
-      height: fontSize * role.lineHeight,
+      width: runs.reduce((sum, run) => sum + run.width, 0),
+      height: runs.reduce((max, run) => Math.max(max, run.height), 0),
       color: style.color,
     };
   };
 
-  const segmentListForAtom = (atom, fit) => [
-    segmentFor({ ...atom.element }, fit),
-    ...atom.separators.map((separator) => segmentFor(separator, fit)),
+  const segmentListForAtom = (atom, fit, widthLimit = availU) => [
+    segmentFor({ ...atom.element }, fit, widthLimit),
+    ...atom.separators.map((separator) => segmentFor(separator, fit, widthLimit)),
   ];
 
-  const preparePart = (entries) => {
+  const preparePart = (entries, widthLimit = availU) => {
     const visible = cleanPartEntries(entries);
     if (!visible.some((token) => token.type === 'element')) return null;
     const atoms = [];
@@ -1213,7 +1319,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       return width;
     };
     const preparedAtoms = atoms.map((atom) => {
-      const segments = segmentListForAtom(atom, 1);
+      const segments = segmentListForAtom(atom, 1, widthLimit);
       return { atom, segments, width: segmentWidth(segments) };
     });
     const lineAtoms = [];
@@ -1226,7 +1332,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
         currentLine.length && lastSegment
           ? separatorBoundaryGap(lastSegment, firstSegment, gapAtOne)
           : 0;
-      if (currentLine.length && currentWidth + boundary + prepared.width > availU) {
+      if (currentLine.length && currentWidth + boundary + prepared.width > widthLimit) {
         lineAtoms.push(currentLine);
         currentLine = [];
         currentWidth = 0;
@@ -1243,14 +1349,16 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       }
     }
     if (currentLine.length) lineAtoms.push(currentLine);
-    return { lineAtoms };
+    return { lineAtoms, widthLimit };
   };
 
   const measurePart = (part, fit) => {
     const gap = base.secondary * fit * 0.44;
     const lineGap = base.secondary * fit * 0.7;
     const lines = part.lineAtoms.map((atomList) => {
-      const segments = atomList.flatMap((atom) => segmentListForAtom(atom, fit));
+      const segments = atomList.flatMap((atom) =>
+        segmentListForAtom(atom, fit, part.widthLimit),
+      );
       // A field divider is a vertical rule, not a text glyph. Give it a height
       // relative to the actual nearby text / logo so it stays visually aligned
       // with enlarged fields instead of staying at the base secondary size.
@@ -1302,10 +1410,19 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
   };
 
   const buildGroupLayout = (group, uprightMode = false) => {
-    const orientation = group.orientation === 'vertical' ? 'vertical' : 'horizontal';
+    const sparse = group.positionMode === 'sparse';
+    const sparseAlign = group.sparseAlign === 'around' ? 'around' : 'between';
+    // Sparse groups are rows: parts stack so every line can use the full
+    // available width. Compact groups keep the existing part arrangement.
+    const orientation = sparse
+      ? 'vertical'
+      : group.orientation === 'vertical'
+        ? 'vertical'
+        : 'horizontal';
     const groupAlign = ['left', 'center', 'right'].includes(group.align)
       ? group.align
       : 'left';
+    const sparseTargetWidth = Math.max(1, uprightMode ? availV : availU);
     const raw = rawEntriesFor(group.tokens);
     if (!raw.length) return null;
 
@@ -1325,7 +1442,10 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     }
     const preparedParts = chunks
       .map((chunk) => ({
-        layout: preparePart(chunk.entries),
+        layout: preparePart(
+          chunk.entries,
+          sparse ? sparseTargetWidth : availU,
+        ),
         implicit: chunk.implicit,
         style: chunk.style,
       }))
@@ -1393,14 +1513,24 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       : uprightMode
         ? availU
         : availV;
-    const baseFit = Math.max(
-      0.25,
-      Math.min(
-        1,
-        fitU / Math.max(1, naturalWidth),
-        fitV / Math.max(1, naturalHeight),
-      ),
-    );
+    const baseFit = sparse
+      ? Math.max(
+          0.05,
+          Math.min(
+            1,
+            sparseTargetWidth / Math.max(1, naturalWidth),
+            Math.max(1, uprightMode ? availU : availV) /
+              Math.max(1, naturalHeight),
+          ),
+        )
+      : Math.max(
+          0.25,
+          Math.min(
+            1,
+            fitU / Math.max(1, naturalWidth),
+            fitV / Math.max(1, naturalHeight),
+          ),
+        );
     // Each group can be proportionally reduced without changing other groups.
     const groupScale = nonNegative(group.scale, 100) / 100;
     const fit = Math.max(0.05, baseFit * groupScale);
@@ -1408,6 +1538,58 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     const separatorWidth = Math.max(1, base.secondary * fit * 0.08);
     const separatorMetrics = separatorMetricsAt(fit);
     const measuredParts = parts.map((part) => measurePart(part, fit));
+    if (sparse) {
+      const distributeLine = (line, partGap) => {
+        const segments = line.segments;
+        if (!segments.length) return;
+        const target = sparseTargetWidth;
+        if (segments.length === 1) {
+          line.sparseStart = Math.max(0, (target - segments[0].width) / 2);
+          line.sparseGaps = [];
+        } else {
+          // Existing per-token spacing is kept as a minimum margin; flexbox
+          // distribution then shares the remaining free space. This keeps the
+          // separator "留白" controls meaningful in sparse mode.
+          const naturalGaps = segments
+            .slice(1)
+            .map((segment, index) =>
+              separatorBoundaryGap(segments[index], segment, partGap),
+            );
+          const occupied =
+            segments.reduce((sum, segment) => sum + segment.width, 0) +
+            naturalGaps.reduce((sum, gap) => sum + gap, 0);
+          const free = Math.max(0, target - occupied);
+          const positions = [];
+          if (sparseAlign === 'around') {
+            const extra = free / segments.length;
+            let cursor = extra / 2;
+            for (let index = 0; index < segments.length; index += 1) {
+              positions.push(cursor);
+              cursor += segments[index].width + (naturalGaps[index] || 0) + extra;
+            }
+          } else {
+            const extra = free / (segments.length - 1);
+            let cursor = 0;
+            for (let index = 0; index < segments.length; index += 1) {
+              positions.push(cursor);
+              cursor += segments[index].width + (naturalGaps[index] || 0) + extra;
+            }
+          }
+          line.sparseStart = positions[0] || 0;
+          line.sparseGaps = positions
+            .slice(1)
+            .map(
+              (position, index) =>
+                position - (positions[index] + segments[index].width),
+            );
+        }
+        line.width = target;
+      };
+      for (const part of measuredParts) {
+        for (const line of part.lines) distributeLine(line, part.gap);
+        part.width = sparseTargetWidth;
+      }
+    }
     const contentW =
       orientation === 'vertical'
         ? measuredParts.reduce((max, part) => Math.max(max, part.width), 0)
@@ -1435,6 +1617,8 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       contentW,
       contentH,
       fit,
+      sparse,
+      sparseAlign,
     };
   };
 
@@ -1594,6 +1778,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       rotation: rotationAngle,
       bandRotation: comp.rotation,
       upright,
+      sparse: layout.sparse === true,
       detached: detachedPlacement,
       placementMode: detachedPlacement ? 'detached' : overlay ? 'overlay' : 'band',
       slackU,
@@ -1693,22 +1878,27 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
             : layout.align === 'right'
               ? part.width - line.width
               : 0;
-        let lineCursor = left + offset;
+        let lineCursor =
+          left + offset + (Number.isFinite(line.sparseStart) ? line.sparseStart : 0);
         let previousSegment = null;
+        let segmentIndex = 0;
+        const sparseGaps = Array.isArray(line.sparseGaps) ? line.sparseGaps : null;
         const lineCenterY = lineTop + line.height / 2;
         for (const segment of line.segments) {
           if (previousSegment) {
-            lineCursor += separatorBoundaryGap(previousSegment, segment, part.gap);
+            lineCursor += sparseGaps
+              ? Number(sparseGaps[segmentIndex - 1]) || 0
+              : separatorBoundaryGap(previousSegment, segment, part.gap);
           }
           if (segment.kind === 'logo') {
             if (logoIsText) {
               useFont(context, {
                 family: logo.fontFamily || FONT_SERIF,
-                weight: 400,
+                weight: logoTextWeight,
                 size: segment.height,
                 tracking: 0,
               });
-              context.fillStyle = ink;
+              context.fillStyle = logoTextColor;
               context.fillText(logo.text, lineCursor, lineCenterY);
             } else {
               context.imageSmoothingEnabled = true;
@@ -1758,13 +1948,31 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
             context.fill();
           } else {
             const identity = segment.role === 'model' || segment.role === 'custom';
-            const alpha = segment.color ? 1 : identity ? 1 : overlay ? 0.8 : 0.68;
-            useFont(context, segment.font);
-            context.fillStyle = segment.color || withAlpha(ink, alpha);
-            context.fillText(segment.text, lineCursor, lineCenterY);
+            const defaultAlpha = identity ? 1 : overlay ? 0.8 : 0.68;
+            const runs = Array.isArray(segment.runs) && segment.runs.length
+              ? segment.runs
+              : [{ text: segment.text, font: segment.font, color: segment.color }];
+            let runCursor = lineCursor;
+            for (const run of runs) {
+              const opacity = run.opacity ?? 1;
+              const alpha = (run.color ? 1 : defaultAlpha) * opacity;
+              const runY =
+                lineTop +
+                run.height / 2 +
+                (line.height - run.height) * ((run.vertical ?? 50) / 100);
+              useFont(context, run.font);
+              context.fillStyle = run.color
+                ? alpha >= 0.999
+                  ? run.color
+                  : withAlpha(run.color, alpha)
+                : withAlpha(ink, alpha);
+              context.fillText(run.text, runCursor, runY);
+              runCursor += run.width;
+            }
           }
           lineCursor += segment.width;
           previousSegment = segment;
+          segmentIndex += 1;
         }
         lineTop += line.height + part.lineGap * (line.gapAfterFactor ?? 1);
       }
@@ -2308,7 +2516,9 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   const overlayMode = comp.type === 'overlay';
   const useSideBands =
-    (comp.type === 'frame-full' && comp.fullMode === 'equal' && comp.bands) ||
+    (comp.type === 'frame-full' &&
+      (comp.fullMode === 'equal' || comp.fullMode === 'opposite') &&
+      comp.bands) ||
     (comp.type === 'board' && comp.bands && Object.keys(comp.bands).length > 1);
 
   if (!useSideBands) {
@@ -2406,9 +2616,20 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
   const sideForGroup = (group) => {
     if (group.id === 'main') return comp.zone;
     if (comp.type === 'frame-full') {
-      return ['top', 'right', 'bottom', 'left'].includes(group.frameSide)
-        ? group.frameSide
-        : comp.zone;
+      const frameSides =
+        comp.fullMode === 'opposite'
+          ? [
+              comp.zone,
+              comp.zone === 'top'
+                ? 'bottom'
+                : comp.zone === 'bottom'
+                  ? 'top'
+                  : comp.zone === 'left'
+                    ? 'right'
+                    : 'left',
+            ]
+          : ['top', 'right', 'bottom', 'left'];
+      return frameSides.includes(group.frameSide) ? group.frameSide : comp.zone;
     }
     if (comp.type === 'board') {
       return comp.bands?.[group.boardSide] ? group.boardSide : comp.zone;
@@ -2661,6 +2882,13 @@ export function resolveFrameAutoWidths(meta, config, logo) {
   if (config._frameAutoWidthsResolved === true) return config;
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   if (!groups.length) return config;
+  // A sparse group fills its border; size that border from the group's natural
+  // compact layout, not from the already-expanded sparse width.
+  const measureGroups = groups.map((group) =>
+    group && group.positionMode === 'sparse'
+      ? { ...group, positionMode: 'compact', orientation: 'vertical' }
+      : group,
+  );
   const ctx = makeMeasureContext();
   if (!ctx) return config;
   const baseConfig = config._frameAutoWidths
@@ -2694,6 +2922,54 @@ export function resolveFrameAutoWidths(meta, config, logo) {
     }
   };
 
+  if (comp.fullMode === 'opposite' && comp.bands) {
+    const opposite =
+      comp.zone === 'top'
+        ? 'bottom'
+        : comp.zone === 'bottom'
+          ? 'top'
+          : comp.zone === 'left'
+            ? 'right'
+            : 'left';
+    const pair = [comp.zone, opposite];
+    for (const side of pair) {
+      const band = comp.bands[side];
+      if (!band) continue;
+      const sideComp = {
+        ...comp,
+        band: band.band,
+        localW: band.localW,
+        localH: band.localH,
+        layoutLocalH: band.layoutLocalH,
+        rotation: band.rotation,
+      };
+      const sideGroups = measureGroups.filter((group) => {
+        if (!group || group.detached === true) return false;
+        const groupSide =
+          group.id === 'main'
+            ? comp.zone
+            : pair.includes(group.frameSide)
+              ? group.frameSide
+              : comp.zone;
+        return groupSide === side;
+      });
+      if (!sideGroups.length) continue;
+      const layout = drawBandContent(
+        ctx,
+        sideComp,
+        { ...baseConfig, elementGroups: atOriginalScale(sideGroups) },
+        meta,
+        logo,
+        measureOptions,
+      );
+      considerLayout(layout, band.rotation);
+    }
+    if (required > 0.5) {
+      return { ...baseConfig, _frameAutoWidths: { info: Math.ceil(required) } };
+    }
+    return baseConfig;
+  }
+
   if (comp.fullMode === 'equal' && comp.bands) {
     for (const side of ['top', 'right', 'bottom', 'left']) {
       const band = comp.bands[side];
@@ -2706,7 +2982,7 @@ export function resolveFrameAutoWidths(meta, config, logo) {
         layoutLocalH: band.layoutLocalH,
         rotation: band.rotation,
       };
-      const sideGroups = groups.filter((group) => {
+      const sideGroups = measureGroups.filter((group) => {
         if (!group || group.detached === true) return false;
         const groupSide =
           group.id === 'main'
@@ -2733,7 +3009,7 @@ export function resolveFrameAutoWidths(meta, config, logo) {
     return baseConfig;
   }
 
-  const attached = groups.filter((group) => group && group.detached !== true);
+  const attached = measureGroups.filter((group) => group && group.detached !== true);
   if (!attached.length) return baseConfig;
   const layout = drawBandContent(
     ctx,

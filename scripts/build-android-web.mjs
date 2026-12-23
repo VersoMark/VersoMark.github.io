@@ -2,9 +2,10 @@ import { build } from 'vite';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildInfo } from './build-info.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const target = path.join(root, 'luokuan-android');
+const target = path.join(root, 'versomark-android');
 const temp = path.join(root, '.android-web-build');
 
 function fail(message) {
@@ -21,6 +22,9 @@ async function buildAndroidWeb() {
     root,
     base: './',
     logLevel: 'warn',
+    define: {
+      __WEB_BUILD_VERSION__: JSON.stringify(buildInfo.webVersion),
+    },
     build: {
       outDir: temp,
       emptyOutDir: true,
@@ -38,7 +42,7 @@ async function buildAndroidWeb() {
   html = html.replace(
     /<script type="module" crossorigin src="([^"]+)"><\/script>/,
     (_match, src) =>
-      `<script>window.__LUOKUAN_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script type="module" crossorigin src="${src}"></script>`,
+      `<script>window.__VERSOMARK_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script type="module" crossorigin src="${src}"></script>`,
   );
 
   // Keep the stylesheet before the application script in the head.
@@ -46,7 +50,7 @@ async function buildAndroidWeb() {
   if (stylesheet) {
     html = html.replace(stylesheet[0], '');
     html = html.replace(
-      /(<script>window\.__LUOKUAN_ANDROID__=true;)/,
+      /(<script>window\.__VERSOMARK_ANDROID__=true;)/,
       `${stylesheet[0]}\n    $1`,
     );
   }
@@ -55,13 +59,13 @@ async function buildAndroidWeb() {
     /<link rel="icon"[^>]*>/,
     '<link rel="icon" type="image/png" href="./icon.png" />',
   );
-  html = html.replace(/<title>.*?<\/title>/, '<title>落•款</title>');
+  html = html.replace(/<title>.*?<\/title>/, '<title>VersoMark</title>');
   html = html.replace(
-    /content="落•款 — 纯前端照片与视频水印工坊。/g,
-    'content="落•款 — 纯前端照片与视频水印工坊。',
+    /content="VersoMark — 纯前端照片与视频水印工坊。/g,
+    'content="VersoMark — 纯前端照片与视频水印工坊。',
   );
 
-  if (!html.includes('__LUOKUAN_ANDROID__')) fail('Android runtime flag was not injected.');
+  if (!html.includes('__VERSOMARK_ANDROID__')) fail('Android runtime flag was not injected.');
 
   await fs.writeFile(indexfile, html, 'utf8');
 
@@ -98,7 +102,7 @@ async function buildAndroidWeb() {
   await fs.rename(indexfile, path.join(target, 'index.html'));
   await fs.rm(temp, { recursive: true, force: true });
 
-  console.log('Android web assets rebuilt in luokuan-android/.');
+  console.log('Android web assets rebuilt in versomark-android/.');
 }
 
 buildAndroidWeb().catch((error) => {

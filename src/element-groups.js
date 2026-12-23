@@ -261,6 +261,8 @@ export function createMainGroup(activeOrder, position = null, options = {}) {
     align: ['left', 'center', 'right'].includes(options.defaultAlign)
       ? options.defaultAlign
       : 'left',
+    positionMode: 'compact',
+    sparseAlign: 'between',
     collapsed: false,
     hidden: false,
     detached: false,
@@ -381,6 +383,8 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       align: ['left', 'center', 'right'].includes(entry.align)
         ? entry.align
         : defaultAlign,
+      positionMode: entry.positionMode === 'sparse' ? 'sparse' : 'compact',
+      sparseAlign: entry.sparseAlign === 'around' ? 'around' : 'between',
       collapsed: entry.collapsed === true,
       hidden: entry.hidden === true,
       detached: !isMain && entry.detached === true,
@@ -452,6 +456,8 @@ function sanitizeGroups(rawGroups, known, mainFallback, defaultAlign = 'left') {
       rotation: 0,
       rotationMode: 'follow',
       align: defaultAlign,
+      positionMode: 'compact',
+      sparseAlign: 'between',
       collapsed: false,
       hidden: false,
       detached: false,
@@ -503,6 +509,8 @@ export function normalizeElementGroups(config, options = {}) {
       rotation: 0,
       rotationMode: 'follow',
       align: defaultAlign,
+      positionMode: 'compact',
+      sparseAlign: 'between',
       collapsed: false,
       hidden: false,
       detached: false,

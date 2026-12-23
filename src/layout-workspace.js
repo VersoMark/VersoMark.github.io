@@ -12,12 +12,15 @@ export const LAYOUT_VISUAL_KEYS = [
   'paperBlur',
   'paperColor',
   'inkColor',
+  'inkFollowPaper',
   'logo',
   'elements',
   'customTexts',
   'customPatterns',
   'extraFields',
   'fieldStyles',
+  'fieldAffixes',
+  'dateSeparator',
   'elementGroupsVersion',
   'elementGroups',
   'nestedShadow',
@@ -182,6 +185,7 @@ export function layoutStyleDescription(layout) {
     const side = { top: '上边', right: '右边', bottom: '下边', left: '左边' }[frame.side] || '下边';
     return `单边框 · ${side}`;
   }
+  if (frame.fullMode === 'opposite') return '全边框 · 对边等宽';
   if (frame.fullMode === 'weighted') return '全边框 · 信息侧加宽';
   return '全边框 · 四周等宽';
 }

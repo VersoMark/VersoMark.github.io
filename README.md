@@ -1,12 +1,12 @@
-# 落•款 - 本地照片与视频水印工坊
+# VersoMark — 本地照片与视频水印工坊
 
 > 为每一帧，留下署名。
 
 一款**纯前端**的照片与视频水印 Web App。
 
-![落•款网页端首页](docs/screenshots/landing.png)
+![VersoMark 网页端首页](docs/screenshots/landing.png)
 
-![落•款网页端工作台](docs/screenshots/workspace.png)
+![VersoMark 网页端工作台](docs/screenshots/workspace.png)
 
 ## 支持的格式
 
@@ -84,4 +84,4 @@ npm --prefix desktop run tauri -- build
 
 ## 隐私说明
 
-本项目为纯前端项目，所有照片和视频均在浏览器本地处理，不会上传到服务器。为保证离线可用，可选择在 [Releases](https://github.com/lk-wm/lk-wm.github.io/releases/latest) 处下载APP端。
+本项目为纯前端项目，所有照片和视频均在浏览器本地处理，不会上传到服务器。为保证离线可用，可选择在 [Releases](https://github.com/VersoMark/VersoMark.github.io/releases/latest) 处下载APP端。

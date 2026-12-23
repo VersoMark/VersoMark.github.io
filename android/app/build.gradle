@@ -37,12 +37,12 @@ if (versionNameProperty != null) {
 }
 
 android {
-    namespace 'com.luokuan.watermark'
+    namespace 'com.miragemind.versomark'
     compileSdk 34
     buildToolsVersion '34.0.0'
 
     defaultConfig {
-        applicationId 'com.luokuan.watermark'
+        applicationId 'com.miragemind.versomark'
         minSdk 29
         targetSdk 34
         versionCode appVersionCode
@@ -76,7 +76,7 @@ android {
             // The built Android web project is the generated WebView asset root.
             // Icons stay in Android's own source assets so they are not build output.
             assets.srcDirs = [
-                file('../../luokuan-android'),
+                file('../../versomark-android'),
                 file('src/main/assets'),
             ]
         }
