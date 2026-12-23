@@ -3772,7 +3772,7 @@ html.android-app .sidebars-toggle {
 
   .mode-note-body {
     flex-direction: row;
-    align-items: flex-end;
+    align-items: flex-start;
   }
 
   .mode-note-body .mode-text {
