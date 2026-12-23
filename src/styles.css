@@ -351,22 +351,6 @@ a.brand:focus:not(:focus-visible),
   gap: 14px;
 }
 
-.header-version {
-  display: none;
-  align-items: center;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-html.android-app .header-version {
-  display: inline-flex;
-}
-
 .export-folder-reset {
   display: inline-flex;
   align-items: center;
@@ -7944,6 +7928,28 @@ html.android-app .android-home-source {
   align-self: center;
   margin-top: 13px;
 }
+
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.hero-meta-row .source-repo-link {
+  margin-top: 0;
+}
+
+.home-version {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
 
 
 /* ==========================================================================
