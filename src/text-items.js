@@ -28,6 +28,16 @@ const BASE_FIELD_AFFIX_DEFAULTS = {
   iso: { prefix: 'ISO ', suffix: '' },
 };
 
+function withModelBrand(data, meta, config) {
+  if (!config?.modelBrandAuto) return String(data || '');
+  const brand = String(meta?.brandName || meta?.vendorName || meta?.make || '').trim();
+  if (!brand) return String(data || '');
+  const value = String(data || '').trim();
+  if (!value) return brand;
+  if (value.toLowerCase().includes(brand.toLowerCase())) return value;
+  return `${brand} ${value}`;
+}
+
 function customTextEntry(key, config) {
   if (!key.startsWith('custom:')) return null;
   const id = key.slice(7);
@@ -130,10 +140,13 @@ export function clearFieldDataOverride(meta, key) {
 
 export function fieldDataValue(key, meta, config) {
   const override = fieldDataOverride(meta, key);
+  let data;
   if (override !== null) {
-    return key === 'date' ? applyDateSeparator(override, config?.dateSeparator) : override;
+    data = key === 'date' ? applyDateSeparator(override, config?.dateSeparator) : override;
+  } else {
+    data = fieldAutoData(key, meta, config);
   }
-  return fieldAutoData(key, meta, config);
+  return key === 'model' ? withModelBrand(data, meta, config) : data;
 }
 
 /** Raw data and its template affixes, before rendering. */
@@ -168,12 +181,13 @@ export function fieldAffixStyleConfig(key, side, config) {
 export function fieldContentSettings(key, meta, config) {
   const override = fieldDataOverride(meta, key);
   const autoData = fieldAutoData(key, meta, config);
-  const data =
+  const rawData =
     override !== null
       ? key === 'date'
         ? applyDateSeparator(override, config?.dateSeparator)
         : override
       : autoData;
+  const data = key === 'model' ? withModelBrand(rawData, meta, config) : rawData;
   const affix = fieldAffixSettings(key, config);
   const stored = config?.fieldAffixes?.[key] || {};
   return {

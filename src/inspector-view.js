@@ -2775,6 +2775,7 @@ export function buildFieldStyleModalHtml({
   userFonts = [],
   globalFontId = 'mixed',
   dateSeparator = null,
+  modelBrandAuto = null,
 }) {
   const isDateField = typeof dateSeparator === 'string';
   const dateSign = isDateField && dateSeparator ? dateSeparator : '.';
@@ -2849,6 +2850,22 @@ export function buildFieldStyleModalHtml({
             </div>
             <p class="help">这里只填写数据本身，不包含下面的前后缀。数据改写仅对当前照片生效，不会写入预设。</p>
           </div>
+
+          ${
+            typeof modelBrandAuto === 'boolean'
+              ? `<div class="field-style-block field-model-brand-block">
+            <div class="field-style-label">
+              <span>自动添加设备品牌名</span>
+              <span class="value">随预设保存</span>
+            </div>
+            <div class="field-row field-model-brand-row">
+              <label for="modelBrandAutoSwitch">启用</label>
+              <button id="modelBrandAutoSwitch" type="button" class="setting-switch${modelBrandAuto ? ' is-on' : ''}" data-action="model-brand-auto" role="switch" aria-checked="${modelBrandAuto}" aria-label="自动添加设备品牌名" title="自动添加设备品牌名"><span class="setting-switch-knob"></span></button>
+            </div>
+            <p class="help">开启后会自动在机型前补上设备品牌；机型中已有品牌名时不重复添加。此开关随预设保存，不属于前缀或后缀。</p>
+          </div>`
+              : ''
+          }
 
           ${
             isDateField

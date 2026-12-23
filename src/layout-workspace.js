@@ -21,6 +21,7 @@ export const LAYOUT_VISUAL_KEYS = [
   'fieldStyles',
   'fieldAffixes',
   'dateSeparator',
+  'modelBrandAuto',
   'elementGroupsVersion',
   'elementGroups',
   'nestedShadow',

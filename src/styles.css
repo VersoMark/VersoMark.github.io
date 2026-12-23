@@ -9405,6 +9405,10 @@ body.is-canvas-color-picking .modal-root {
   color: var(--ink);
 }
 
+.field-model-brand-block .field-row {
+  margin: 0;
+}
+
 .field-affix-inputs {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

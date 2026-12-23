@@ -3308,6 +3308,7 @@ function openFieldStyleModal(key, { replace = false } = {}) {
     globalFontId,
     userFonts: state.userFonts,
     dateSeparator: key === 'date' ? normalizeDateSeparator(state.config.dateSeparator) : null,
+    modelBrandAuto: key === 'model' ? state.config.modelBrandAuto === true : null,
   });
   if (replace && state.modal?.type === 'field-style') {
     replaceTopModal(html, { type: 'field-style', key });
@@ -3362,6 +3363,24 @@ function setDateSeparator(value, { fromInput = false } = {}) {
   const content = fieldContentSettings('date', getSelected()?.meta || null, state.config);
   setFieldContentInputValue(content.data);
   syncDateSeparatorUi({ inputValue: fromInput ? null : separator });
+}
+
+function setModelBrandAuto(enabled) {
+  if (state.modal?.type !== 'field-style' || state.modal.key !== 'model') return;
+  const next = enabled === true;
+  if (state.config.modelBrandAuto === next) return;
+  state.config.modelBrandAuto = next;
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+  const content = fieldContentSettings('model', getSelected()?.meta || null, state.config);
+  setFieldContentInputValue(content.data);
+  syncFieldContentUi();
+  const toggle = dom.modalRoot.querySelector('#modelBrandAutoSwitch');
+  if (toggle) {
+    toggle.classList.toggle('is-on', next);
+    toggle.setAttribute('aria-checked', String(next));
+  }
 }
 
 function syncFieldContentUi() {
@@ -4281,6 +4300,10 @@ function resetFieldStyle() {
   }
   if (key === 'date' && normalizeDateSeparator(state.config.dateSeparator) !== '.') {
     state.config.dateSeparator = '.';
+    changed = true;
+  }
+  if (key === 'model' && state.config.modelBrandAuto === true) {
+    state.config.modelBrandAuto = false;
     changed = true;
   }
   const meta = getSelected()?.meta;
@@ -6655,6 +6678,14 @@ function handleModalChange(event) {
   }
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
+  if (state.modal?.type === 'field-style' && input.id === 'fieldContentInput') {
+    if (state.config.modelBrandAuto === true && state.modal.key === 'model') {
+      const content = fieldContentSettings('model', getSelected()?.meta || null, state.config);
+      setFieldContentInputValue(content.data);
+      syncFieldContentUi();
+    }
+    return;
+  }
   if (
     state.modal?.type === 'affix-style' &&
     (input.id === 'affixFontFollow' ||
@@ -8191,6 +8222,9 @@ function handleModalClick(event) {
       break;
     case 'date-separator-quick':
       setDateSeparator(value);
+      break;
+    case 'model-brand-auto':
+      setModelBrandAuto(state.config.modelBrandAuto !== true);
       break;
     case 'field-style-confirm':
       commitFieldStyleSession();
