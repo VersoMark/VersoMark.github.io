@@ -346,6 +346,10 @@ const state = {
   modal: null,
   modalStack: [],
   drag: null,
+  pan: null,
+  touchTap: null,
+  lastTouchTap: null,
+  lastTouchZoomAt: 0,
   groupScaleDrag: null,
   inspectorRefreshDeferred: false,
   inspectorTextRefreshDeferred: false,
@@ -1799,11 +1803,14 @@ function updateHeaderFolderLayout() {
   const paddingRight = parseFloat(style.paddingRight) || 0;
   const contentRight = inner.getBoundingClientRect().right - paddingRight;
   const actionsRect = actions.getBoundingClientRect();
-  const leftRect = leftSide?.getBoundingClientRect();
-  const overlapWithLeft =
-    leftRect &&
-    leftRect.width > 0 &&
-    actionsRect.left < leftRect.right - 0.5;
+  let leftContentRight = 0;
+  if (leftSide) {
+    for (const child of leftSide.children) {
+      if (!child.getClientRects().length) continue;
+      leftContentRight = Math.max(leftContentRight, child.getBoundingClientRect().right);
+    }
+  }
+  const overlapWithLeft = leftContentRight > 0 && actionsRect.left < leftContentRight - 0.5;
   const overflow = actionsRect.right > contentRight + 0.5 || overlapWithLeft;
   if (overflow) header.classList.add('is-folder-compact');
   if (wasCompact !== overflow && resetWidthBefore > 0) {
@@ -2130,6 +2137,7 @@ function renderStageChrome() {
 function applyStageScale() {
   const preview = state.preview;
   if (!preview) {
+    dom.stageViewport.classList.remove('is-pannable', 'is-pan-active');
     dom.zoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
     dom.zoomReset.title = '适应画布';
     dom.zoomOut.disabled = true;
@@ -2153,6 +2161,46 @@ function applyStageScale() {
   dom.zoomReset.title = state.zoom === 1 ? '适应画布' : '恢复适应画布';
   dom.zoomOut.disabled = state.zoom <= 1;
   dom.zoomIn.disabled = state.zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  syncStagePanState();
+}
+
+function stageCanPan() {
+  if (!(state.zoom > 1.001)) return false;
+  const viewport = dom.stageViewport;
+  if (!viewport) return false;
+  return (
+    viewport.scrollWidth > viewport.clientWidth + 1 ||
+    viewport.scrollHeight > viewport.clientHeight + 1
+  );
+}
+
+function syncStagePanState() {
+  const viewport = dom.stageViewport;
+  if (!viewport) return;
+  const canPan = stageCanPan();
+  viewport.classList.toggle('is-pannable', canPan);
+  if (!canPan) viewport.classList.remove('is-pan-active');
+}
+
+function startStagePan(event) {
+  if (state.exporting || state.pan || !stageCanPan()) return false;
+  const viewport = dom.stageViewport;
+  state.pan = {
+    pointerId: event.pointerId,
+    canvas: dom.previewCanvas,
+    startX: event.clientX,
+    startY: event.clientY,
+    startLeft: viewport.scrollLeft,
+    startTop: viewport.scrollTop,
+  };
+  try {
+    dom.previewCanvas.setPointerCapture(event.pointerId);
+  } catch {
+    /* pointer capture is a convenience, not a requirement */
+  }
+  viewport.classList.add('is-pan-active');
+  event.preventDefault();
+  return true;
 }
 
 function currentVideoOutputResolution() {
@@ -7005,18 +7053,36 @@ function eventToCanvasPoint(event) {
 }
 
 function handleDragStart(event) {
-  if (state.exporting || state.compare) return;
+  if (state.exporting) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   const item = getSelected();
   const preview = state.preview;
-  if (!item || item.status !== 'ready' || !preview || preview.itemId !== item.id || !preview.layout) return;
-  if (state.config.layoutMode === 'multi' && preview.dragEnabled !== true) return;
+  const canDragGroup =
+    !state.compare &&
+    Boolean(
+      item &&
+      item.status === 'ready' &&
+      preview &&
+      preview.itemId === item.id &&
+      preview.layout,
+    ) &&
+    (state.config.layoutMode !== 'multi' || preview.dragEnabled === true);
+  if (!canDragGroup) {
+    startStagePan(event);
+    return;
+  }
   const point = eventToCanvasPoint(event);
-  if (!point) return;
+  if (!point) {
+    startStagePan(event);
+    return;
+  }
 
   const layout = preview.layout;
   const groupBoxes = Array.isArray(layout.groups) ? layout.groups : [];
-  if (!groupBoxes.length) return;
+  if (!groupBoxes.length) {
+    startStagePan(event);
+    return;
+  }
   const rect = dom.previewCanvas.getBoundingClientRect();
   const logicalPerPixel = preview.canvasW / Math.max(1, rect.width);
   const hitPad = 14 * logicalPerPixel;
@@ -7053,9 +7119,15 @@ function handleDragStart(event) {
       }
     }
   }
-  if (!target || !targetLocal) return;
+  if (!target || !targetLocal) {
+    startStagePan(event);
+    return;
+  }
   const group = (state.config.elementGroups || []).find((entry) => entry.id === target.id);
-  if (!group) return;
+  if (!group) {
+    startStagePan(event);
+    return;
+  }
 
   const uprightMode = target.upright === true;
   const canvasMode = target.placementMode !== 'band' || uprightMode;
@@ -7106,6 +7178,22 @@ function handleDragStart(event) {
 }
 
 function handleDragMove(event) {
+  const pan = state.pan;
+  if (pan) {
+    if (event.pointerId !== pan.pointerId) return;
+    try {
+      if (!pan.canvas.hasPointerCapture?.(event.pointerId)) {
+        pan.canvas.setPointerCapture(event.pointerId);
+      }
+    } catch {
+      /* pointer capture is a convenience, not a requirement */
+    }
+    const viewport = dom.stageViewport;
+    viewport.scrollLeft = pan.startLeft - (event.clientX - pan.startX);
+    viewport.scrollTop = pan.startTop - (event.clientY - pan.startY);
+    event.preventDefault();
+    return;
+  }
   const drag = state.drag;
   if (!drag || event.pointerId !== drag.pointerId) return;
   // Canvas redraws reset the backing store on every move. Re-acquire capture
@@ -7181,6 +7269,18 @@ function handleDragMove(event) {
 }
 
 function handleDragEnd(event) {
+  const pan = state.pan;
+  if (pan) {
+    if (event.pointerId !== undefined && event.pointerId !== pan.pointerId) return;
+    try {
+      pan.canvas.releasePointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+    state.pan = null;
+    dom.stageViewport.classList.remove('is-pan-active');
+    return;
+  }
   const drag = state.drag;
   if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
   try {
@@ -10721,6 +10821,79 @@ function resetZoom() {
   applyStageScale();
 }
 
+function zoomAtPoint(clientX, clientY) {
+  if (state.exporting) return false;
+  const canvas = dom.previewCanvas;
+  const before = canvas.getBoundingClientRect();
+  if (!before.width || !before.height) return false;
+  const next = ZOOM_STEPS.find((step) => step > state.zoom + 0.001);
+  if (!next) return false;
+  const fx = clamp((clientX - before.left) / before.width, 0, 1);
+  const fy = clamp((clientY - before.top) / before.height, 0, 1);
+  state.zoom = next;
+  applyStageScale();
+  const viewport = dom.stageViewport;
+  const after = canvas.getBoundingClientRect();
+  const pointX = after.left + fx * after.width;
+  const pointY = after.top + fy * after.height;
+  // Keep the clicked image point under the cursor after the canvas grows.
+  viewport.scrollLeft += pointX - clientX;
+  viewport.scrollTop += pointY - clientY;
+  return true;
+}
+
+function handleCanvasDoubleClick(event) {
+  if (performance.now() - state.lastTouchZoomAt < 500) return;
+  event.preventDefault();
+  zoomAtPoint(event.clientX, event.clientY);
+}
+
+function handleCanvasTouchTapStart(event) {
+  if (event.pointerType !== 'touch' || state.exporting) return;
+  state.touchTap = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    startedAt: performance.now(),
+    moved: false,
+  };
+}
+
+function handleCanvasTouchTapMove(event) {
+  const tap = state.touchTap;
+  if (!tap || event.pointerId !== tap.pointerId || tap.moved) return;
+  if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) tap.moved = true;
+}
+
+function handleCanvasTouchTapEnd(event) {
+  const tap = state.touchTap;
+  if (!tap || event.pointerId !== tap.pointerId) return;
+  state.touchTap = null;
+  if (tap.moved || performance.now() - tap.startedAt > 360) {
+    state.lastTouchTap = null;
+    return;
+  }
+  const now = performance.now();
+  const previous = state.lastTouchTap;
+  if (
+    previous &&
+    now - previous.time <= 340 &&
+    Math.hypot(tap.x - previous.x, tap.y - previous.y) <= 36
+  ) {
+    state.lastTouchTap = null;
+    if (zoomAtPoint(tap.x, tap.y)) state.lastTouchZoomAt = now;
+    return;
+  }
+  state.lastTouchTap = { x: tap.x, y: tap.y, time: now };
+}
+
+function handleCanvasTouchTapCancel(event) {
+  const tap = state.touchTap;
+  if (!tap || event.pointerId !== tap.pointerId) return;
+  state.touchTap = null;
+  state.lastTouchTap = null;
+}
+
 function toggleSidebars() {
   state.sidebarsHidden = !state.sidebarsHidden;
   dom.workspace.classList.toggle('is-sidebars-hidden', state.sidebarsHidden);
@@ -11079,9 +11252,14 @@ function bindEvents() {
   dom.zoomReset.addEventListener('click', resetZoom);
 
   dom.previewCanvas.addEventListener('pointerdown', handleDragStart);
+  dom.previewCanvas.addEventListener('pointerdown', handleCanvasTouchTapStart);
+  dom.previewCanvas.addEventListener('dblclick', handleCanvasDoubleClick);
   window.addEventListener('pointermove', handleDragMove, { passive: false });
+  window.addEventListener('pointermove', handleCanvasTouchTapMove, { passive: true });
   window.addEventListener('pointerup', handleDragEnd);
   window.addEventListener('pointercancel', handleDragEnd);
+  window.addEventListener('pointerup', handleCanvasTouchTapEnd);
+  window.addEventListener('pointercancel', handleCanvasTouchTapCancel);
   dom.inspectorContent.addEventListener('pointerdown', handleTokenDragStart);
   dom.inspectorContent.addEventListener('pointerdown', handleLayoutDragStart);
   window.addEventListener('pointermove', handleLayoutDragMove, { passive: false });

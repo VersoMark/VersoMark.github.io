@@ -410,9 +410,13 @@ html.android-app .header-version {
 
 .header-left {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 16px;
-  min-width: 0;
+}
+
+.header-left .header-download-app {
+  flex: none;
 }
 
 .header-actions .sidebars-toggle {
@@ -1782,12 +1786,21 @@ html.android-app .sidebars-toggle {
     0 0 0 1px rgba(0, 0, 0, 0.04);
 }
 
+.stage-viewport canvas {
+  touch-action: none;
+}
+
 .stage-viewport.is-dragging-mode canvas {
   cursor: grab;
   touch-action: none;
 }
 
-.stage-viewport.is-drag-active canvas {
+.stage-viewport.is-pannable canvas {
+  cursor: grab;
+}
+
+.stage-viewport.is-drag-active canvas,
+.stage-viewport.is-pan-active canvas {
   cursor: grabbing;
 }
 
