@@ -462,11 +462,15 @@ html.android-app .header-version {
 }
 
 .android-home-theme {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  z-index: 2;
   width: 26px;
   min-width: 26px;
   height: 26px;
-  margin-left: 2px;
-  border-color: transparent;
+  margin-left: 0;
+  border-color: var(--line);
   color: var(--muted);
 }
 
@@ -7589,6 +7593,7 @@ html.android-app #landing > *:not(.android-home) {
 }
 
 html.android-app #landing > .android-home {
+  position: relative;
   display: flex !important;
   flex-direction: column;
   align-items: center;
@@ -7996,7 +8001,7 @@ html.desktop-app #heroSample {
     gap: 8px;
   }
 
-  .header-actions .theme-toggle {
+  .site-header .theme-toggle {
     width: 28px;
     min-width: 28px;
     height: 28px;

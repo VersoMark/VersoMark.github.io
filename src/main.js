@@ -10933,8 +10933,13 @@ function zoomAtPoint(clientX, clientY) {
   const canvas = dom.previewCanvas;
   const before = canvas.getBoundingClientRect();
   if (!before.width || !before.height) return false;
-  const next = ZOOM_STEPS.find((step) => step > state.zoom + 0.001);
-  if (!next) return false;
+  // Double-click / double-tap toggles between the fitted view and a 300%
+  // close-up: the first gesture zooms to 300%, the next restores 100%.
+  if (state.zoom >= 3 - 0.001) {
+    resetZoom();
+    return true;
+  }
+  const next = ZOOM_STEPS[ZOOM_STEPS.length - 1];
   const fx = clamp((clientX - before.left) / before.width, 0, 1);
   const fy = clamp((clientY - before.top) / before.height, 0, 1);
   state.zoom = next;
