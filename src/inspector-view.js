@@ -3237,7 +3237,7 @@ export function buildPresetsModalHtml({ presets }) {
               <span class="preset-count">${list.length}</span>
             </div>
             <div class="preset-transfer-actions">
-              <button type="button" class="btn btn-quiet" data-action="import-presets" title="从 JSON 文件导入预设">导入</button>
+              <button type="button" class="btn btn-quiet" data-action="import-presets" title="从 JSON 文件导入预设（可多选）" aria-label="从 JSON 文件批量导入预设">导入</button>
             </div>
           </div>
           ${listHtml}

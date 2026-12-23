@@ -12,6 +12,10 @@
 }
 
 :root {
+  /* The application owns its dark palette. Tell browsers not to auto-invert
+     the page when the OS/browser is in dark mode (see also the head meta). */
+  color-scheme: light;
+  color-scheme: only light;
   --paper: #f0f2e7;
   --paper-deep: #e2e7d9;
   --panel: #f7f8f1;
@@ -23,6 +27,8 @@
   --muted: #858f83;
   --line: rgba(31, 40, 32, 0.11);
   --line-strong: rgba(31, 40, 32, 0.2);
+  --hover-tint: rgba(251, 253, 248, 0.4);
+  --hover-tint-strong: rgba(251, 253, 248, 0.8);
   --accent: #2f5b42;
   --accent-deep: #1e3b2b;
   --accent-soft: #dce8d8;
@@ -419,6 +425,57 @@ html.android-app .header-version {
   flex: none;
 }
 
+.theme-toggle {
+  display: inline-flex;
+  flex: none;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-soft);
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.16s ease;
+}
+
+.theme-toggle:hover:not(:disabled) {
+  border-color: var(--ink);
+  background: rgba(251, 253, 248, 0.4);
+  color: var(--ink);
+}
+
+.theme-toggle:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid rgba(47, 91, 66, 0.32);
+  outline-offset: 2px;
+}
+
+.android-home-theme {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  margin-left: 2px;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.android-home-theme:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover-tint);
+  color: var(--ink);
+}
+
 .header-actions .sidebars-toggle {
   display: none !important;
   flex: none;
@@ -462,6 +519,7 @@ html.android-app .sidebars-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--line-strong);
@@ -475,6 +533,10 @@ html.android-app .sidebars-toggle {
     background 0.16s ease,
     border-color 0.16s ease,
     color 0.16s ease;
+}
+
+.header-download-icon {
+  display: none;
 }
 
 .header-download-app:hover,
@@ -3838,6 +3900,10 @@ html.android-app .sidebars-toggle {
     font-size: 11px;
   }
 
+  .header-download-icon {
+    display: inline-flex;
+  }
+
   .workspace-only {
     height: 35px;
     padding: 0 12px;
@@ -4018,6 +4084,12 @@ html.android-app .sidebars-toggle {
     gap: 6px;
     padding: 17px 20px 23px;
     font-size: 8.5px;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-type {
+    display: none;
   }
 }
 
@@ -7916,12 +7988,18 @@ html.desktop-app #heroSample {
   }
 
   .site-header-inner {
-    gap: 16px;
+    gap: 12px;
     padding: 0 12px;
   }
 
   .header-left {
     gap: 8px;
+  }
+
+  .header-actions .theme-toggle {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
   }
 }
 
@@ -9369,4 +9447,580 @@ body.is-canvas-color-picking .modal-root {
 
 .logo-auto-make {
   margin: 12px 0 0;
+}
+
+/* ==========================================================================
+   Dark theme
+   ========================================================================== */
+html[data-theme="dark"] {
+  --paper: #0e1410;
+  --paper-deep: #080d0a;
+  --panel: #151d18;
+  --rail: #111813;
+  --stage: #1a231c;
+  --white: #eaf0e5;
+  --ink: #e8efe3;
+  --ink-soft: #b4c1b2;
+  --muted: #859284;
+  --line: rgba(228, 238, 224, 0.11);
+  --line-strong: rgba(228, 238, 224, 0.21);
+  --accent: #92c29f;
+  --accent-deep: #71a283;
+  --accent-soft: #1f3328;
+  --green: #7eae89;
+  --brass: #d6b27b;
+  --surface-1: #111813;
+  --surface-2: #17211a;
+  --surface-3: #1e2c22;
+  --surface-4: #25372b;
+  --field-bg: #0c120e;
+  --field-bg-raised: #101812;
+  --on-accent: #07110b;
+  --panel-quiet: #1b271f;
+  --hover-tint: rgba(231, 240, 227, 0.07);
+  --hover-tint-strong: rgba(231, 240, 227, 0.12);
+  scrollbar-color: rgba(226, 237, 222, 0.26) transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Dark theme component palette
+   -------------------------------------------------------------------------- */
+
+html[data-theme="dark"] .site-header {
+  background: rgba(14, 20, 16, 0.97);
+}
+
+html[data-theme="dark"] .brand-mark {
+  box-shadow:
+    0 9px 18px -12px rgba(0, 0, 0, 0.82),
+    inset 0 0 0 1px rgba(240, 246, 235, 0.16);
+}
+
+html[data-theme="dark"] .theme-toggle:focus-visible {
+  outline-color: var(--accent);
+}
+
+html[data-theme="dark"] .theme-toggle:hover:not(:disabled),
+html[data-theme="dark"] .btn-quiet:hover:not(:disabled),
+html[data-theme="dark"] .header-download-app:hover,
+html[data-theme="dark"] .header-download-app:focus-visible,
+html[data-theme="dark"] .rail-add:hover,
+html[data-theme="dark"] .image-main:hover,
+html[data-theme="dark"] .icon-btn:hover,
+html[data-theme="dark"] .drag-toggle:hover,
+html[data-theme="dark"] .element-chip:hover,
+html[data-theme="dark"] .field-tile:hover,
+html[data-theme="dark"] .field-aa:hover,
+html[data-theme="dark"] .mini-add:hover,
+html[data-theme="dark"] .row-remove:hover,
+html[data-theme="dark"] .layout-drag-handle:hover,
+html[data-theme="dark"] .layout-back-btn:hover,
+html[data-theme="dark"] .layout-edit-back:hover,
+html[data-theme="dark"] .layout-delete-btn:hover,
+html[data-theme="dark"] .layout-edit-delete:hover,
+html[data-theme="dark"] .group-token-remove:hover,
+html[data-theme="dark"] .group-token-settings:hover,
+html[data-theme="dark"] .group-hide:hover,
+html[data-theme="dark"] .group-remove:hover,
+html[data-theme="dark"] .group-collapse:hover,
+html[data-theme="dark"] .group-hide.is-active,
+html[data-theme="dark"] .is-percent-editable:hover,
+html[data-theme="dark"] .custom-select-option:hover,
+html[data-theme="dark"] .custom-select-option.is-selected {
+  background: var(--hover-tint);
+}
+
+html[data-theme="dark"] .header-download-app:hover,
+html[data-theme="dark"] .btn-quiet:hover:not(:disabled),
+html[data-theme="dark"] .theme-toggle:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+html[data-theme="dark"] .btn-primary,
+html[data-theme="dark"] .btn-accent {
+  background: var(--accent);
+  box-shadow: 0 12px 24px -16px rgba(0, 0, 0, 0.7);
+  color: var(--on-accent);
+}
+
+html[data-theme="dark"] .btn-primary:hover:not(:disabled),
+html[data-theme="dark"] .btn-accent:hover:not(:disabled) {
+  background: #a4d0ae;
+}
+
+html[data-theme="dark"] .btn-primary .icon-slot,
+html[data-theme="dark"] .btn-accent .icon-slot,
+html[data-theme="dark"] .btn-export-current:hover:not(:disabled) .icon-slot,
+html[data-theme="dark"] .stage-tool[aria-pressed="true"] .icon-slot,
+html[data-theme="dark"] .sidebars-toggle[aria-expanded="false"] .icon-slot,
+html[data-theme="dark"] .drag-toggle.is-active .icon-slot,
+html[data-theme="dark"] .mobile-tab.is-active .icon-slot {
+  color: rgba(7, 17, 11, 0.82);
+}
+
+html[data-theme="dark"] .sidebars-toggle[aria-expanded="false"],
+html[data-theme="dark"] .sidebars-toggle[aria-expanded="false"]:hover:not(:disabled),
+html[data-theme="dark"] .sidebars-toggle[aria-expanded="false"]:active:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+html[data-theme="dark"] .stage-tool[aria-pressed="true"],
+html[data-theme="dark"] .drag-toggle.is-active,
+html[data-theme="dark"] .btn-export-current:hover:not(:disabled),
+html[data-theme="dark"] .layout-enter-btn:hover,
+html[data-theme="dark"] .quick-pos.is-active,
+html[data-theme="dark"] .color-model-tab.is-active,
+html[data-theme="dark"] .mobile-tab.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+html[data-theme="dark"] .btn-export-current {
+  border-color: rgba(228, 238, 224, 0.45);
+}
+
+html[data-theme="dark"] .style-check,
+html[data-theme="dark"] .style-card.is-active .style-check,
+html[data-theme="dark"] .element-chip.is-active .check,
+html[data-theme="dark"] .font-check,
+html[data-theme="dark"] .field-tile.is-active .field-check,
+html[data-theme="dark"] .extra-item:not(.is-off) .field-check,
+html[data-theme="dark"] .meta-check input:checked + .meta-check-box,
+html[data-theme="dark"] .add-field-row.is-added .add-field-check,
+html[data-theme="dark"] .custom-text-item:not(.is-off) > .custom-text-toggle .field-check,
+html[data-theme="dark"] .custom-pattern-item:not(.is-off) > .custom-pattern-toggle .field-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Landing */
+html[data-theme="dark"] .landing {
+  background-image:
+    radial-gradient(60% 48% at 92% 8%, rgba(146, 194, 159, 0.09), transparent 70%),
+    radial-gradient(46% 46% at 4% 72%, rgba(146, 163, 138, 0.05), transparent 70%);
+}
+
+html[data-theme="dark"] .visual-halo {
+  border-color: rgba(146, 194, 159, 0.18);
+  background: radial-gradient(circle at 34% 28%, rgba(146, 194, 159, 0.16), rgba(146, 194, 159, 0.04) 58%, transparent 73%);
+  box-shadow:
+    0 0 0 42px rgba(146, 194, 159, 0.025),
+    0 0 0 104px rgba(146, 194, 159, 0.016);
+}
+
+html[data-theme="dark"] .specimen-main,
+html[data-theme="dark"] .specimen-back {
+  border-color: var(--line);
+  background: var(--surface-1);
+}
+
+html[data-theme="dark"] .specimen-main canvas {
+  background: var(--field-bg);
+}
+
+html[data-theme="dark"] .specimen-back canvas {
+  background: #090d0a;
+}
+
+html[data-theme="dark"] .specimen-chip {
+  border-color: var(--line);
+  background: rgba(20, 29, 23, 0.92);
+}
+
+html[data-theme="dark"] .specimen-tag {
+  border-color: var(--line);
+  background: rgba(18, 26, 20, 0.9);
+}
+
+html[data-theme="dark"] .mode-card {
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .mode-card-note {
+  border-color: rgba(232, 238, 227, 0.18);
+  background: #090f0c;
+}
+
+/* Workspace: rail and stage */
+html[data-theme="dark"] .image-item.is-selected {
+  background: var(--surface-3);
+  box-shadow: 0 3px 10px -7px rgba(0, 0, 0, 0.8);
+}
+
+html[data-theme="dark"] .thumb-wrap {
+  border-color: var(--line);
+  background: var(--surface-4);
+}
+
+html[data-theme="dark"] .image-remove {
+  background: rgba(14, 21, 16, 0.86);
+  color: var(--ink-soft);
+}
+
+html[data-theme="dark"] .image-remove:hover {
+  background: var(--surface-4);
+  color: var(--accent);
+}
+
+html[data-theme="dark"] .stage-bar {
+  border-bottom-color: var(--line);
+  background: rgba(14, 20, 16, 0.58);
+}
+
+html[data-theme="dark"] .stage-tool {
+  border-color: var(--line-strong);
+  background: rgba(231, 240, 227, 0.035);
+}
+
+html[data-theme="dark"] .stage-tool:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--hover-tint-strong);
+}
+
+html[data-theme="dark"] .preview-frame canvas {
+  background: var(--field-bg);
+}
+
+html[data-theme="dark"] .stage-foot {
+  border-top-color: var(--line);
+  background: rgba(19, 27, 21, 0.72);
+}
+
+html[data-theme="dark"] .zoom-group {
+  border-color: var(--line);
+  background: rgba(231, 240, 227, 0.045);
+}
+
+html[data-theme="dark"] .zoom-group button:hover:not(:disabled) {
+  background: var(--hover-tint-strong);
+}
+
+html[data-theme="dark"] .zoom-group button + button {
+  border-left-color: var(--line);
+}
+
+/* Inspector */
+html[data-theme="dark"] .inspector-jump {
+  border-bottom-color: var(--line);
+  background: rgba(20, 28, 22, 0.7);
+}
+
+html[data-theme="dark"] .inspector-jump button {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink-soft);
+}
+
+html[data-theme="dark"] .style-card {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .style-card:hover {
+  border-color: var(--accent);
+}
+
+html[data-theme="dark"] .style-card.is-active {
+  border-color: var(--accent);
+  background: var(--surface-3);
+  box-shadow:
+    0 0 0 1px rgba(146, 194, 159, 0.48),
+    0 8px 20px -16px rgba(0, 0, 0, 0.75);
+}
+
+html[data-theme="dark"] .style-visual {
+  background: var(--field-bg);
+}
+
+html[data-theme="dark"] .style-card.is-active .style-visual {
+  background: var(--surface-4);
+}
+
+html[data-theme="dark"] .seg {
+  background: rgba(231, 240, 227, 0.055);
+}
+
+html[data-theme="dark"] .seg-btn.is-active {
+  background: var(--surface-4);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(231, 240, 227, 0.08);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .setting-switch {
+  border-color: var(--line-strong);
+  background: rgba(231, 240, 227, 0.15);
+}
+
+html[data-theme="dark"] .setting-switch.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+html[data-theme="dark"] .setting-switch.is-on .setting-switch-knob {
+  background: var(--on-accent);
+}
+
+html[data-theme="dark"] .inspector input[type="range"]::-webkit-slider-runnable-track,
+html[data-theme="dark"] .inspector input[type="range"]::-moz-range-track,
+html[data-theme="dark"] #fieldSizeInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #affixSizeInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #fieldOpacityInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #affixOpacityInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #fieldVerticalInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #affixVerticalInput::-webkit-slider-runnable-track,
+html[data-theme="dark"] #fieldSizeInput::-moz-range-track,
+html[data-theme="dark"] #affixSizeInput::-moz-range-track,
+html[data-theme="dark"] #fieldOpacityInput::-moz-range-track,
+html[data-theme="dark"] #affixOpacityInput::-moz-range-track,
+html[data-theme="dark"] #fieldVerticalInput::-moz-range-track,
+html[data-theme="dark"] #affixVerticalInput::-moz-range-track {
+  background: rgba(231, 240, 227, 0.16);
+}
+
+html[data-theme="dark"] .inline-note,
+html[data-theme="dark"] .field-aa.is-custom {
+  background: rgba(146, 194, 159, 0.1);
+}
+
+html[data-theme="dark"] .logo-current,
+html[data-theme="dark"] .brand-option,
+html[data-theme="dark"] .font-card,
+html[data-theme="dark"] .font-row,
+html[data-theme="dark"] .preset-item,
+html[data-theme="dark"] .text-order-item,
+html[data-theme="dark"] .custom-text-item,
+html[data-theme="dark"] .custom-pattern-item,
+html[data-theme="dark"] .group-card,
+html[data-theme="dark"] .multi-layout-card,
+html[data-theme="dark"] .quick-pos,
+html[data-theme="dark"] .group-quick,
+html[data-theme="dark"] .group-token,
+html[data-theme="dark"] .order-move button,
+html[data-theme="dark"] .field-tile.is-active,
+html[data-theme="dark"] .font-picker-trigger,
+html[data-theme="dark"] .font-picker-option,
+html[data-theme="dark"] .font-series,
+html[data-theme="dark"] .font-series-options .font-picker-option {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .font-picker-option:hover,
+html[data-theme="dark"] .font-series-toggle:hover,
+html[data-theme="dark"] .brand-option:hover,
+html[data-theme="dark"] .font-card:hover,
+html[data-theme="dark"] .font-row:hover,
+html[data-theme="dark"] .preset-item:hover,
+html[data-theme="dark"] .text-order-item:hover,
+html[data-theme="dark"] .group-card.is-drop-target {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+
+html[data-theme="dark"] .font-card.is-active,
+html[data-theme="dark"] .font-row.is-active,
+html[data-theme="dark"] .field-tile.is-active,
+html[data-theme="dark"] .element-chip.is-active {
+  border-color: var(--accent);
+  background: var(--surface-3);
+}
+
+html[data-theme="dark"] .custom-text-item,
+html[data-theme="dark"] .text-order-item {
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .group-tokens,
+html[data-theme="dark"] .extra-item,
+html[data-theme="dark"] .font-series-options .font-picker-option {
+  background: rgba(231, 240, 227, 0.035);
+}
+
+html[data-theme="dark"] .group-token.is-separator,
+html[data-theme="dark"] .group-token.is-break,
+html[data-theme="dark"] .group-token.is-part-separator {
+  background: var(--surface-3);
+}
+
+html[data-theme="dark"] .group-add-separator,
+html[data-theme="dark"] .group-token-ghost {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .logo-well,
+html[data-theme="dark"] .logo-text-well,
+html[data-theme="dark"] .logo-well.is-empty,
+html[data-theme="dark"] .logo-well.is-upload,
+html[data-theme="dark"] .logo-upload {
+  border-color: var(--line);
+  background: var(--field-bg);
+}
+
+html[data-theme="dark"] .logo-upload:hover {
+  background: var(--hover-tint-strong);
+}
+
+html[data-theme="dark"] .logo-upload .upload-icon,
+html[data-theme="dark"] .exif-summary-icon,
+html[data-theme="dark"] .empty-state .empty-icon,
+html[data-theme="dark"] .stage-error-icon {
+  background: rgba(146, 194, 159, 0.1);
+}
+
+html[data-theme="dark"] .text-input,
+html[data-theme="dark"] .select-input,
+html[data-theme="dark"] .color-input,
+html[data-theme="dark"] .custom-select-trigger,
+html[data-theme="dark"] .percent-edit-input,
+html[data-theme="dark"] .group-percent input,
+html[data-theme="dark"] .field-text-input,
+html[data-theme="dark"] .video-long-edge-input,
+html[data-theme="dark"] .color-field-row input[type="number"],
+html[data-theme="dark"] .token-style-row input[type="number"],
+html[data-theme="dark"] .inline-aa,
+html[data-theme="dark"] .color-picker-pick,
+html[data-theme="dark"] .color-picker-preview,
+html[data-theme="dark"] .color-swatch,
+html[data-theme="dark"] .meta-check-box {
+  border-color: var(--line);
+  background: var(--field-bg);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .text-input::placeholder,
+html[data-theme="dark"] .field-text-input::placeholder {
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .text-input:disabled,
+html[data-theme="dark"] .add-field-row.is-added {
+  background: rgba(231, 240, 227, 0.035);
+}
+
+html[data-theme="dark"] .meta-check,
+html[data-theme="dark"] .add-field-row,
+html[data-theme="dark"] .exif-summary,
+html[data-theme="dark"] .custom-pattern-thumb {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .custom-pattern-thumb {
+  background:
+    repeating-conic-gradient(rgba(231, 240, 227, 0.08) 0% 25%, transparent 0% 50%) 50% / 10px 10px,
+    var(--surface-1);
+}
+
+html[data-theme="dark"] .meta-check:hover,
+html[data-theme="dark"] .add-field-row:hover:not(:disabled),
+html[data-theme="dark"] .preset-item:hover,
+html[data-theme="dark"] .custom-select-option.is-selected {
+  background: var(--surface-3);
+}
+
+html[data-theme="dark"] .preset-save {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .preset-empty-icon {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .group-hidden-badge,
+html[data-theme="dark"] .layout-layer-thumb {
+  background: var(--surface-4);
+}
+
+html[data-theme="dark"] .layout-layer-thumb {
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] .multi-layout-empty,
+html[data-theme="dark"] .layout-edit-style,
+html[data-theme="dark"] .group-tokens,
+html[data-theme="dark"] .extra-item {
+  background: rgba(231, 240, 227, 0.045);
+}
+
+html[data-theme="dark"] .multi-layout-empty {
+  border-color: var(--line-strong);
+}
+
+html[data-theme="dark"] .multi-inner-drag-hint {
+  background: rgba(231, 240, 227, 0.035);
+}
+
+/* Menus / modals / overlays */
+html[data-theme="dark"] .accent-menu,
+html[data-theme="dark"] .paper-blur-control {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+html[data-theme="dark"] .modal-backdrop,
+html[data-theme="dark"] .android-exit {
+  background: rgba(2, 5, 3, 0.68);
+}
+
+html[data-theme="dark"] .drawer-scrim {
+  background: rgba(2, 5, 3, 0.55);
+}
+
+html[data-theme="dark"] .drop-overlay {
+  background: rgba(5, 9, 6, 0.84);
+}
+
+html[data-theme="dark"] .drop-card {
+  background: rgba(22, 31, 25, 0.94);
+  box-shadow: 0 30px 80px -40px rgba(0, 0, 0, 0.85);
+}
+
+html[data-theme="dark"] .android-home {
+  border-color: var(--line);
+  background: rgba(20, 29, 23, 0.86);
+  box-shadow:
+    0 30px 80px -42px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(232, 240, 227, 0.08);
+}
+
+html[data-theme="dark"] .android-home-mark {
+  box-shadow:
+    0 16px 26px -18px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(244, 238, 227, 0.12);
+}
+
+html[data-theme="dark"] * {
+  scrollbar-color: rgba(226, 237, 222, 0.24) transparent;
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(226, 237, 222, 0.2);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-clip: content-box;
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(226, 237, 222, 0.32);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* The Android landing card has an id-qualified light rule in the base sheet,
+   so the dark override needs the same specificity. */
+html.android-app[data-theme="dark"] #landing > .android-home {
+  border-color: var(--line);
+  background: rgba(20, 29, 23, 0.9);
+  box-shadow:
+    0 30px 80px -42px rgba(0, 0, 0, 0.92),
+    inset 0 1px 0 rgba(232, 240, 227, 0.08);
 }

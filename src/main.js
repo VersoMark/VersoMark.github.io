@@ -151,6 +151,8 @@ const FORMATS = {
   webp: { mime: 'image/webp', ext: 'webp', label: 'WebP' },
 };
 const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
+const THEME_STORAGE_KEY = 'versomark.theme';
+const THEME_PREFERENCES = ['auto', 'light', 'dark'];
 const SOURCE_REPO_URL = 'https://github.com/VersoMark/VersoMark.github.io';
 const CALLIGRAPHY_FONT_URLS = {
   mashan: new URL('./assets/logo-fonts/MaShanZheng-Regular.ttf', import.meta.url).href,
@@ -323,6 +325,8 @@ const state = {
   configVersion: 0,
   zoom: 1,
   compare: false,
+  themePreference: 'auto',
+  themeMedia: null,
   sidebarsHidden: false,
   decoded: null,
   queue: [],
@@ -7493,27 +7497,21 @@ async function exportUserPreset(id) {
   }
 }
 
-async function importUserPresetsFromFile(file) {
-  if (!file || state.exporting) return;
-  let payload;
-  try {
-    payload = JSON.parse(await file.text());
-  } catch (error) {
-    console.warn('无法读取预设文件', error);
-    showToast('无法读取预设文件：不是有效的 JSON', 'error', 4200);
-    return;
-  }
-  const records = Array.isArray(payload)
+function presetRecordsFromPayload(payload) {
+  return Array.isArray(payload)
     ? payload
     : Array.isArray(payload?.presets)
       ? payload.presets
       : payload?.name && payload?.config
         ? [payload]
         : null;
-  if (!records) {
-    showToast('预设文件格式不正确', 'error', 4200);
-    return;
-  }
+}
+
+async function importUserPresetsFromFiles(files) {
+  if (state.exporting) return;
+  const fileList = Array.from(files || []).filter(Boolean);
+  if (!fileList.length) return;
+
   const current = await loadUserPresets();
   const byName = new Map(current.map((preset) => [preset.name.trim().toLowerCase(), preset]));
   const usedIds = new Set(current.map((preset) => preset.id));
@@ -7521,56 +7519,81 @@ async function importUserPresetsFromFile(file) {
   let added = 0;
   let updated = 0;
   let skipped = 0;
+  let invalidFiles = 0;
 
-  for (const raw of records) {
-    if (!raw || typeof raw !== 'object' || !raw.config || typeof raw.config !== 'object') {
-      skipped += 1;
+  for (const file of fileList) {
+    let payload;
+    try {
+      payload = JSON.parse(await file.text());
+    } catch (error) {
+      console.warn(`无法读取预设文件：${file.name || '未命名文件'}`, error);
+      invalidFiles += 1;
       continue;
     }
-    const name = String(raw.name || '').trim().slice(0, 40);
-    if (!name) {
-      skipped += 1;
+    const records = presetRecordsFromPayload(payload);
+    if (!records) {
+      invalidFiles += 1;
       continue;
     }
-    const config = mergeConfig(raw.config);
-    if (config.logo?.mode === 'auto') config.logo.brand = null;
-    const existing = byName.get(name.toLowerCase());
-    let id = existing?.id || String(raw.id || '');
-    if (!PRESET_ID_PATTERN.test(id) || (!existing && usedIds.has(id))) {
-      do {
-        id = newPresetId();
-      } while (usedIds.has(id));
+    for (const raw of records) {
+      if (!raw || typeof raw !== 'object' || !raw.config || typeof raw.config !== 'object') {
+        skipped += 1;
+        continue;
+      }
+      const name = String(raw.name || '').trim().slice(0, 40);
+      if (!name) {
+        skipped += 1;
+        continue;
+      }
+      const config = mergeConfig(raw.config);
+      if (config.logo?.mode === 'auto') config.logo.brand = null;
+      const existing = byName.get(name.toLowerCase());
+      let id = existing?.id || String(raw.id || '');
+      if (!PRESET_ID_PATTERN.test(id) || (!existing && usedIds.has(id))) {
+        do {
+          id = newPresetId();
+        } while (usedIds.has(id));
+      }
+      const record = {
+        id,
+        name,
+        createdAt: existing?.createdAt || Number(raw.createdAt) || now,
+        updatedAt: now,
+        config,
+        ...(raw.logoAsset ? { logoAsset: raw.logoAsset } : {}),
+      };
+      const saved = await saveUserPreset(record);
+      if (!saved) {
+        skipped += 1;
+        continue;
+      }
+      usedIds.add(id);
+      byName.set(name.toLowerCase(), record);
+      if (existing) updated += 1;
+      else added += 1;
     }
-    const record = {
-      id,
-      name,
-      createdAt: existing?.createdAt || Number(raw.createdAt) || now,
-      updatedAt: now,
-      config,
-      ...(raw.logoAsset ? { logoAsset: raw.logoAsset } : {}),
-    };
-    const saved = await saveUserPreset(record);
-    if (!saved) {
-      skipped += 1;
-      continue;
-    }
-    usedIds.add(id);
-    byName.set(name.toLowerCase(), record);
-    if (existing) updated += 1;
-    else added += 1;
   }
 
   state.userPresets = await loadUserPresets();
   if (state.modal?.type === 'presets') renderPresetModal();
-  if (!added && !updated) {
-    showToast(skipped ? '没有可导入的有效预设' : '没有可导入的预设', 'info', 3600);
-    return;
-  }
   const parts = [];
   if (added) parts.push(`新增 ${added} 个`);
   if (updated) parts.push(`更新 ${updated} 个`);
   if (skipped) parts.push(`跳过 ${skipped} 个`);
-  showToast(`预设导入完成：${parts.join('，')}`, 'success', 4600);
+  if (invalidFiles) parts.push(`${invalidFiles} 个文件无法读取`);
+  if (!added && !updated) {
+    showToast(
+      invalidFiles
+        ? `没有导入预设：${invalidFiles} 个文件无法读取`
+        : skipped
+          ? '没有可导入的有效预设'
+          : '没有可导入的预设',
+      invalidFiles ? 'error' : 'info',
+      4200,
+    );
+    return;
+  }
+  showToast(`预设导入完成：${parts.join('，')}`, 'success', 4800);
 }
 
 /* ------------------------------------------------------------------ */
@@ -7759,6 +7782,7 @@ function openFontPickerModal(target = 'logo', styleKey = null) {
 function openLogoModal() {
   if (state.exporting) return;
   const activeBrand = state.config.logo.mode === 'library' ? state.config.logo.brand : null;
+  const lightPaperPreview = document.documentElement.dataset.theme !== 'dark';
   const groups = LOGO_GROUPS.map((group) => {
     const brands = BRANDS.filter((brand) => brand.group === group.id);
     const options = brands
@@ -7766,7 +7790,7 @@ function openLogoModal() {
         const variant = ['auto', 'color', 'mono', 'custom'].includes(state.config.logo.variant)
           ? state.config.logo.variant
           : 'auto';
-        const logo = brandLogo(brand, true, variant, state.config.logo.customColor);
+        const logo = brandLogo(brand, lightPaperPreview, variant, state.config.logo.customColor);
         const active = activeBrand === brand.id;
         return `
           <button type="button" class="brand-option${active ? ' is-active' : ''}" data-brand-id="${esc(brand.id)}" aria-label="选择 ${esc(brand.name)} 标识" aria-pressed="${active}">
@@ -9514,6 +9538,89 @@ function prefersReducedMotion() {
   );
 }
 
+function themePreferenceLabel(preference) {
+  if (preference === 'light') return '浅色';
+  if (preference === 'dark') return '深色';
+  return '自动';
+}
+
+function updateThemeButtons(preference) {
+  const iconName = preference === 'light' ? 'sun' : preference === 'dark' ? 'moon' : 'contrast';
+  const currentLabel = themePreferenceLabel(preference);
+  const nextPreference =
+    THEME_PREFERENCES[(THEME_PREFERENCES.indexOf(preference) + 1) % THEME_PREFERENCES.length];
+  const nextLabel = themePreferenceLabel(nextPreference);
+  document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
+    const label = `主题：${currentLabel}，点击切换为${nextLabel}`;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const slot = button.querySelector('[data-icon]');
+    if (!slot) return;
+    const size = Number(slot.dataset.iconSize) || 15;
+    slot.dataset.icon = iconName;
+    slot.innerHTML = icon(iconName, size);
+    slot.classList.add('icon-slot');
+  });
+}
+
+function applyThemePreference(preference, { persist = true } = {}) {
+  const nextPreference = THEME_PREFERENCES.includes(preference) ? preference : 'auto';
+  state.themePreference = nextPreference;
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextPreference);
+    } catch {
+      /* Storage can be unavailable in private mode. */
+    }
+  }
+  const systemDark = Boolean(
+    typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+  const resolved = nextPreference === 'auto' ? (systemDark ? 'dark' : 'light') : nextPreference;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themePreference = nextPreference;
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor) themeColor.setAttribute('content', resolved === 'dark' ? '#0E1410' : '#F0F2E7');
+  updateThemeButtons(nextPreference);
+  try {
+    if (window.VersoMarkAndroid && typeof window.VersoMarkAndroid.setUiTheme === 'function') {
+      window.VersoMarkAndroid.setUiTheme(resolved === 'dark');
+    }
+  } catch {
+    /* The native shell may not expose this bridge on every version. */
+  }
+}
+
+function cycleTheme() {
+  const currentIndex = THEME_PREFERENCES.indexOf(state.themePreference);
+  const nextPreference = THEME_PREFERENCES[(currentIndex + 1) % THEME_PREFERENCES.length];
+  applyThemePreference(nextPreference);
+}
+
+function initTheme() {
+  let preference = 'auto';
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (THEME_PREFERENCES.includes(stored)) preference = stored;
+  } catch {
+    /* Storage can be unavailable in private mode. */
+  }
+  applyThemePreference(preference, { persist: false });
+  if (typeof window.matchMedia === 'function') {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    state.themeMedia = media;
+    const onSystemThemeChange = () => {
+      if (state.themePreference === 'auto') applyThemePreference('auto', { persist: false });
+    };
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', onSystemThemeChange);
+    } else if (typeof media.addListener === 'function') {
+      media.addListener(onSystemThemeChange);
+    }
+  }
+}
+
 /**
  * Reads the installed version from the host on Android and desktop. The web
  * build carries its version and source revision from Vite's build metadata.
@@ -11176,9 +11283,9 @@ function bindEvents() {
     void reselectExportFolder();
   });
   dom.presetInput?.addEventListener('change', () => {
-    const file = dom.presetInput.files?.[0];
+    const files = Array.from(dom.presetInput.files || []);
     dom.presetInput.value = '';
-    if (file) void importUserPresetsFromFile(file);
+    if (files.length) void importUserPresetsFromFiles(files);
   });
   document.querySelectorAll('.source-repo-link').forEach((button) => {
     button.addEventListener('click', openSourceRepository);
@@ -11246,6 +11353,9 @@ function bindEvents() {
 
   dom.exifBtn.addEventListener('click', openExifModal);
   dom.compareBtn.addEventListener('click', toggleCompare);
+  document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
+    button.addEventListener('click', cycleTheme);
+  });
   dom.sidebarsToggle?.addEventListener('click', toggleSidebars);
   dom.zoomIn.addEventListener('click', () => changeZoom(1));
   dom.zoomOut.addEventListener('click', () => changeZoom(-1));
@@ -11577,6 +11687,7 @@ function init() {
     if (dom.railFolder) dom.railFolder.hidden = true;
   }
   hydrateIcons();
+  initTheme();
   void initAppVersion();
   setupWebRepoLink();
   setupSourceRepoLinks();

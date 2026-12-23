@@ -8,6 +8,7 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.res.Configuration;
 import android.content.UriPermission;
 import android.graphics.Color;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
+import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -27,6 +29,7 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import androidx.documentfile.provider.DocumentFile;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONArray;
@@ -50,6 +53,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_FOLDER = 1003;
     private static final String PREFERENCES_NAME = "versomark-native";
     private static final String EXPORT_FOLDER_KEY = "export_folder_uri";
+    private static final String UI_THEME_KEY = "ui_theme_dark";
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -106,8 +110,18 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private boolean initialUiDark() {
+        if (nativePreferences().contains(UI_THEME_KEY)) {
+            return nativePreferences().getBoolean(UI_THEME_KEY, false);
+        }
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        final boolean initialDark = initialUiDark();
+        setTheme(initialDark ? R.style.AppTheme_Dark : R.style.AppTheme);
         super.onCreate(savedInstanceState);
         exportTreeUri = loadSavedExportFolder();
 
@@ -128,6 +142,13 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(false);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
+        // The page provides its own palette. Do not let WebView apply a second
+        // darkening pass on top of the app's light/dark theme.
+        try {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false);
+        } catch (Exception ignored) {
+            /* Older WebView implementations may not expose this switch. */
+        }
         settings.setDisplayZoomControls(false);
 
         final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
@@ -182,7 +203,25 @@ public class MainActivity extends Activity {
 
         webView.addJavascriptInterface(new AndroidBridge(), "VersoMarkAndroid");
         setContentView(webView);
+        applyUiTheme(initialDark);
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+    }
+
+    private void applyUiTheme(boolean dark) {
+        int background = Color.parseColor(dark ? "#0E1410" : "#F3EEE4");
+        if (webView != null) webView.setBackgroundColor(background);
+        Window window = getWindow();
+        if (window == null) return;
+        window.setStatusBarColor(Color.parseColor(dark ? "#0E1410" : "#F0F2E7"));
+        window.setNavigationBarColor(Color.parseColor(dark ? "#0E1410" : "#F0F2E7"));
+        View decor = window.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (dark) {
+            flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        } else {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
     }
 
     @Override
@@ -706,6 +745,12 @@ public class MainActivity extends Activity {
             } catch (Exception error) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public void setUiTheme(final boolean dark) {
+            nativePreferences().edit().putBoolean(UI_THEME_KEY, dark).apply();
+            runOnUiThread(() -> applyUiTheme(dark));
         }
 
         @JavascriptInterface
