@@ -15,8 +15,23 @@
         try {
           const saved = localStorage.getItem('versomark.theme');
           const preference = saved === 'light' || saved === 'dark' ? saved : 'auto';
-          const systemDark =
-            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          let systemDark = false;
+          try {
+            if (
+              window.VersoMarkAndroid &&
+              typeof window.VersoMarkAndroid.isSystemDark === 'function'
+            ) {
+              systemDark = Boolean(window.VersoMarkAndroid.isSystemDark());
+            } else {
+              systemDark = Boolean(
+                window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches,
+              );
+            }
+          } catch {
+            systemDark = Boolean(
+              window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches,
+            );
+          }
           document.documentElement.dataset.themePreference = preference;
           document.documentElement.dataset.theme =
             preference === 'auto' ? (systemDark ? 'dark' : 'light') : preference;

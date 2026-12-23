@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     private static final String PREFERENCES_NAME = "versomark-native";
     private static final String EXPORT_FOLDER_KEY = "export_folder_uri";
     private static final String UI_THEME_KEY = "ui_theme_dark";
+    private static final String UI_THEME_PREF_KEY = "ui_theme_preference";
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -110,12 +111,30 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private boolean initialUiDark() {
-        if (nativePreferences().contains(UI_THEME_KEY)) {
-            return nativePreferences().getBoolean(UI_THEME_KEY, false);
-        }
-        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+    private static String normalizeThemePreference(String preference) {
+        if ("light".equals(preference) || "dark".equals(preference)) return preference;
+        return "auto";
+    }
+
+    private boolean systemUiDark(Configuration configuration) {
+        return (configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private String themePreference() {
+        String preference = nativePreferences().getString(UI_THEME_PREF_KEY, null);
+        if (preference != null) return normalizeThemePreference(preference);
+        if (nativePreferences().contains(UI_THEME_KEY)) {
+            return nativePreferences().getBoolean(UI_THEME_KEY, false) ? "dark" : "light";
+        }
+        return "auto";
+    }
+
+    private boolean initialUiDark() {
+        String preference = themePreference();
+        if ("dark".equals(preference)) return true;
+        if ("light".equals(preference)) return false;
+        return systemUiDark(getResources().getConfiguration());
     }
 
     @Override
@@ -161,6 +180,12 @@ public class MainActivity extends Activity {
                     WebView view,
                     WebResourceRequest request) {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                syncAutoThemeWithSystem();
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -222,6 +247,28 @@ public class MainActivity extends Activity {
             flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
         decor.setSystemUiVisibility(flags);
+    }
+
+    private void syncAutoThemeWithSystem() {
+        if (!"auto".equals(themePreference())) return;
+        final boolean dark = systemUiDark(getResources().getConfiguration());
+        applyUiTheme(dark);
+        if (webView == null) return;
+        String script = "(function(){if(typeof window.__versomarkApplySystemTheme==='function'){"
+                + "window.__versomarkApplySystemTheme(" + (dark ? "true" : "false") + ");}})();";
+        webView.evaluateJavascript(script, null);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncAutoThemeWithSystem();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        syncAutoThemeWithSystem();
     }
 
     @Override
@@ -745,6 +792,20 @@ public class MainActivity extends Activity {
             } catch (Exception error) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public boolean isSystemDark() {
+            return systemUiDark(getResources().getConfiguration());
+        }
+
+        @JavascriptInterface
+        public void setThemeState(final boolean dark, final String preference) {
+            nativePreferences().edit()
+                    .putBoolean(UI_THEME_KEY, dark)
+                    .putString(UI_THEME_PREF_KEY, normalizeThemePreference(preference))
+                    .apply();
+            runOnUiThread(() -> applyUiTheme(dark));
         }
 
         @JavascriptInterface

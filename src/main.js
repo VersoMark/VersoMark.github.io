@@ -9544,6 +9544,22 @@ function themePreferenceLabel(preference) {
   return '自动';
 }
 
+function systemPrefersDark(systemDarkOverride) {
+  if (typeof systemDarkOverride === 'boolean') return systemDarkOverride;
+  try {
+    const bridge = window.VersoMarkAndroid;
+    if (bridge && typeof bridge.isSystemDark === 'function') {
+      return Boolean(bridge.isSystemDark());
+    }
+  } catch {
+    /* Fall back to the media query below. */
+  }
+  return Boolean(
+    typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+}
+
 function updateThemeButtons(preference) {
   const iconName = preference === 'light' ? 'sun' : preference === 'dark' ? 'moon' : 'contrast';
   const currentLabel = themePreferenceLabel(preference);
@@ -9563,7 +9579,10 @@ function updateThemeButtons(preference) {
   });
 }
 
-function applyThemePreference(preference, { persist = true } = {}) {
+function applyThemePreference(
+  preference,
+  { persist = true, systemDarkOverride = null } = {},
+) {
   const nextPreference = THEME_PREFERENCES.includes(preference) ? preference : 'auto';
   state.themePreference = nextPreference;
   if (persist) {
@@ -9573,10 +9592,7 @@ function applyThemePreference(preference, { persist = true } = {}) {
       /* Storage can be unavailable in private mode. */
     }
   }
-  const systemDark = Boolean(
-    typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches,
-  );
+  const systemDark = systemPrefersDark(systemDarkOverride);
   const resolved = nextPreference === 'auto' ? (systemDark ? 'dark' : 'light') : nextPreference;
   document.documentElement.dataset.theme = resolved;
   document.documentElement.dataset.themePreference = nextPreference;
@@ -9584,8 +9600,11 @@ function applyThemePreference(preference, { persist = true } = {}) {
   if (themeColor) themeColor.setAttribute('content', resolved === 'dark' ? '#0E1410' : '#F0F2E7');
   updateThemeButtons(nextPreference);
   try {
-    if (window.VersoMarkAndroid && typeof window.VersoMarkAndroid.setUiTheme === 'function') {
-      window.VersoMarkAndroid.setUiTheme(resolved === 'dark');
+    const bridge = window.VersoMarkAndroid;
+    if (bridge && typeof bridge.setThemeState === 'function') {
+      bridge.setThemeState(resolved === 'dark', nextPreference);
+    } else if (bridge && typeof bridge.setUiTheme === 'function') {
+      bridge.setUiTheme(resolved === 'dark');
     }
   } catch {
     /* The native shell may not expose this bridge on every version. */
@@ -9598,7 +9617,15 @@ function cycleTheme() {
   applyThemePreference(nextPreference);
 }
 
+function registerSystemThemeBridge() {
+  window.__versomarkApplySystemTheme = (dark) => {
+    if (state.themePreference !== 'auto') return;
+    applyThemePreference('auto', { persist: false, systemDarkOverride: Boolean(dark) });
+  };
+}
+
 function initTheme() {
+  registerSystemThemeBridge();
   let preference = 'auto';
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
