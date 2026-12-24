@@ -9384,6 +9384,21 @@ body.is-canvas-color-picking .modal-root {
   opacity: 0.7;
 }
 
+.field-date-parts {
+  display: flex;
+  gap: 8px;
+}
+
+.field-date-parts .meta-check {
+  flex: 1;
+  align-items: center;
+  padding: 7px 9px;
+}
+
+.field-date-parts .meta-check-box {
+  margin-top: 0;
+}
+
 .field-date-custom {
   display: flex;
   align-items: center;

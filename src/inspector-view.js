@@ -2775,6 +2775,8 @@ export function buildFieldStyleModalHtml({
   userFonts = [],
   globalFontId = 'mixed',
   dateSeparator = null,
+  dateShowDate = null,
+  dateShowTime = null,
   modelBrandAuto = null,
 }) {
   const isDateField = typeof dateSeparator === 'string';
@@ -2863,6 +2865,30 @@ export function buildFieldStyleModalHtml({
               <button id="modelBrandAutoSwitch" type="button" class="setting-switch${modelBrandAuto ? ' is-on' : ''}" data-action="model-brand-auto" role="switch" aria-checked="${modelBrandAuto}" aria-label="自动添加设备品牌名" title="自动添加设备品牌名"><span class="setting-switch-knob"></span></button>
             </div>
             <p class="help">开启后会自动在机型前补上设备品牌；机型中已有品牌名时不重复添加。此开关随预设保存，不属于前缀或后缀。</p>
+          </div>`
+              : ''
+          }
+
+          ${
+            isDateField
+              ? `<div class="field-style-block field-date-parts-block">
+            <div class="field-style-label">
+              <span>显示内容</span>
+              <span class="value">随预设保存</span>
+            </div>
+            <div class="field-date-parts">
+              <label class="meta-check">
+                <input type="checkbox" id="dateShowDateInput"${dateShowDate !== false ? ' checked' : ''}>
+                <span class="meta-check-box">${icon('check', 11)}</span>
+                <span class="meta-check-text"><b>日期</b></span>
+              </label>
+              <label class="meta-check">
+                <input type="checkbox" id="dateShowTimeInput"${dateShowTime === true ? ' checked' : ''}>
+                <span class="meta-check-box">${icon('check', 11)}</span>
+                <span class="meta-check-text"><b>具体时间</b></span>
+              </label>
+            </div>
+            <p class="help">可单独或同时显示日期与具体时间；都不勾选时该字段留空。时间取自照片 EXIF 的“时:分”。</p>
           </div>`
               : ''
           }

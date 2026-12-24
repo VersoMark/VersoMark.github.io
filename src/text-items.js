@@ -28,6 +28,25 @@ const BASE_FIELD_AFFIX_DEFAULTS = {
   iso: { prefix: 'ISO ', suffix: '' },
 };
 
+function dateTimeClock(meta) {
+  const full = String(meta?.dateTimeText || '').trim();
+  if (!full) return '';
+  const rawDate = String(meta?.dateText || '').trim();
+  if (rawDate && full.startsWith(rawDate)) return full.slice(rawDate.length).trim();
+  const match = full.match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
+  return match ? match[0] : '';
+}
+
+function dateFieldData(meta, config) {
+  const showDate = config?.dateShowDate !== false;
+  const showTime = config?.dateShowTime === true;
+  if (!showDate && !showTime) return '';
+  const date = applyDateSeparator(meta?.dateText, config?.dateSeparator);
+  const time = dateTimeClock(meta);
+  if (showDate && showTime) return [date, time].filter(Boolean).join(' ');
+  return showDate ? date : time;
+}
+
 function withModelBrand(data, meta, config) {
   if (!config?.modelBrandAuto) return String(data || '');
   const brand = String(meta?.brandName || meta?.vendorName || meta?.make || '').trim();
@@ -73,7 +92,7 @@ function baseFieldData(key, meta, config) {
     case 'iso':
       return String(meta?.isoText || '').replace(/^ISO\s+/i, '');
     case 'date':
-      return applyDateSeparator(meta?.dateText, config?.dateSeparator);
+      return dateFieldData(meta, config);
     default:
       return '';
   }

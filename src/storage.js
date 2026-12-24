@@ -100,6 +100,8 @@ export const DEFAULT_CONFIG = {
   fieldStyles: {},
   fieldAffixes: {},
   dateSeparator: '.',
+  dateShowDate: true,
+  dateShowTime: false,
   modelBrandAuto: false,
   elementGroupsVersion: 2,
   elementGroups: [
@@ -628,6 +630,8 @@ export function mergeConfig(raw) {
     base.fieldAffixes = sanitizeFieldAffixes(raw.fieldAffixes);
   }
   base.dateSeparator = normalizeDateSeparator(raw.dateSeparator);
+  base.dateShowDate = raw.dateShowDate !== false;
+  base.dateShowTime = raw.dateShowTime === true;
   base.modelBrandAuto = raw.modelBrandAuto === true;
 
   if (raw.output && typeof raw.output === 'object') {

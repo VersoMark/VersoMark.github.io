@@ -3308,6 +3308,8 @@ function openFieldStyleModal(key, { replace = false } = {}) {
     globalFontId,
     userFonts: state.userFonts,
     dateSeparator: key === 'date' ? normalizeDateSeparator(state.config.dateSeparator) : null,
+    dateShowDate: key === 'date' ? state.config.dateShowDate !== false : null,
+    dateShowTime: key === 'date' ? state.config.dateShowTime === true : null,
     modelBrandAuto: key === 'model' ? state.config.modelBrandAuto === true : null,
   });
   if (replace && state.modal?.type === 'field-style') {
@@ -3363,6 +3365,20 @@ function setDateSeparator(value, { fromInput = false } = {}) {
   const content = fieldContentSettings('date', getSelected()?.meta || null, state.config);
   setFieldContentInputValue(content.data);
   syncDateSeparatorUi({ inputValue: fromInput ? null : separator });
+}
+
+function setDateDisplayPart(part, checked) {
+  if (state.modal?.type !== 'field-style' || state.modal.key !== 'date') return;
+  const key = part === 'time' ? 'dateShowTime' : 'dateShowDate';
+  const next = checked === true;
+  if (state.config[key] === next) return;
+  state.config[key] = next;
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+  const content = fieldContentSettings('date', getSelected()?.meta || null, state.config);
+  setFieldContentInputValue(content.data);
+  syncFieldContentUi();
 }
 
 function setModelBrandAuto(enabled) {
@@ -4300,6 +4316,14 @@ function resetFieldStyle() {
   }
   if (key === 'date' && normalizeDateSeparator(state.config.dateSeparator) !== '.') {
     state.config.dateSeparator = '.';
+    changed = true;
+  }
+  if (key === 'date' && state.config.dateShowDate !== true) {
+    state.config.dateShowDate = true;
+    changed = true;
+  }
+  if (key === 'date' && state.config.dateShowTime !== false) {
+    state.config.dateShowTime = false;
     changed = true;
   }
   if (key === 'model' && state.config.modelBrandAuto === true) {
@@ -6678,6 +6702,16 @@ function handleModalChange(event) {
   }
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
+  if (state.modal?.type === 'field-style' && state.modal.key === 'date') {
+    if (input.id === 'dateShowDateInput') {
+      setDateDisplayPart('date', input.checked);
+      return;
+    }
+    if (input.id === 'dateShowTimeInput') {
+      setDateDisplayPart('time', input.checked);
+      return;
+    }
+  }
   if (state.modal?.type === 'field-style' && input.id === 'fieldContentInput') {
     if (state.config.modelBrandAuto === true && state.modal.key === 'model') {
       const content = fieldContentSettings('model', getSelected()?.meta || null, state.config);
