@@ -20,7 +20,8 @@
         "resizable": true,
         "zoomHotkeysEnabled": false,
         "center": true,
-        "backgroundColor": "#F0F2E7"
+        "backgroundColor": "#F0F2E7",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-gpu-rasterization --ignore-gpu-blocklist --enable-zero-copy --enable-accelerated-2d-canvas"
       }
     ],
     "security": {

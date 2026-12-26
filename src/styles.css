@@ -95,6 +95,44 @@ button:disabled {
   cursor: not-allowed;
 }
 
+/* Keep short UI transitions and blurred panels on their own compositor
+   layers. This avoids the whole page being repainted (and flashing in
+   software-rendered WebViews) while buttons, cards or overlays animate. */
+button,
+.btn,
+.icon-btn,
+.theme-toggle,
+.seg-btn,
+.field-tile,
+.style-card,
+.fixed-style-card,
+.fixed-style-selected,
+.mobile-tab,
+.panel-section.is-tab-entering,
+.preview-frame,
+.stage-bar,
+.stage-foot,
+.drag-banner,
+.modal-backdrop,
+.modal,
+.toast,
+.drop-overlay,
+.drawer-scrim,
+.android-home,
+.android-exit,
+.specimen-chip,
+.spinner,
+.custom-select-menu,
+.export-blocking-layer,
+.export-progress,
+.image-item.is-loading .thumb-wrap::after,
+.rail.is-mode-switching .rail-add-row,
+.rail.is-mode-switching .rail-bulk-row {
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
 img,
 canvas,
 svg {

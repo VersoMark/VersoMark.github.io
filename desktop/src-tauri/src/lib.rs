@@ -503,6 +503,15 @@ fn current_export_folder(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Keep WebKitGTK on its accelerated compositing path. Users can still
+    // configure the GPU driver at the OS level, but the app must not silently
+    // fall back to software compositing when a stale override is present.
+    #[cfg(target_os = "linux")]
+    {
+        std::env::remove_var("WEBKIT_DISABLE_COMPOSITING_MODE");
+        std::env::set_var("WEBKIT_FORCE_COMPOSITING_MODE", "1");
+        std::env::set_var("WEBKIT_DISABLE_ACCELERATED_2D_CANVAS", "0");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

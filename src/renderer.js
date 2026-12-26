@@ -3682,6 +3682,22 @@ function makeMeasureContext() {
 }
 
 /**
+ * Resize a preview canvas only when its backing store actually changes.
+ * Assigning width/height reallocates (and clears) the canvas, which causes a
+ * visible flash on every button-driven repaint. Reusing the same GPU-backed
+ * surface keeps the previous frame on screen until the new one is drawn.
+ */
+function preparePreviewCanvas(canvas, width, height) {
+  const targetWidth = Math.max(1, Math.round(width));
+  const targetHeight = Math.max(1, Math.round(height));
+  const resized =
+    canvas.width !== targetWidth || canvas.height !== targetHeight;
+  if (canvas.width !== targetWidth) canvas.width = targetWidth;
+  if (canvas.height !== targetHeight) canvas.height = targetHeight;
+  return resized;
+}
+
+/**
  * In full-frame modes the border is sized from the largest visible group
  * extent across the border direction. Measure groups at their original
  * scale and resize the frame to contain the largest one exactly;
@@ -3877,10 +3893,13 @@ export function renderPreviewCanvas(canvas, image, meta, config, logo, options =
   // downsampled to ~1800px; small photos are supersampled (up to 6×) so the
   // canvas-drawn watermark stays crisp when the preview fills the stage.
   const scale = Math.max(0.01, Math.min(6, maxEdge / Math.max(W, H)));
-  canvas.width = Math.max(1, Math.round(W * scale));
-  canvas.height = Math.max(1, Math.round(H * scale));
+  const resized = preparePreviewCanvas(canvas, W * scale, H * scale);
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // Resizing already clears the backing store. When the size is unchanged,
+  // clear synchronously so stale pixels can never bleed through the new
+  // composition, without paying for a GPU surface reallocation.
+  if (!resized) ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (original) {
     ctx.imageSmoothingEnabled = true;
@@ -3988,8 +4007,7 @@ function renderMultiLayerStack(canvas, image, meta, layers, options = {}) {
   const stack = buildMultiLayerPlan(meta, layers);
   const scale = Math.max(0.01, Number(options.scale) || 1);
   const activeLayoutId = options.activeLayoutId || null;
-  canvas.width = Math.max(1, Math.round(stack.canvasW * scale));
-  canvas.height = Math.max(1, Math.round(stack.canvasH * scale));
+  preparePreviewCanvas(canvas, stack.canvasW * scale, stack.canvasH * scale);
   const target = canvas.getContext('2d');
   if (!target) {
     return { ...stack, comp: stack.outerComp, layout: null, outputComp: stack.outerComp };
