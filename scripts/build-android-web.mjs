@@ -42,7 +42,7 @@ async function buildAndroidWeb() {
   html = html.replace(
     /<script type="module" crossorigin src="([^"]+)"><\/script>/,
     (_match, src) =>
-      `<script>window.__VERSOMARK_ANDROID__=true;document.documentElement.classList.add("android-app");</script>\n    <script type="module" crossorigin src="${src}"></script>`,
+      `<script>window.__VERSOMARK_ANDROID__=true;document.documentElement.classList.add("android-app","webview-runtime");</script>\n    <script type="module" crossorigin src="${src}"></script>`,
   );
 
   // Keep the stylesheet before the application script in the head.

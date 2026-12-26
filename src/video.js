@@ -51,7 +51,7 @@ function waitForVideoEvent(
   });
 }
 
-function canvasToBlob(canvas, mime, quality) {
+function canvasToBlobLegacy(canvas, mime, quality) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => (blob ? resolve(blob) : reject(new Error('encode-error'))),
@@ -59,6 +59,33 @@ function canvasToBlob(canvas, mime, quality) {
       quality,
     );
   });
+}
+
+function canvasToBlob(canvas, mime, quality) {
+  // Android WebView can defer async canvas encoding until an idle task; use
+  // the synchronous encoder for the small video thumbnail in that runtime.
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('webview-runtime') &&
+    typeof canvas.toDataURL === 'function'
+  ) {
+    try {
+      const dataUrl = canvas.toDataURL(mime, quality);
+      return fetch(dataUrl)
+        .then((response) => {
+          if (!response.ok) throw new Error('encode-error');
+          return response.blob();
+        })
+        .then((blob) => {
+          if (!blob?.size) throw new Error('encode-error');
+          return blob;
+        })
+        .catch(() => canvasToBlobLegacy(canvas, mime, quality));
+    } catch {
+      /* Fall through to the regular async path. */
+    }
+  }
+  return canvasToBlobLegacy(canvas, mime, quality);
 }
 
 /**

@@ -213,6 +213,13 @@ const MAX_USER_FONTS = 8;
 // brand block in the editor header while keeping the same watermark engine.
 const ANDROID_APP =
   typeof window !== 'undefined' && window.__VERSOMARK_ANDROID__ === true;
+const WEBVIEW_SYNC_MARKER_KEY = 'versomark-webview-sync';
+const SYNC_ENCODE_PREFERENCE_KEY = 'versomark-sync-encode-preference';
+const SYNC_PROMPT_DISABLED_KEY = 'versomark-sync-export-prompt-disabled';
+const LOW_ANIMATION_PREFERENCE_KEY = 'versomark-low-animation-preference';
+const SLOW_SINGLE_IMAGE_EXPORT_MS = 10000;
+const MIN_SYNC_IMPROVEMENT_MS = 500;
+const MIN_SYNC_IMPROVEMENT_RATIO = 0.2;
 const WEB_BUILD_VERSION =
   typeof __WEB_BUILD_VERSION__ === 'string' ? __WEB_BUILD_VERSION__ : '';
 const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif|mp4|m4v|mov)$/i;
@@ -396,6 +403,7 @@ const state = {
   customMenu: null,
   photoPersistWarned: false,
   exporting: false,
+  exportCancelable: true,
   exportFolder: null,
   inspectorOpen: false,
   mobileTab: 'layout',
@@ -1367,6 +1375,246 @@ function showExportTiming(totalMs, details = {}) {
   queueShutterSoundPreferencePrompt();
 }
 
+let slowSyncPromptPending = false;
+
+function openSlowSyncExportPrompt(processingMs, encodeMs) {
+  let settle;
+  let settled = false;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    settle(value);
+  };
+  const hasEncodeMs = Number.isFinite(Number(encodeMs)) && Number(encodeMs) > 0;
+  const timeNote = hasEncodeMs
+    ? `这次处理用了 ${formatTimingSeconds(processingMs)}，其中编码 ${formatTimingSeconds(encodeMs)}`
+    : `这次处理用了 ${formatTimingSeconds(processingMs)}`;
+  openModal(
+    `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="slowSyncTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">EXPORT SPEED</div>
+            <h2 id="slowSyncTitle">单张图片处理超过 10 秒</h2>
+            <p>${timeNote}。是否改用同步编码，再对同一张图片试跑一次？试跑不会保存文件。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">如果同步没有明显更快，会恢复异步导出，并记住这个浏览器不再询问。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="close-modal">保持异步</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-sync-export-trial">试用同步</button>
+          </div>
+        </div>
+      </div>
+    </div>`,
+    {
+      type: 'slow-sync-export',
+      key: `slow-sync-${Math.round(processingMs)}`,
+      confirm: () => finish(true),
+      onClose: () => finish(false),
+    },
+  );
+  return result;
+}
+
+async function runSyncExportBenchmark(offer) {
+  const item = offer?.item;
+  if (!item || item.kind !== 'image') return;
+  if (!state.images.includes(item) || item.status !== 'ready') {
+    showToast('这张图片已不可用，无法测试同步编码', 'info', 3200);
+    return;
+  }
+  if (state.exporting) return;
+  const abortController = new AbortController();
+  const signal = abortController.signal;
+  state.exportAbort = abortController;
+  state.exportCancelable = false;
+  state.exporting = true;
+  let cleanup = null;
+  let syncTotalMs = 0;
+  let syncEncodeMs = 0;
+  let benchmarkError = null;
+  beginExportKeepAlive();
+  renderStageChrome();
+  renderExportControls();
+  showExportLoadingToast('正在测试同步编码…');
+  const startedAt = performance.now();
+  try {
+    const exported = await exportMediaItem(item, {
+      signal,
+      maskOnly: offer.maskOnly === true,
+      forceSyncEncode: true,
+    });
+    cleanup = exported.cleanup;
+    syncTotalMs = performance.now() - startedAt;
+    syncEncodeMs = Number(exported.timings?.encodeMs) || 0;
+  } catch (error) {
+    if (isExportAbortedError(error) || signal.aborted) {
+      benchmarkError = error;
+    } else {
+      benchmarkError = error;
+      console.warn('同步编码基准测试失败', error);
+    }
+  } finally {
+    if (cleanup) scheduleExportCleanup(cleanup, 0);
+    if (state.exportAbort === abortController) state.exportAbort = null;
+    endExportKeepAlive();
+    hideExportProgress();
+    hideExportLoadingToast();
+    state.exporting = false;
+    state.exportCancelable = true;
+    renderStageChrome();
+    renderExportControls();
+  }
+  if (benchmarkError) {
+    if (!(isExportAbortedError(benchmarkError) || signal.aborted)) {
+      disableSyncEncodePrompt();
+      showToast('同步测试失败，已恢复异步导出；之后不再询问', 'info', 6500);
+    }
+    return;
+  }
+  const originalMetric = Number(offer.encodeMs) > 0 ? Number(offer.encodeMs) : Number(offer.processingMs);
+  const syncMetric = syncEncodeMs > 0 ? syncEncodeMs : syncTotalMs;
+  const gainMs = originalMetric - syncMetric;
+  const gainRatio = originalMetric > 0 ? gainMs / originalMetric : 0;
+  const improved =
+    gainMs >= MIN_SYNC_IMPROVEMENT_MS && gainRatio >= MIN_SYNC_IMPROVEMENT_RATIO;
+  console.info('[VersoMark 同步编码基准]', {
+    originalMs: Math.round(originalMetric),
+    syncMs: Math.round(syncMetric),
+    gainMs: Math.round(gainMs),
+    gainRatio,
+    improved,
+  });
+  if (improved) {
+    writeSyncEncodePreference(true);
+    showToast(
+      `同步编码明显更快（${formatTimingSeconds(originalMetric)} → ${formatTimingSeconds(syncMetric)}），之后将使用同步导出`,
+      'success',
+      6500,
+    );
+    maybeAskLowAnimationPreference();
+  } else {
+    writeSyncEncodePreference(false);
+    disableSyncEncodePrompt();
+    showToast(
+      `同步编码没有明显更快（${formatTimingSeconds(originalMetric)} → ${formatTimingSeconds(syncMetric)}），已恢复异步导出，之后不再询问`,
+      'info',
+      6500,
+    );
+  }
+}
+
+function maybeOfferSlowSyncEncode(offer) {
+  if (!offer || offer.item?.kind !== 'image') return;
+  if (!(Number(offer.processingMs) > SLOW_SINGLE_IMAGE_EXPORT_MS)) return;
+  if (slowSyncPromptPending) return;
+  if (refreshWebviewRuntimeClass()) return;
+  if (readSyncEncodePreference() || isSyncEncodePromptDisabled()) return;
+  slowSyncPromptPending = true;
+  const open = async () => {
+    if (state.exporting || state.modalStack.length > 0) {
+      window.setTimeout(open, 300);
+      return;
+    }
+    if (
+      refreshWebviewRuntimeClass() ||
+      readSyncEncodePreference() ||
+      isSyncEncodePromptDisabled()
+    ) {
+      slowSyncPromptPending = false;
+      return;
+    }
+    if (!state.images.includes(offer.item) || offer.item.status !== 'ready') {
+      slowSyncPromptPending = false;
+      return;
+    }
+    const wantsSync = await openSlowSyncExportPrompt(
+      offer.processingMs,
+      offer.encodeMs,
+    );
+    slowSyncPromptPending = false;
+    if (wantsSync) void runSyncExportBenchmark(offer);
+  };
+  window.setTimeout(open, 350);
+}
+
+let lowAnimationPromptPending = false;
+let lowAnimationPromptAskedThisLoad = false;
+
+function openLowAnimationPreferencePrompt() {
+  let settle;
+  let settled = false;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    settle(value);
+  };
+  const mobileCopy = isMobileSheetLayout();
+  const body = mobileCopy
+    ? '未来如果浏览器使用了桌面端标识打开页面，动画性能会进行降低。是否同意？'
+    : '是否降低桌面端动画性能？';
+  openModal(
+    `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="lowAnimationTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">ANIMATION</div>
+            <h2 id="lowAnimationTitle">降低动画性能？</h2>
+            <p>${body}</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">点击叉号视为未应答，下次打开页面仍会询问。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="confirm-low-animation" data-value="0">否</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-low-animation" data-value="1">是</button>
+          </div>
+        </div>
+      </div>
+    </div>`,
+    {
+      type: 'low-animation-preference',
+      key: 'low-animation-preference',
+      confirm: (value) => finish(value === true),
+      onClose: () => finish(null),
+    },
+  );
+  return result;
+}
+
+function maybeAskLowAnimationPreference() {
+  if (lowAnimationPromptAskedThisLoad || lowAnimationPromptPending) return;
+  if (readLowAnimationPreference() !== null) return;
+  if (!isSyncModeEnabled()) return;
+  lowAnimationPromptPending = true;
+  const open = async () => {
+    if (state.exporting || state.modalStack.length > 0) {
+      window.setTimeout(open, 300);
+      return;
+    }
+    lowAnimationPromptPending = false;
+    if (readLowAnimationPreference() !== null || !isSyncModeEnabled()) return;
+    lowAnimationPromptAskedThisLoad = true;
+    const answer = await openLowAnimationPreferencePrompt();
+    if (answer === null) return;
+    writeLowAnimationPreference(answer);
+    syncLowAnimationPreferenceClass();
+  };
+  window.setTimeout(open, 300);
+}
+
 function showToast(message, type = 'info', duration = 3400) {
   const node = document.createElement('div');
   node.className = `toast${type === 'error' ? ' is-error' : ''}`;
@@ -2169,11 +2417,17 @@ function renderExportControls() {
   const hasVideo = readyItems.some((item) => item.kind === 'video');
   const singleReady = readyCount === 1 ? readyItems[0] : null;
   const maskOnly = state.config.output.maskOnly === true;
-  let label = maskOnly ? '导出遮罩' : singleReady?.kind === 'video' ? '导出视频' : '导出照片';
-  if (state.exporting) label = '取消导出';
-  else if (loading) label = '处理中…';
-  else if (maskOnly && readyCount > 1) label = `导出 ${readyCount} 个遮罩`;
-  else if (!maskOnly && readyCount > 1) label = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
+  const cancelable = state.exportCancelable !== false;
+  let readyLabel = maskOnly ? '导出遮罩' : singleReady?.kind === 'video' ? '导出视频' : '导出照片';
+  if (maskOnly && readyCount > 1) readyLabel = `导出 ${readyCount} 个遮罩`;
+  else if (!maskOnly && readyCount > 1) readyLabel = hasVideo ? `导出 ${readyCount} 项` : `导出 ${readyCount} 张`;
+  let label = state.exporting
+    ? cancelable
+      ? '取消导出'
+      : readyLabel
+    : loading
+      ? '处理中…'
+      : readyLabel;
 
   if (dom.exportAllLabel.textContent !== label) {
     animateHeaderButtonWidth(dom.exportAllBtn, () => {
@@ -2181,26 +2435,27 @@ function renderExportControls() {
     });
   }
   dom.exportAllBtn.disabled = state.exporting ? false : loading || readyCount === 0;
-  dom.exportAllBtn.title = state.exporting
-    ? '取消导出'
-    : loading
-      ? '文件仍在读取中'
-      : readyCount > 1
-        ? maskOnly
-          ? '仅导出水印遮罩并打包为 ZIP'
-          : `打包为 ZIP 保存 ${readyCount} 个文件`
-        : readyCount === 1
+  dom.exportAllBtn.title =
+    state.exporting && cancelable
+      ? '取消导出'
+      : loading
+        ? '文件仍在读取中'
+        : readyCount > 1
           ? maskOnly
-            ? '仅导出水印遮罩（PNG）'
-            : singleReady?.kind === 'video'
-              ? '导出视频'
-              : '导出照片'
-          : maskOnly
-            ? '导出水印遮罩（PNG）'
-            : '添加照片或视频后可导出';
+            ? '仅导出水印遮罩并打包为 ZIP'
+            : `打包为 ZIP 保存 ${readyCount} 个文件`
+          : readyCount === 1
+            ? maskOnly
+              ? '仅导出水印遮罩（PNG）'
+              : singleReady?.kind === 'video'
+                ? '导出视频'
+                : '导出照片'
+            : maskOnly
+              ? '导出水印遮罩（PNG）'
+              : '添加照片或视频后可导出';
   dom.exportAllBtn.setAttribute('aria-busy', String(state.exporting));
   if (dom.exportAllIcon) {
-    const iconName = state.exporting ? 'x' : 'archive';
+    const iconName = state.exporting && cancelable ? 'x' : 'archive';
     dom.exportAllIcon.dataset.icon = iconName;
     dom.exportAllIcon.innerHTML = icon(iconName, 16);
   }
@@ -2790,8 +3045,12 @@ function applyMobileTab() {
 }
 
 let inspectorCloseTimer = 0;
+let inspectorSheetAnimating = false;
+let lightSidebarAnimating = false;
+const INSPECTOR_PREVIEW_FADE_OUT_MS = 100;
+const INSPECTOR_SHEET_SWAP_MS = 320;
 
-function openInspectorDrawer() {
+function openInspectorDrawerNow() {
   window.clearTimeout(inspectorCloseTimer);
   inspectorCloseTimer = 0;
   dom.inspector.classList.remove('is-closing');
@@ -2806,7 +3065,7 @@ function openInspectorDrawer() {
   applyMobileTab();
 }
 
-function closeInspectorDrawer() {
+function closeInspectorDrawerNow() {
   if (!state.inspectorOpen) return;
   state.inspectorOpen = false;
   window.clearTimeout(inspectorCloseTimer);
@@ -2823,6 +3082,81 @@ function closeInspectorDrawer() {
     dom.drawerScrim.hidden = true;
     dom.drawerScrim.classList.remove('is-closing');
   }, prefersReducedMotion() ? 0 : 180);
+}
+
+function isMobileSheetLayout() {
+  return window.matchMedia('(max-width: 860px)').matches;
+}
+
+function syncMobileSheetStageScale() {
+  if (isMobileSheetLayout()) applyStageScale();
+}
+
+function canFadePreviewForInspector() {
+  return (
+    isMobileSheetLayout() &&
+    Boolean(dom.previewFrame) &&
+    !dom.previewFrame.hidden &&
+    !prefersReducedMotion()
+  );
+}
+
+/**
+ * The mobile sheet now folds with transforms (rail slides away, stage slides
+ * up, inspector slides in). Fade the preview out around that swap so the
+ * preview fit change cannot flash; then fade it back in once the bars settle.
+ */
+async function animateMobileInspectorDrawer(open) {
+  if (inspectorSheetAnimating) return;
+  inspectorSheetAnimating = true;
+  const frame = dom.previewFrame;
+  const fadePreview = canFadePreviewForInspector();
+  try {
+    if (fadePreview) {
+      frame.classList.add('is-sheet-fading');
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, INSPECTOR_PREVIEW_FADE_OUT_MS),
+      );
+      frame.classList.add('is-sheet-hidden');
+    }
+    if (open) openInspectorDrawerNow();
+    else closeInspectorDrawerNow();
+    syncMobileSheetStageScale();
+    if (fadePreview) {
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, INSPECTOR_SHEET_SWAP_MS),
+      );
+      syncMobileSheetStageScale();
+      frame.classList.remove('is-sheet-hidden');
+      frame.classList.remove('is-sheet-fading');
+    }
+  } finally {
+    if (fadePreview) {
+      frame.classList.remove('is-sheet-hidden');
+      frame.classList.remove('is-sheet-fading');
+    }
+    inspectorSheetAnimating = false;
+  }
+}
+
+function openInspectorDrawer() {
+  if (state.inspectorOpen || inspectorSheetAnimating) return;
+  if (canFadePreviewForInspector()) {
+    void animateMobileInspectorDrawer(true);
+    return;
+  }
+  openInspectorDrawerNow();
+  syncMobileSheetStageScale();
+}
+
+function closeInspectorDrawer() {
+  if (!state.inspectorOpen || inspectorSheetAnimating) return;
+  if (canFadePreviewForInspector()) {
+    void animateMobileInspectorDrawer(false);
+    return;
+  }
+  closeInspectorDrawerNow();
+  syncMobileSheetStageScale();
 }
 
 /* ------------------------------------------------------------------ */
@@ -9672,6 +10006,18 @@ function handleModalClick(event) {
       closeModal();
       break;
     }
+    case 'confirm-sync-export-trial': {
+      const run = state.modal?.confirm;
+      if (typeof run === 'function') run();
+      closeModal();
+      break;
+    }
+    case 'confirm-low-animation': {
+      const run = state.modal?.confirm;
+      if (typeof run === 'function') run(actionEl.dataset.value === '1');
+      closeModal();
+      break;
+    }
     case 'confirm-delete': {
       const run = state.modal?.confirm;
       closeModal();
@@ -10438,7 +10784,14 @@ function isExportAbortedError(error) {
 
 function cancelExport() {
   const controller = state.exportAbort;
-  if (!state.exporting || !controller || controller.signal.aborted) return;
+  if (
+    !state.exporting ||
+    state.exportCancelable === false ||
+    !controller ||
+    controller.signal.aborted
+  ) {
+    return;
+  }
   controller.abort();
   hideExportLoadingToast();
   if (dom.exportProgress && !dom.exportProgress.hidden) {
@@ -10459,6 +10812,7 @@ function updateExportBlockingButtonPosition() {
   if (!exportBlocking.active || !dom.exportBlockingLayer || dom.exportBlockingLayer.hidden) {
     return;
   }
+  if (state.exportCancelable === false) return;
   const source = dom.exportAllBtn;
   const target = dom.exportFloatingCancel;
   if (!source || !target) return;
@@ -10478,16 +10832,20 @@ function activateExportBlockingUi() {
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   exportBlocking.appInert = Boolean(dom.app?.inert);
   exportBlocking.modalInert = Boolean(dom.modalRoot?.inert);
-  dom.exportAllBtn?.classList.add('is-export-source-hidden');
+  const cancelable = state.exportCancelable !== false;
+  dom.exportAllBtn?.classList.toggle('is-export-source-hidden', cancelable);
+  if (dom.exportFloatingCancel) dom.exportFloatingCancel.hidden = !cancelable;
   if (dom.app) dom.app.inert = true;
   if (dom.modalRoot) dom.modalRoot.inert = true;
   layer.hidden = false;
   exportBlocking.active = true;
   updateExportBlockingButtonPosition();
-  try {
-    dom.exportFloatingCancel?.focus({ preventScroll: true });
-  } catch {
-    /* Focus is an enhancement; the overlay still blocks interaction. */
+  if (cancelable) {
+    try {
+      dom.exportFloatingCancel?.focus({ preventScroll: true });
+    } catch {
+      /* Focus is an enhancement; the overlay still blocks interaction. */
+    }
   }
 }
 
@@ -10496,11 +10854,13 @@ function deactivateExportBlockingUi() {
   if (!exportBlocking.active) {
     if (layer) layer.hidden = true;
     dom.exportAllBtn?.classList.remove('is-export-source-hidden');
+    if (dom.exportFloatingCancel) dom.exportFloatingCancel.hidden = false;
     return;
   }
   const lastFocus = exportBlocking.lastFocus;
   if (layer) layer.hidden = true;
   dom.exportAllBtn?.classList.remove('is-export-source-hidden');
+  if (dom.exportFloatingCancel) dom.exportFloatingCancel.hidden = false;
   if (dom.app) dom.app.inert = exportBlocking.appInert;
   if (dom.modalRoot) dom.modalRoot.inert = exportBlocking.modalInert;
   exportBlocking.active = false;
@@ -10527,7 +10887,36 @@ function syncExportBlockingUi() {
   }
 }
 
-function canvasToBlob(canvas, mime, quality, signal = null) {
+async function encodeWebviewCanvas(canvas, mime, quality, signal) {
+  throwIfExportAborted(signal);
+  // Let the export loading toast paint (and its compositor spinner start)
+  // before the synchronous data-URL encoder takes over the main thread.
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+      setTimeout(done, 100);
+    } else {
+      setTimeout(done, 0);
+    }
+  });
+  throwIfExportAborted(signal);
+  const dataUrl = canvas.toDataURL(mime, quality);
+  if (!dataUrl || dataUrl === 'data:,') {
+    throw new Error('无法编码这张图片');
+  }
+  const blob = dataUrlToBlob(dataUrl);
+  throwIfExportAborted(signal);
+  if (!blob || !blob.size) throw new Error('无法编码这张图片');
+  return blob;
+}
+
+function canvasToBlobAsync(canvas, mime, quality, signal = null) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(createExportAbortError());
@@ -10555,13 +10944,37 @@ function canvasToBlob(canvas, mime, quality, signal = null) {
   });
 }
 
+function canvasToBlob(canvas, mime, quality, signal = null, options = {}) {
+  // Android WebView 147+ can starve canvas encoding idle tasks while a page
+  // is static, making toBlob() wait for Chromium's 4s/5.7s fallback timeout
+  // (and then encode). toDataURL() encodes synchronously and avoids it.
+  // Re-check now: Via can change its UA between WebView and desktop modes
+  // without reloading, so a class set only at boot would be stale.
+  const webviewRuntime = refreshWebviewRuntimeClass();
+  const forceSyncEncode = options.forceSyncEncode === true;
+  if (
+    (webviewRuntime || forceSyncEncode || readSyncEncodePreference()) &&
+    typeof canvas.toDataURL === 'function'
+  ) {
+    return encodeWebviewCanvas(canvas, mime, quality, signal).catch((error) => {
+      if (isExportAbortedError(error) || signal?.aborted) throw error;
+      console.warn('WebView 同步编码失败，回退异步编码', error);
+      return canvasToBlobAsync(canvas, mime, quality, signal);
+    });
+  }
+  return canvasToBlobAsync(canvas, mime, quality, signal);
+}
+
 async function exportMediaItem(item, options = {}) {
   throwIfExportAborted(options.signal);
   if (item.kind === 'video') return exportVideoItem(item, options);
   return exportImageItem(item, options);
 }
 
-async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
+async function exportImageItem(
+  item,
+  { signal = null, maskOnly = false, forceSyncEncode = false } = {},
+) {
   const exportStartedAt = performance.now();
   throwIfExportAborted(signal);
   normalizeElementGroups(state.config);
@@ -10623,7 +11036,9 @@ async function exportImageItem(item, { signal = null, maskOnly = false } = {}) {
     }
     const renderEnd = performance.now();
     timings.renderMs = renderEnd - prepareEnd;
-    let blob = await canvasToBlob(canvas, format.mime, quality, signal);
+    let blob = await canvasToBlob(canvas, format.mime, quality, signal, {
+      forceSyncEncode,
+    });
     const encodeEnd = performance.now();
     timings.encodeMs = encodeEnd - renderEnd;
     throwIfExportAborted(signal);
@@ -12190,6 +12605,12 @@ function guardExportAvailable() {
   return true;
 }
 
+function isSyncSingleImageExport(items) {
+  if (!refreshWebviewRuntimeClass() && !readSyncEncodePreference()) return false;
+  const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+  return list.length === 1 && list[0].kind !== 'video';
+}
+
 async function exportCurrent() {
   if (!guardExportAvailable()) return;
   const item = getSelected();
@@ -12216,8 +12637,10 @@ async function exportCurrent() {
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
+  state.exportCancelable = !isSyncSingleImageExport(item);
   state.exporting = true;
   let cleanup = null;
+  let slowSyncOffer = null;
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
@@ -12227,6 +12650,7 @@ async function exportCurrent() {
     if (item.kind === 'video') {
       showExportProgress(maskOnly ? '正在提取视频第一帧…' : '正在解析视频…', 0, 0);
     }
+    const mediaStartedAt = performance.now();
     const exported = await exportMediaItem(item, {
       signal,
       maskOnly,
@@ -12253,6 +12677,17 @@ async function exportCurrent() {
       destinationMs,
       saveMs,
     });
+    if (item.kind === 'image') {
+      const processingMs = mediaEnd - mediaStartedAt;
+      if (processingMs > SLOW_SINGLE_IMAGE_EXPORT_MS) {
+        slowSyncOffer = {
+          item,
+          maskOnly,
+          processingMs,
+          encodeMs: exported.timings?.encodeMs,
+        };
+      }
+    }
   } catch (error) {
     if (isExportAbortedError(error) || signal.aborted) {
       console.info('导出已取消');
@@ -12268,9 +12703,12 @@ async function exportCurrent() {
     hideExportProgress();
     hideExportLoadingToast();
     state.exporting = false;
+    state.exportCancelable = true;
     renderStageChrome();
     renderExportControls();
   }
+  if (slowSyncOffer) maybeOfferSlowSyncEncode(slowSyncOffer);
+  maybeAskLowAnimationPreference();
 }
 
 async function exportAll() {
@@ -12316,8 +12754,10 @@ async function exportAll() {
   const abortController = new AbortController();
   const signal = abortController.signal;
   state.exportAbort = abortController;
+  state.exportCancelable = !isSyncSingleImageExport(readyItems);
   state.exporting = true;
   let singleCleanup = null;
+  let slowSyncOffer = null;
   beginExportKeepAlive();
   renderStageChrome();
   renderExportControls();
@@ -12330,6 +12770,7 @@ async function exportAll() {
       if (readyItems[0].kind === 'video') {
         showExportProgress(maskOnly ? '正在提取视频第一帧…' : '正在解析视频…', 0, 0);
       }
+      const mediaStartedAt = performance.now();
       const exported = await exportMediaItem(readyItems[0], {
         signal,
         maskOnly,
@@ -12361,6 +12802,17 @@ async function exportAll() {
         destinationMs,
         saveMs,
       });
+      if (readyItems[0].kind === 'image') {
+        const processingMs = mediaEnd - mediaStartedAt;
+        if (processingMs > SLOW_SINGLE_IMAGE_EXPORT_MS) {
+          slowSyncOffer = {
+            item: readyItems[0],
+            maskOnly,
+            processingMs,
+            encodeMs: exported.timings?.encodeMs,
+          };
+        }
+      }
     } else {
       const used = new Set();
       const warnings = new Set();
@@ -12379,6 +12831,11 @@ async function exportAll() {
         metadataMs: 0,
       };
       for (let index = 0; index < readyItems.length; index += 1) {
+        if (index > 0) {
+          // WebView image encoding is synchronous per image. Yield between
+          // images so a pending cancel click can abort the rest of the batch.
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
         throwIfExportAborted(signal);
         const item = readyItems[index];
         showExportProgress(`正在导出 ${index + 1} / ${readyItems.length}`, index, readyItems.length);
@@ -12515,9 +12972,12 @@ async function exportAll() {
     hideExportProgress();
     hideExportLoadingToast();
     state.exporting = false;
+    state.exportCancelable = true;
     renderStageChrome();
     renderExportControls();
   }
+  if (slowSyncOffer) maybeOfferSlowSyncEncode(slowSyncOffer);
+  maybeAskLowAnimationPreference();
 }
 
 /* ------------------------------------------------------------------ */
@@ -12688,15 +13148,72 @@ function handleCanvasTouchTapCancel(event) {
   state.lastTouchTap = null;
 }
 
-function toggleSidebars() {
+function canUseLightDesktopMotion() {
+  return (
+    readLowAnimationPreference() === true &&
+    window.matchMedia('(min-width: 1141px)').matches
+  );
+}
+
+function canFadePreviewForLightSidebars() {
+  return (
+    canUseLightDesktopMotion() &&
+    Boolean(dom.previewFrame) &&
+    !dom.previewFrame.hidden &&
+    !prefersReducedMotion()
+  );
+}
+
+async function animateLightSidebars() {
+  if (lightSidebarAnimating) return;
+  lightSidebarAnimating = true;
+  const frame = dom.previewFrame;
+  const fadePreview = canFadePreviewForLightSidebars();
+  try {
+    if (fadePreview) {
+      frame.classList.add('is-sheet-fading');
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, INSPECTOR_PREVIEW_FADE_OUT_MS),
+      );
+      frame.classList.add('is-sheet-hidden');
+    }
+    toggleSidebarsNow();
+    applyStageScale();
+    if (fadePreview) {
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, INSPECTOR_SHEET_SWAP_MS),
+      );
+      applyStageScale();
+      frame.classList.remove('is-sheet-hidden');
+      frame.classList.remove('is-sheet-fading');
+    }
+  } finally {
+    if (fadePreview) {
+      frame.classList.remove('is-sheet-hidden');
+      frame.classList.remove('is-sheet-fading');
+    }
+    lightSidebarAnimating = false;
+  }
+}
+
+function toggleSidebarsNow() {
   state.sidebarsHidden = !state.sidebarsHidden;
   dom.workspace.classList.toggle('is-sidebars-hidden', state.sidebarsHidden);
+  scheduleStageScale();
   const button = dom.sidebarsToggle;
   if (button) {
     button.setAttribute('aria-expanded', String(!state.sidebarsHidden));
     button.title = state.sidebarsHidden ? '显示两侧菜单' : '隐藏两侧菜单';
     button.setAttribute('aria-label', button.title);
   }
+}
+
+function toggleSidebars() {
+  if (canUseLightDesktopMotion()) {
+    void animateLightSidebars();
+    return;
+  }
+  toggleSidebarsNow();
 }
 
 function toggleCompare() {
@@ -12960,7 +13477,7 @@ function bindEvents() {
   dom.headerSample.addEventListener('click', loadSamplesIntoApp);
   dom.exportAllBtn.addEventListener('click', () => {
     if (state.exporting) {
-      cancelExport();
+      if (state.exportCancelable !== false) cancelExport();
       return;
     }
     exportAll();
@@ -13392,8 +13909,119 @@ function setupAndroidExitConfirmation() {
 /* Boot                                                                */
 /* ------------------------------------------------------------------ */
 
+function readStoredBoolean(key) {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredBoolean(key, enabled) {
+  try {
+    if (enabled) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    /* Storage is optional; the current session still gets the class. */
+  }
+}
+
+function readStoredTriState(key) {
+  try {
+    const value = localStorage.getItem(key);
+    if (value === '1') return true;
+    if (value === '0') return false;
+  } catch {
+    /* Fall through to unanswered. */
+  }
+  return null;
+}
+
+function writeStoredTriState(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    /* Storage is optional; the answer still applies to this page. */
+  }
+}
+
+function detectWebviewRuntimeSignals() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const userAgent = String(navigator.userAgent || '');
+  const clientPlatform = String(navigator.userAgentData?.platform || '');
+  const androidPlatform = /Android/i.test(userAgent) || /Android/i.test(clientPlatform);
+  const hasAndroidHost =
+    window.__VERSOMARK_ANDROID__ === true ||
+    Boolean(window.VersoMarkAndroid) ||
+    Boolean(document.documentElement?.classList.contains('android-app'));
+  const webviewBrand =
+    Array.isArray(navigator.userAgentData?.brands) &&
+    navigator.userAgentData.brands.some((brand) =>
+      /Android WebView/i.test(String(brand?.brand || '')),
+    );
+  return Boolean(
+    ANDROID_APP ||
+      hasAndroidHost ||
+      webviewBrand ||
+      (androidPlatform &&
+        (/\bwv\b/i.test(userAgent) || /Version\/4\.0/i.test(userAgent))),
+  );
+}
+
+function refreshWebviewRuntimeClass() {
+  if (typeof document === 'undefined') return false;
+  let active = detectWebviewRuntimeSignals();
+  if (active) writeStoredBoolean(WEBVIEW_SYNC_MARKER_KEY, true);
+  else active = readStoredBoolean(WEBVIEW_SYNC_MARKER_KEY);
+  document.documentElement.classList.toggle('webview-runtime', active);
+  return active;
+}
+
+function readSyncEncodePreference() {
+  return readStoredBoolean(SYNC_ENCODE_PREFERENCE_KEY);
+}
+
+function writeSyncEncodePreference(preferred) {
+  writeStoredBoolean(SYNC_ENCODE_PREFERENCE_KEY, preferred);
+}
+
+function isSyncEncodePromptDisabled() {
+  return readStoredBoolean(SYNC_PROMPT_DISABLED_KEY);
+}
+
+function disableSyncEncodePrompt() {
+  writeStoredBoolean(SYNC_PROMPT_DISABLED_KEY, true);
+}
+
+function readLowAnimationPreference() {
+  return readStoredTriState(LOW_ANIMATION_PREFERENCE_KEY);
+}
+
+function writeLowAnimationPreference(value) {
+  writeStoredTriState(LOW_ANIMATION_PREFERENCE_KEY, value);
+}
+
+function syncLowAnimationPreferenceClass() {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.toggle(
+    'low-animation',
+    readLowAnimationPreference() === true,
+  );
+}
+
+function isSyncModeEnabled() {
+  return refreshWebviewRuntimeClass() || readSyncEncodePreference();
+}
+
 function init() {
   if (ANDROID_APP) document.documentElement.classList.add('android-app');
+  // Android WebView 147+ can starve idle tasks while a static page waits for
+  // canvas.toBlob(), so mark WebViews for the synchronous export encoder.
+  // This is re-evaluated at export time because some WebView-based browsers
+  // (notably Via) switch user-agent modes without reloading the page.
+  refreshWebviewRuntimeClass();
+  syncLowAnimationPreferenceClass();
   if (isTauriDesktopApp()) {
     document.documentElement.classList.add('desktop-app');
     if (dom.headerUploadDesktop) dom.headerUploadDesktop.hidden = false;
@@ -13432,6 +14060,7 @@ function init() {
   if (document.fonts?.ready) {
     document.fonts.ready.then(scheduleHeaderFolderLayout).catch(() => {});
   }
+  window.setTimeout(() => maybeAskLowAnimationPreference(), 700);
 }
 
 init();

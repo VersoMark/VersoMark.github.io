@@ -95,42 +95,30 @@ button:disabled {
   cursor: not-allowed;
 }
 
-/* Keep short UI transitions and blurred panels on their own compositor
-   layers. This avoids the whole page being repainted (and flashing in
-   software-rendered WebViews) while buttons, cards or overlays animate. */
-button,
-.btn,
-.icon-btn,
-.theme-toggle,
-.seg-btn,
-.field-tile,
-.style-card,
-.fixed-style-card,
-.fixed-style-selected,
-.mobile-tab,
+/* Keep the few genuinely animated surfaces on the compositor. Do not
+   promote every button: a large number of layers makes Android WebView
+   flicker when a menu or panel changes layout. */
 .panel-section.is-tab-entering,
 .preview-frame,
-.stage-bar,
-.stage-foot,
-.drag-banner,
 .modal-backdrop,
 .modal,
 .toast,
 .drop-overlay,
 .drawer-scrim,
-.android-home,
 .android-exit,
-.specimen-chip,
 .spinner,
-.custom-select-menu,
-.export-blocking-layer,
-.export-progress,
-.image-item.is-loading .thumb-wrap::after,
-.rail.is-mode-switching .rail-add-row,
-.rail.is-mode-switching .rail-bulk-row {
+.specimen-chip {
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   will-change: transform, opacity;
+}
+
+@media (min-width: 861px) and (max-width: 1140px) {
+  .inspector {
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    will-change: transform;
+  }
 }
 
 img,
@@ -1784,7 +1772,11 @@ html.android-app .sidebars-toggle {
   padding: 0 22px;
   border-bottom: 1px solid rgba(31, 40, 32, 0.1);
   background: rgba(246, 242, 234, 0.5);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(0px);
+  backdrop-filter: blur(0px);
+  transition:
+    -webkit-backdrop-filter var(--motion-base) ease,
+    backdrop-filter var(--motion-base) ease;
 }
 
 .stage-file-wrap {
@@ -1906,6 +1898,22 @@ html.android-app .sidebars-toggle {
     0 34px 64px -28px rgba(40, 30, 20, 0.46),
     0 6px 20px rgba(40, 30, 20, 0.16),
     0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+
+@media (max-width: 860px) {
+  .preview-frame {
+    transition: opacity var(--motion-fast) ease;
+  }
+
+  .preview-frame.is-sheet-fading {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: 100ms;
+  }
+
+  .preview-frame.is-sheet-hidden {
+    visibility: hidden;
+  }
 }
 
 .stage-viewport canvas {
@@ -2031,7 +2039,12 @@ html.android-app .sidebars-toggle {
   padding: 0 22px;
   border-top: 1px solid rgba(31, 40, 32, 0.1);
   background: rgba(247, 243, 235, 0.62);
-  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(0px);
+  backdrop-filter: blur(0px);
+  transition:
+    -webkit-backdrop-filter var(--motion-base) ease,
+    backdrop-filter var(--motion-base) ease,
+    transform var(--motion-slow) var(--motion-ease);
 }
 
 .stage-meta {
@@ -4920,7 +4933,7 @@ html.android-app .sidebars-toggle {
     overflow: hidden;
     border-top: 1px solid transparent;
     border-left: 0;
-    border-radius: 16px 16px 0 0;
+    border-radius: 0;
     background: var(--panel);
     box-shadow: 0 -18px 40px -28px rgba(28, 20, 12, 0.45);
     opacity: 0;
@@ -11056,4 +11069,256 @@ html.android-app[data-theme="dark"] #landing > .android-home {
   box-shadow:
     0 30px 80px -42px rgba(0, 0, 0, 0.92),
     inset 0 1px 0 rgba(232, 240, 227, 0.08);
+}
+
+/* ==========================================================================
+   Mobile sheet: transform-only fold
+   The two bars keep their layout boxes; the rail slides out, the stage slides
+   up and the inspector slides in as a fixed overlay. This avoids animating
+   heights and lets the desktop layout stay untouched.
+   ========================================================================== */
+@media (max-width: 860px) {
+  .workspace {
+    --mobile-rail-height: 84px;
+    --mobile-sheet-height: min(50dvh, 445px);
+    --mobile-stage-bar-height: 60px;
+    --mobile-stage-bottom-pad: 24px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--mobile-rail-height) minmax(0, 1fr);
+    grid-template-areas:
+      "rail"
+      "stage";
+  }
+
+  .rail {
+    height: var(--mobile-rail-height);
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      opacity var(--motion-base) ease,
+      border-color var(--motion-base) ease;
+    will-change: transform;
+  }
+
+  .workspace.sheet-open .rail {
+    height: var(--mobile-rail-height);
+    border-bottom-color: transparent;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(calc(-1 * var(--mobile-rail-height)));
+  }
+
+  .stage {
+    transform: translateY(0);
+    transition: transform var(--motion-slow) var(--motion-ease);
+    will-change: transform;
+  }
+
+  .workspace.sheet-open .stage {
+    transform: translateY(calc(-1 * var(--mobile-rail-height)));
+  }
+
+  .stage-foot {
+    will-change: transform;
+  }
+
+  .workspace.sheet-open .stage-foot {
+    transform: translateY(calc(var(--mobile-rail-height) - var(--mobile-sheet-height)));
+  }
+
+  .workspace.sheet-open .stage-viewport {
+    padding-top: calc(
+      var(--mobile-stage-bar-height) + var(--mobile-stage-bottom-pad)
+    );
+    padding-bottom: calc(
+      var(--mobile-sheet-height) - var(--mobile-rail-height) + var(--mobile-stage-bottom-pad)
+    );
+  }
+
+  .inspector {
+    grid-area: auto;
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 70;
+    width: 100%;
+    height: var(--mobile-sheet-height);
+    max-height: none;
+    overflow: hidden;
+    border-top: 0;
+    border-left: 0;
+    border-radius: 0;
+    background: var(--panel);
+    box-shadow: 0 -18px 40px -28px rgba(28, 20, 12, 0.45);
+    opacity: 1;
+    pointer-events: none;
+    transform: translateY(100%);
+    visibility: hidden;
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      visibility 0s linear var(--motion-slow);
+    will-change: transform;
+  }
+
+  .inspector.is-open {
+    pointer-events: auto;
+    /* WebView can leave a 1px raster seam between a fixed sheet and the
+       transformed footer above it. Lift the sheet by 1px so it covers the
+       seam instead of leaving a visible line. */
+    transform: translateY(-1px);
+    visibility: visible;
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      visibility 0s linear 0s;
+  }
+}
+
+@media (max-width: 620px) {
+  .workspace {
+    --mobile-rail-height: 82px;
+    --mobile-stage-bar-height: 56px;
+    --mobile-stage-bottom-pad: 17px;
+  }
+}
+
+/* Frosted bars in the "more stage room" states only. The title bar keeps its
+   own solid treatment. */
+@media (max-width: 860px) {
+  .workspace.sheet-open .stage-bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 3;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+
+  .workspace.sheet-open .stage-foot {
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+@media (min-width: 861px) {
+  .workspace.is-sidebars-hidden .stage-bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 3;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+
+  .workspace.is-sidebars-hidden .stage-foot {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 3;
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+/* ==========================================================================
+   Low-animation desktop mode
+   Opt-in (after the sync/performance question) light motion for desktop pages.
+   The layout does not animate widths: sidebars slide out with transforms and
+   the preview is faded while the stage is re-fitted, like the mobile sheet
+   transition.
+   ========================================================================== */
+@media (min-width: 1141px) {
+  html.low-animation .workspace {
+    position: relative;
+    grid-template-columns: var(--rail-open-width) minmax(0, 1fr) var(--inspector-open-width);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  html.low-animation .stage {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  html.low-animation .rail,
+  html.low-animation .inspector {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 30;
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(0);
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      visibility 0s linear 0s;
+    will-change: transform;
+  }
+
+  html.low-animation .rail {
+    left: 0;
+  }
+
+  html.low-animation .inspector {
+    right: 0;
+  }
+
+  html.low-animation .workspace.is-sidebars-hidden {
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+  }
+
+  html.low-animation .workspace.is-sidebars-hidden .rail,
+  html.low-animation .workspace.is-sidebars-hidden .inspector {
+    border-color: var(--line);
+    opacity: 1;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      visibility 0s linear var(--motion-slow);
+  }
+
+  html.low-animation .workspace.is-sidebars-hidden .rail {
+    width: var(--rail-open-width);
+    transform: translateX(-100%);
+  }
+
+  html.low-animation .workspace.is-sidebars-hidden .inspector {
+    width: var(--inspector-open-width);
+    transform: translateX(100%);
+  }
+
+  html.low-animation .preview-frame {
+    transition: opacity var(--motion-fast) ease;
+  }
+
+  html.low-animation .preview-frame.is-sheet-fading {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: 100ms;
+  }
+
+  html.low-animation .preview-frame.is-sheet-hidden {
+    visibility: hidden;
+  }
+}
+
+/* When the desktop sidebars collapse, the stage bars become frosted overlays.
+   Reserve their height in the viewport fit so a 100% image is not hidden
+   behind either bar; the bars can still show through when the viewport scrolls
+   or zooms. */
+@media (min-width: 861px) {
+  .workspace {
+    --desktop-stage-bar-height: 60px;
+    --desktop-stage-foot-height: 46px;
+    --desktop-stage-viewport-pad: 32px;
+  }
+
+  .workspace.is-sidebars-hidden .stage-viewport {
+    padding-top: calc(
+      var(--desktop-stage-bar-height) + var(--desktop-stage-viewport-pad)
+    );
+    padding-bottom: calc(
+      var(--desktop-stage-foot-height) + var(--desktop-stage-viewport-pad)
+    );
+  }
 }
