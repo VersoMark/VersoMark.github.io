@@ -1,3 +1,9 @@
+import {
+  builtinBrandDisplayNameForModel,
+  builtinBrandNameForModel,
+  customBrandNameForModel,
+} from './brand-mappings.js';
+
 const modules = import.meta.glob('../camera-svgs/*.svg', {
   eager: true,
   query: '?url',
@@ -371,6 +377,11 @@ const DETECTION_ORDER = [
 
 const ORDERED_BRANDS = DETECTION_ORDER.map((id) => BRANDS.find((brand) => brand.id === id)).filter(Boolean);
 const BRAND_MAP = new Map(BRANDS.map((brand) => [brand.id, brand]));
+export const BRAND_MAPPING_OPTIONS = ORDERED_BRANDS.map(({ id, name, group }) => ({
+  id,
+  name,
+  group,
+}));
 
 const FALLBACK_VENDORS = [
   { name: 'Google', detect: /google|pixel/i },
@@ -395,8 +406,27 @@ function matchBrand(text) {
   return ORDERED_BRANDS.find((brand) => brand.detect.test(text)) || null;
 }
 
+function resolveMappedBrand(name) {
+  const text = cleanText(name);
+  if (!text) return null;
+  const byId = BRAND_MAP.get(text.toLowerCase());
+  if (byId) return byId;
+  const lower = text.toLowerCase();
+  return BRANDS.find((brand) => brand.name.toLowerCase() === lower) || null;
+}
+
+function mappedBrandObject(name) {
+  const resolved = resolveMappedBrand(name);
+  if (resolved) return resolved;
+  const label = cleanText(name);
+  if (!label) return null;
+  return { id: null, name: label, group: 'camera', files: {} };
+}
+
 /**
  * Identifies a brand using the camera make first and the model second.
+ * Custom mappings can target any brand name; known built-in brands resolve
+ * to their logo assets, while other names remain displayable brand labels.
  * @param {string} make
  * @param {string} model
  * @returns {object|null}
@@ -404,10 +434,30 @@ function matchBrand(text) {
 export function detectBrand(make = '', model = '') {
   const makeText = cleanText(make);
   const modelText = cleanText(model);
+  // User mappings deliberately override Make-based detection.
+  const customBrandName = customBrandNameForModel(makeText, modelText);
+  if (customBrandName) {
+    const customBrand = mappedBrandObject(customBrandName);
+    if (customBrand) return customBrand;
+  }
   if (/dji|大疆/i.test(makeText) && /osmo|灵眸/i.test(modelText)) {
     return BRAND_MAP.get('osmo') || null;
   }
-  return matchBrand(makeText) || matchBrand(modelText);
+  const makeBrand = matchBrand(makeText);
+  if (makeBrand) return makeBrand;
+  // User-facing manufacturer/brand display aliases come next.
+  const builtinDisplayName = builtinBrandDisplayNameForModel(makeText, modelText);
+  if (builtinDisplayName) {
+    const displayBrand = resolveMappedBrand(builtinDisplayName);
+    if (displayBrand) return displayBrand;
+  }
+  // Model-to-brand data is an internal fallback for missing/generic Make data.
+  const mappedBrandName = builtinBrandNameForModel(makeText, modelText);
+  if (mappedBrandName) {
+    const mappedBrand = resolveMappedBrand(mappedBrandName);
+    if (mappedBrand) return mappedBrand;
+  }
+  return matchBrand(modelText);
 }
 
 /**

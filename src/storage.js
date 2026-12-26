@@ -6,8 +6,15 @@ import {
 } from './layout-workspace.js';
 import { HARDWARE_FONTS } from './hardware-fonts.js';
 import { normalizeDateSeparator } from './util.js';
-import { PALETTES, readableInk } from './renderer.js';
+import { normalizeModelMappingKey } from './brand-mappings.js';
+import {
+  PALETTES,
+  readableInk,
+  VIEWFINDER_BUFFER_MAX,
+  VIEWFINDER_COUNTER_MAX,
+} from './renderer.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
+import { FIXED_STYLE_IDS, fixedStylePolicy } from './fixed-styles.js';
 import {
   BUILT_IN_PRESETS,
   latestBuiltInPresetBatch,
@@ -22,6 +29,7 @@ export const DEFAULT_CONFIG = {
   singleLayout: null,
   multiLayouts: [],
   style: 'frame',
+  fixed: { enabled: false, styleId: 'film' },
   board: {
     ratio: 'original',
     zone: 'bottom',
@@ -39,6 +47,7 @@ export const DEFAULT_CONFIG = {
     fullWidth: 6,
     fullThinWidth: 4,
     fullInfoWidth: 10,
+    fullMargins: { top: 0, right: 0, bottom: 0, left: 0 },
     singleWidth: 8.5,
     zone: 'bottom',
     sideRotation: 'rotate',
@@ -52,10 +61,19 @@ export const DEFAULT_CONFIG = {
     outerLinerShadowStrength: 55,
     innerLinerShadow: false,
     innerLinerShadowStrength: 55,
+    borderColorMode: 'uniform',
+    infoColor: '',
+    sideColors: { top: '', right: '', bottom: '', left: '' },
   },
   overlay: {
     inset: 4.5,
     tone: 'auto',
+  },
+  viewfinder: {
+    aspect: 'auto',
+    counterMode: 'remaining',
+    counter: 100,
+    buffer: 11,
   },
   video: {
     fixAutoColor: false,
@@ -66,6 +84,8 @@ export const DEFAULT_CONFIG = {
   paperPreset: 'ivory',
   paperAccent: 0,
   paperBlur: 50,
+  paperOverlayStrength: 0,
+  paperOverlayColor: '#FFFFFF',
   paperColor: '#F3EEE4',
   inkColor: '#26231F',
   inkFollowPaper: true,
@@ -171,6 +191,11 @@ const LOGO_FONT_IDS = [
   'allura',
   ...HARDWARE_FONTS.map((font) => font.id),
 ];
+
+function frameColorValue(value) {
+  if (value === 'blur') return 'blur';
+  return typeof value === 'string' && HEX.test(value) ? value.toUpperCase() : null;
+}
 
 function clampNumber(value, min, max, fallback) {
   const number = Number(value);
@@ -299,6 +324,9 @@ export function sanitizeFieldStyles(raw) {
     if (style.vertical !== undefined) {
       next.vertical = clampNumber(style.vertical, 0, 100, 50);
     }
+    if (style.italic !== undefined) {
+      next.italic = style.italic === true;
+    }
     if (style.fontFollow !== undefined) {
       next.fontFollow = style.fontFollow !== false;
     }
@@ -342,6 +370,9 @@ export function sanitizeFieldAffixes(raw) {
     }
     if (style.vertical !== undefined) {
       next.vertical = clampNumber(style.vertical, 0, 100, 50);
+    }
+    if (style.italic !== undefined) {
+      next.italic = style.italic === true;
     }
     if (style.fontFollow !== undefined) {
       next.fontFollow = style.fontFollow !== false;
@@ -419,8 +450,12 @@ export function mergeConfig(raw) {
   base.elementGroupsVersion = 2;
 
   // Early builds called the overlay style "caption"; migrate it silently.
-  const style = raw.style === 'caption' ? 'overlay' : raw.style;
+  const legacyFixed = raw.style === 'fixed';
+  const style = raw.style === 'caption' ? 'overlay' : legacyFixed ? 'frame' : raw.style;
   base.style = pick(style, ['frame', 'overlay', 'board'], base.style);
+  base.fixed.enabled =
+    base.style === 'frame' && (legacyFixed || raw.fixed?.enabled === true);
+  base.fixed.styleId = pick(raw.fixed?.styleId, FIXED_STYLE_IDS, base.fixed.styleId);
 
   if (raw.frame && typeof raw.frame === 'object') {
     base.frame.kind = pick(raw.frame.kind, ['full', 'single'], base.frame.kind);
@@ -431,10 +466,26 @@ export function mergeConfig(raw) {
       ['rotate', 'upright'],
       base.frame.sideRotation,
     );
-    base.frame.fullMode = pick(raw.frame.fullMode, ['equal', 'opposite', 'weighted'], base.frame.fullMode);
+    base.frame.fullMode = pick(
+      raw.frame.fullMode,
+      ['equal', 'opposite', 'weighted', 'custom'],
+      base.frame.fullMode,
+    );
     base.frame.fullWidth = nonNegativeNumber(raw.frame.fullWidth, base.frame.fullWidth);
     base.frame.fullThinWidth = nonNegativeNumber(raw.frame.fullThinWidth, base.frame.fullThinWidth);
     base.frame.fullInfoWidth = nonNegativeNumber(raw.frame.fullInfoWidth, base.frame.fullInfoWidth);
+    if (raw.frame.fullMargins && typeof raw.frame.fullMargins === 'object') {
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        if (raw.frame.fullMargins[side] !== undefined) {
+          base.frame.fullMargins[side] = clampNumber(
+            raw.frame.fullMargins[side],
+            0,
+            300,
+            base.frame.fullMargins[side],
+          );
+        }
+      }
+    }
     base.frame.singleWidth = nonNegativeNumber(raw.frame.singleWidth, base.frame.singleWidth);
     for (const side of ['inner', 'outer']) {
       base.frame[`${side}Liner`] = raw.frame[`${side}Liner`] === true;
@@ -461,6 +512,19 @@ export function mergeConfig(raw) {
       100,
       base.frame.innerLinerShadowStrength,
     );
+    base.frame.borderColorMode = pick(
+      raw.frame.borderColorMode,
+      ['uniform', 'info', 'all'],
+      base.frame.borderColorMode,
+    );
+    const infoColor = frameColorValue(raw.frame.infoColor);
+    if (infoColor !== null) base.frame.infoColor = infoColor;
+    if (raw.frame.sideColors && typeof raw.frame.sideColors === 'object') {
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        const color = frameColorValue(raw.frame.sideColors[side]);
+        if (color !== null) base.frame.sideColors[side] = color;
+      }
+    }
   }
 
   base.nestedShadow = raw.nestedShadow === true;
@@ -474,6 +538,31 @@ export function mergeConfig(raw) {
   if (raw.overlay && typeof raw.overlay === 'object') {
     base.overlay.inset = nonNegativeNumber(raw.overlay.inset, base.overlay.inset);
     base.overlay.tone = pick(raw.overlay.tone, ['auto', 'light', 'dark', 'custom'], base.overlay.tone);
+  }
+
+  if (raw.viewfinder && typeof raw.viewfinder === 'object') {
+    base.viewfinder.aspect = pick(
+      raw.viewfinder.aspect,
+      ['auto', '3:2', '4:3'],
+      base.viewfinder.aspect,
+    );
+    base.viewfinder.counter = clampNumber(
+      Math.trunc(Number(raw.viewfinder.counter)),
+      0,
+      VIEWFINDER_COUNTER_MAX,
+      base.viewfinder.counter,
+    );
+    base.viewfinder.counterMode = pick(
+      raw.viewfinder.counterMode,
+      ['remaining', 'buffer'],
+      base.viewfinder.counterMode,
+    );
+    base.viewfinder.buffer = clampNumber(
+      Math.trunc(Number(raw.viewfinder.buffer)),
+      0,
+      VIEWFINDER_BUFFER_MAX,
+      base.viewfinder.buffer,
+    );
   }
 
   if (raw.video && typeof raw.video === 'object') {
@@ -545,6 +634,19 @@ export function mergeConfig(raw) {
   if (raw.paperBlur !== undefined) {
     base.paperBlur = clampNumber(raw.paperBlur, 0, 100, 50);
   }
+  if (raw.paperOverlayStrength !== undefined) {
+    base.paperOverlayStrength = clampNumber(raw.paperOverlayStrength, 0, 100, 0);
+  }
+  if (typeof raw.paperOverlayColor === 'string' && HEX.test(raw.paperOverlayColor)) {
+    base.paperOverlayColor = raw.paperOverlayColor.toUpperCase();
+  }
+  if (
+    base.inkFollowPaper !== false &&
+    base.paperPreset === 'blur' &&
+    Number(base.paperOverlayStrength) > 0
+  ) {
+    base.inkColor = readableInk(base.paperOverlayColor).toUpperCase();
+  }
 
   if (raw.logo && typeof raw.logo === 'object') {
     base.logo.mode = LOGO_MODES.has(raw.logo.mode) ? raw.logo.mode : base.logo.mode;
@@ -581,6 +683,15 @@ export function mergeConfig(raw) {
     if (base.logo.colorFollow === false && !base.logo.color) {
       base.logo.color = base.inkColor;
     }
+    if (base.fixed.enabled) {
+      const policy = fixedStylePolicy(base.fixed.styleId);
+      if (!policy.allowLogo) {
+        base.logo.mode = 'none';
+      } else if (base.logo.mode !== 'none') {
+        base.logo.mode = 'text';
+      }
+      base.logo.prevMode = 'text';
+    }
   }
 
   if (raw.elements && typeof raw.elements === 'object') {
@@ -596,6 +707,21 @@ export function mergeConfig(raw) {
       }
     }
   }
+  if (base.fixed.enabled) {
+    const policy = fixedStylePolicy(base.fixed.styleId);
+    const flexible = new Set(policy.flexibleElements);
+    const hidden = new Set(policy.hiddenElements);
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+      if (hidden.has(key)) {
+        base.elements[key] = false;
+      } else if (flexible.has(key)) {
+        // These are the only elements a fixed layout lets the user switch off.
+        base.elements[key] = base.elements[key] === true;
+      } else {
+        base.elements[key] = true;
+      }
+    }
+  }
 
   if (Array.isArray(raw.customTexts)) {
     base.customTexts = sanitizeCustomTexts(raw.customTexts);
@@ -605,6 +731,14 @@ export function mergeConfig(raw) {
     base.customTexts = raw.customText.trim()
       ? sanitizeCustomTexts([{ id: 'custom-1', text: raw.customText }])
       : [];
+  }
+
+  if (
+    base.fixed.enabled &&
+    base.fixed.styleId === 'duotone' &&
+    base.customTexts.length
+  ) {
+    base.customTexts = base.customTexts.map((entry) => ({ ...entry, enabled: true }));
   }
 
   if (Array.isArray(raw.customPatterns)) {
@@ -789,8 +923,9 @@ const META_STORE_NAME = 'meta';
 const PRESET_SEED_KEY = 'builtin-presets-v1';
 const VIDEO_BLOCKS_STORE_NAME = 'video-blocks';
 const EXPORT_DIRECTORY_STORE_NAME = 'export-directory';
+const BRAND_MAPPINGS_STORE_NAME = 'brand-mappings';
 const EXPORT_DIRECTORY_KEY = 'current';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const LOGO_KEY = 'user-logo';
 const LOGO_LS_KEY = 'versomark.userLogo.v1';
 let dbPromise = null;
@@ -831,6 +966,9 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(EXPORT_DIRECTORY_STORE_NAME)) {
         db.createObjectStore(EXPORT_DIRECTORY_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(BRAND_MAPPINGS_STORE_NAME)) {
+        db.createObjectStore(BRAND_MAPPINGS_STORE_NAME);
       }
     };
     request.onsuccess = () => {
@@ -1365,6 +1503,114 @@ export async function deleteUserPreset(id) {
     await withTimeout(
       idbRequest(PRESETS_STORE_NAME, 'readwrite', (store) => store.delete(id)),
       3500,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeBrandMappingRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const source = String(raw.source ?? raw.model ?? '').trim().replace(/\s+/g, ' ');
+  const sourceKey = normalizeModelMappingKey(source);
+  const type =
+    raw.type === 'model' || String(raw.key || '').startsWith('model:') ? 'model' : 'brand';
+  const target = String(
+    type === 'model'
+      ? raw.target ?? raw.modelName ?? raw.modelDisplayName ?? ''
+      : raw.target ?? raw.brand ?? raw.brandName ?? raw.brandId ?? '',
+  )
+    .trim()
+    .slice(0, type === 'model' ? 120 : 80);
+  const scope =
+    type === 'model'
+      ? String(raw.scope ?? raw.manufacturer ?? raw.brandScope ?? '').trim().slice(0, 120)
+      : '';
+  if (!sourceKey || !target || sourceKey === normalizeModelMappingKey(target)) return null;
+  const updatedAt = Number.isFinite(Number(raw.updatedAt))
+    ? Number(raw.updatedAt)
+    : Date.now();
+  const key =
+    type === 'model'
+      ? `model:${normalizeModelMappingKey(scope) || '*'}:${sourceKey}`
+      : `brand:${sourceKey}`;
+  return {
+    key,
+    type,
+    source: source.slice(0, 120),
+    target,
+    ...(type === 'model' ? { scope } : {}),
+    updatedAt,
+  };
+}
+
+export async function loadBrandMappings() {
+  try {
+    const records = await withTimeout(
+      idbRequest(BRAND_MAPPINGS_STORE_NAME, 'readonly', (store) => store.getAll()),
+      4500,
+    );
+    if (!Array.isArray(records)) return [];
+    const byKey = new Map();
+    for (const raw of records) {
+      const clean = sanitizeBrandMappingRecord(raw);
+      if (clean && !byKey.has(clean.key)) byKey.set(clean.key, clean);
+    }
+    return [...byKey.values()].sort((a, b) => a.source.localeCompare(b.source));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveBrandMapping(record) {
+  const clean = sanitizeBrandMappingRecord(record);
+  if (!clean) return false;
+  const sourceKey = normalizeModelMappingKey(clean.source);
+  const legacyKey = clean.type === 'model' ? `model:${sourceKey}` : sourceKey;
+  try {
+    await withTimeout(
+      idbRequest(BRAND_MAPPINGS_STORE_NAME, 'readwrite', (store) => {
+        const request = store.put(clean, clean.key);
+        if (legacyKey && legacyKey !== clean.key) store.delete(legacyKey);
+        return request;
+      }),
+      5000,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteBrandMapping(key) {
+  const storageKey = String(key || '');
+  if (!storageKey) return false;
+  const isModel = storageKey.startsWith('model:');
+  const isBrand = storageKey.startsWith('brand:');
+  let sourceKey = storageKey;
+  if (isModel) {
+    const rest = storageKey.slice('model:'.length);
+    const separator = rest.indexOf(':');
+    sourceKey = separator >= 0 ? rest.slice(separator + 1) : rest;
+  } else if (isBrand) {
+    sourceKey = storageKey.slice('brand:'.length);
+  } else {
+    sourceKey = normalizeModelMappingKey(storageKey);
+  }
+  try {
+    await withTimeout(
+      idbRequest(BRAND_MAPPINGS_STORE_NAME, 'readwrite', (store) => {
+        const request = store.delete(storageKey);
+        if (isModel) {
+          const legacyKey = `model:${sourceKey}`;
+          if (legacyKey !== storageKey) store.delete(legacyKey);
+        } else if (isBrand && sourceKey && sourceKey !== storageKey) {
+          store.delete(sourceKey);
+        }
+        return request;
+      }),
+      4000,
     );
     return true;
   } catch {

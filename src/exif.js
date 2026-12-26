@@ -1,6 +1,10 @@
 import exifr from 'exifr';
 import ExifReader from 'exifreader';
 import { detectBrand, inferVendorName } from './logos.js';
+import {
+  builtinModelDisplayNameForModel,
+  customModelDisplayNameForModel,
+} from './brand-mappings.js';
 
 const SONY_NAMES = {
   'ILCE-7M4': 'Sony α7 IV',
@@ -266,7 +270,16 @@ export function buildMetadata(
   const brand = detectBrand(make, rawModel);
   const vendorName = inferVendorName(make, rawModel);
   const brandId = brand?.id || null;
-  const model = cleanModel(make, rawModel, brandId);
+  const baseModel = cleanModel(make, rawModel, brandId);
+  const mappedModel =
+    customModelDisplayNameForModel(
+      make,
+      rawModel,
+      baseModel,
+      brand?.name || '',
+      brand?.id || '',
+    ) || builtinModelDisplayNameForModel(make, rawModel, baseModel);
+  const model = mappedModel || baseModel;
   const lens = cleanLens(raw);
 
   const focalNumber = Number(raw.FocalLength);
@@ -346,6 +359,7 @@ export function buildMetadata(
     brandId,
     brandName: brand?.name || '',
     vendorName: vendorName || brand?.name || '',
+    baseModel,
     model,
     lens,
     focal,

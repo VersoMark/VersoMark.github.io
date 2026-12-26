@@ -1,7 +1,7 @@
 {
   "name": "versomark-desktop",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "VersoMark 桌面版 — 本地照片与视频水印工坊",
   "scripts": {
     "tauri": "tauri",

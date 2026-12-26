@@ -269,6 +269,12 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         syncAutoThemeWithSystem();
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){if(typeof window.__versomarkRefreshCanvas==='function'){"
+                            + "window.__versomarkRefreshCanvas();}})();",
+                    null);
+        }
     }
 
     @Override
@@ -1127,7 +1133,11 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openExternalUrl(String url) {
-            if (!"https://github.com/VersoMark/VersoMark.github.io".equals(url)) return;
+            if (url == null || (
+                    !"https://github.com/VersoMark/VersoMark.github.io".equals(url)
+                    && !url.startsWith("https://github.com/VersoMark/VersoMark.github.io/releases/"))) {
+                return;
+            }
             runOnUiThread(() -> {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));

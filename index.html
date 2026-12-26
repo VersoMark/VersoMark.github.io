@@ -122,7 +122,10 @@
             </button>
             <button type="button" class="source-repo-link android-home-source" id="androidSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
             <div class="android-home-foot">
-              <span class="android-home-version" data-app-version title="应用版本" hidden></span>
+              <button type="button" class="android-home-version version-link" id="androidVersionLink" data-app-version-host title="应用版本" aria-label="应用版本" hidden>
+                <span data-app-version></span>
+                <span class="version-update" hidden><span class="version-update-dot" aria-hidden="true"></span>有新版本</span>
+              </button>
             </div>
           </div>
           <div class="hero">
@@ -155,7 +158,10 @@
               <p class="hero-footnote">也可以把照片或视频直接拖进窗口。</p>
               <div class="hero-meta-row">
                 <button type="button" class="source-repo-link" id="desktopSourceRepo" title="打开源码仓库" aria-label="打开源码仓库" hidden>源码仓库</button>
-                <span class="home-version" data-app-version title="应用版本" hidden></span>
+                <button type="button" class="home-version version-link" id="homeVersionLink" data-app-version-host title="应用版本" aria-label="应用版本" hidden>
+                  <span data-app-version></span>
+                  <span class="version-update" hidden><span class="version-update-dot" aria-hidden="true"></span>有新版本</span>
+                </button>
               </div>
             </div>
 
@@ -291,7 +297,7 @@
                 </div>
               </div>
             </div>
-            <div class="rail-add-row">
+            <div class="rail-add-row" id="railAddRow">
               <button class="rail-add" id="railAdd" type="button">
                 <span data-icon="plus" data-icon-size="15"></span>
                 <span>继续添加</span>
@@ -300,6 +306,21 @@
                 <span data-icon="folder" data-icon-size="14"></span>
                 <span>文件夹</span>
               </button>
+              <button class="rail-add rail-manage" id="railManage" type="button" title="多选管理" aria-label="多选管理">
+                <span data-icon="checkSquare" data-icon-size="15"></span>
+                <span class="rail-manage-label">多选</span>
+              </button>
+            </div>
+            <div class="rail-bulk-row" id="railBulkRow" hidden>
+              <button type="button" class="rail-bulk-btn rail-bulk-select" id="railSelectAll" aria-pressed="false" title="选择全部素材">
+                <span data-icon="check" data-icon-size="13"></span>
+                <span id="railSelectAllLabel">全选</span>
+              </button>
+              <button type="button" class="rail-bulk-btn rail-bulk-delete" id="railBulkDelete" title="清除所选素材" disabled>
+                <span data-icon="trash" data-icon-size="13"></span>
+                <span id="railBulkDeleteLabel">清除所选</span>
+              </button>
+              <button type="button" class="rail-bulk-btn rail-bulk-done" id="railBulkDone" title="完成多选">完成</button>
             </div>
             <div class="image-list" id="imageList" role="list"></div>
           </aside>
@@ -408,6 +429,7 @@
       hidden
     />
     <input id="presetInput" type="file" accept=".json,application/json,application/octet-stream,text/plain" multiple hidden />
+    <input id="brandMappingInput" type="file" accept=".json,application/json,application/octet-stream,text/plain" hidden />
 
     <div class="modal-root" id="modalRoot"></div>
 

@@ -1,7 +1,7 @@
 {
   "name": "versomark-studio",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "description": "VersoMark — 纯前端照片与视频水印工坊",
   "scripts": {

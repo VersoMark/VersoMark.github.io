@@ -1,6 +1,6 @@
 [package]
 name = "versomark-desktop"
-version = "1.2.0"
+version = "1.2.1"
 description = "VersoMark 桌面版"
 authors = ["VersoMark"]
 edition = "2021"

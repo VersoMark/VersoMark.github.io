@@ -1,15 +1,20 @@
 import { normalizeElementGroups } from './element-groups.js';
+import { FIXED_STYLE_DESCRIPTION, fixedStyleName } from './fixed-styles.js';
 
 /** Visual settings owned by one layout layer. */
 export const LAYOUT_VISUAL_KEYS = [
   'style',
+  'fixed',
   'frame',
   'board',
   'overlay',
+  'viewfinder',
   'typography',
   'paperPreset',
   'paperAccent',
   'paperBlur',
+  'paperOverlayStrength',
+  'paperOverlayColor',
   'paperColor',
   'inkColor',
   'inkFollowPaper',
@@ -175,12 +180,14 @@ export function clearLayoutFields(layout) {
 }
 
 export function layoutStyleName(layout) {
+  if (layout?.fixed?.enabled) return `固定式 · ${fixedStyleName(layout.fixed.styleId)}`;
   if (layout?.style === 'overlay') return '附加式';
   if (layout?.style === 'board') return '背景板';
   return '边框式';
 }
 
 export function layoutStyleDescription(layout) {
+  if (layout?.fixed?.enabled) return FIXED_STYLE_DESCRIPTION;
   if (layout?.style === 'overlay') return '直接叠加 · 不占画面';
   if (layout?.style === 'board') return '画面居中 · 背景板';
   const frame = layout?.frame || {};

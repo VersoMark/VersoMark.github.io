@@ -18,6 +18,11 @@ export const FONT_SERIF =
   '"Iowan Old Style", "Baskerville", "Songti SC", "STSong", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif';
 export const FONT_MONO =
   '"SFMono-Regular", "JetBrains Mono", "Cascadia Mono", "Roboto Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace';
+const FONT_FILM_DOT = '"Ark Pixel 12px Monospaced", monospace';
+const FONT_VIEWFINDER_DSEG = '"DSEG7 Classic Bold Italic", monospace';
+const VIEWFINDER_GREEN = '#A6D24E';
+export const VIEWFINDER_MODES = ['P', 'S', 'A', 'M'];
+const VIEWFINDER_INFO_WIDTH_RATIO = 0.80;
 
 export const PREVIEW_MAX_EDGE = 1800;
 
@@ -641,15 +646,34 @@ export function getComposition(meta, config) {
   };
 
   if (config.frame.kind === 'full') {
-    const zone = ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
-      ? config.frame.zone
-      : 'bottom';
+    const viewfinderFrame =
+      config.fixed?.enabled === true && config.fixed.styleId === 'viewfinder';
+    const portraitViewfinder = viewfinderFrame && H > W;
+    const targetAspect = viewfinderFrame
+      ? resolveViewfinderAspect(config.viewfinder?.aspect, W, H)
+      : null;
+    let frameW = W;
+    let frameH = H;
+    if (viewfinderFrame) {
+      if (portraitViewfinder) {
+        frameH = Math.max(1, Math.round(S * targetAspect));
+      } else {
+        frameW = Math.max(1, Math.round(S * targetAspect));
+      }
+    }
+    const zone = portraitViewfinder
+      ? 'left'
+      : ['top', 'right', 'bottom', 'left'].includes(config.frame.zone)
+        ? config.frame.zone
+        : 'bottom';
     const fullMode =
       config.frame.fullMode === 'weighted'
         ? 'weighted'
         : config.frame.fullMode === 'opposite'
           ? 'opposite'
-          : 'equal';
+          : config.frame.fullMode === 'custom'
+            ? 'custom'
+            : 'equal';
     let margins;
     let referenceMargins;
     if (fullMode === 'equal') {
@@ -661,6 +685,54 @@ export function getComposition(meta, config) {
       const margin = autoMargin > 0 ? autoMargin : baseMargin;
       margins = { top: margin, right: margin, bottom: margin, left: margin };
       referenceMargins = { top: baseMargin, right: baseMargin, bottom: baseMargin, left: baseMargin };
+    } else if (fullMode === 'custom') {
+      const rawMargins =
+        config.frame.fullMargins && typeof config.frame.fullMargins === 'object'
+          ? config.frame.fullMargins
+          : {};
+      const marginFor = (side) =>
+        Math.max(0, Math.round((S * nonNegative(rawMargins[side], 0)) / 100));
+      const baseMargins = {
+        top: marginFor('top'),
+        right: marginFor('right'),
+        bottom: marginFor('bottom'),
+        left: marginFor('left'),
+      };
+      // Portrait viewfinder: the readout stays on the left edge, but its text
+      // is turned around to face outward instead of following the photo.
+      margins = portraitViewfinder
+        ? {
+            top: baseMargins.left,
+            right: baseMargins.top,
+            bottom: baseMargins.right,
+            left: baseMargins.bottom,
+          }
+        : baseMargins;
+      if (viewfinderFrame) {
+        // Keep the photo window at the selected viewfinder aspect, but size
+        // the black housing so the complete exported canvas has that same
+        // aspect ratio. The information side keeps its designed thickness;
+        // the margins along the other axis are solved from it.
+        const liner = linerInset * 2;
+        if (portraitViewfinder) {
+          const totalX = margins.left + margins.right;
+          const totalY = Math.max(
+            0,
+            Math.round(targetAspect * (frameW + totalX + liner)) - frameH - liner,
+          );
+          margins.top = Math.round(totalY / 2);
+          margins.bottom = totalY - margins.top;
+        } else {
+          const totalY = margins.top + margins.bottom;
+          const totalX = Math.max(
+            0,
+            Math.round(targetAspect * (frameH + totalY + liner)) - frameW - liner,
+          );
+          margins.left = Math.round(totalX / 2);
+          margins.right = totalX - margins.left;
+        }
+      }
+      referenceMargins = { ...margins };
     } else {
       const thin = Math.max(
         0,
@@ -690,13 +762,18 @@ export function getComposition(meta, config) {
       }
     }
     const { top, right, bottom, left } = margins;
-    const canvasW = W + left + right + linerInset * 2;
-    const canvasH = H + top + bottom + linerInset * 2;
+    const canvasW = frameW + left + right + linerInset * 2;
+    const canvasH = frameH + top + bottom + linerInset * 2;
+    const windowX = outerLinerWidth + left + innerLinerWidth;
+    const windowY = outerLinerWidth + top + innerLinerWidth;
+    const fitScale = Math.min(frameW / Math.max(1, W), frameH / Math.max(1, H));
+    const fitW = Math.max(1, Math.round(W * fitScale));
+    const fitH = Math.max(1, Math.round(H * fitScale));
     const photo = {
-      x: outerLinerWidth + left + innerLinerWidth,
-      y: outerLinerWidth + top + innerLinerWidth,
-      w: W,
-      h: H,
+      x: windowX + Math.round((frameW - fitW) / 2),
+      y: windowY + Math.round((frameH - fitH) / 2),
+      w: fitW,
+      h: fitH,
     };
     // Every side is a separately addressable band. In equal-width mode a
     // non-main group may use one of these instead of the configured frame zone.
@@ -730,6 +807,11 @@ export function getComposition(meta, config) {
         rotation: 'left',
       },
     };
+    if (portraitViewfinder) {
+      // Keep the bar on the left but rotate the whole readout 180° so the
+      // text faces outward instead of reading with the portrait photo.
+      bands.left.rotation = 'right';
+    }
     const selectedBand = bands[zone] || bands.bottom;
     return {
       type: 'frame-full',
@@ -739,6 +821,8 @@ export function getComposition(meta, config) {
       zone,
       canvasW,
       canvasH,
+      windowW: frameW,
+      windowH: frameH,
       photo,
       band: selectedBand.band,
       localW: selectedBand.localW,
@@ -825,6 +909,10 @@ function getPads(comp, config) {
   }
   if (comp.type === 'frame-full') {
     const bandLocalH = Number(comp.layoutLocalH) || comp.localH;
+    if (config.fixed?.enabled === true && config.fixed.styleId === 'film') {
+      // Film credits hug the same left/right inset as the static strip labels.
+      return { u: Math.max(12, comp.S * 0.022), v: Math.max(5, bandLocalH * 0.14) };
+    }
     return { u: Math.max(12, bandLocalH * 0.52), v: Math.max(5, bandLocalH * 0.14) };
   }
   return { u: Math.max(18, comp.S * 0.032), v: Math.max(6, comp.localH * 0.16) };
@@ -887,7 +975,7 @@ export function canvasToBandLocal(comp, x, y) {
 /* ------------------------------------------------------------------ */
 
 function useFont(ctx, font) {
-  ctx.font = `${font.weight} ${font.size}px ${font.family}`;
+  ctx.font = `${font.italic ? 'italic ' : ''}${font.weight} ${font.size}px ${font.family}`;
   if ('letterSpacing' in ctx) {
     ctx.letterSpacing = `${font.tracking || 0}px`;
   }
@@ -947,7 +1035,7 @@ function readFieldStyle(config, key) {
     Number.isFinite(opacityNumber) && opacityNumber >= 0 ? clamp(opacityNumber, 0, 1) : 1;
   const verticalNumber = Number(source.vertical);
   const vertical = Number.isFinite(verticalNumber) ? clamp(verticalNumber, 0, 100) : 50;
-  return { size, weight, color, fontFollow, font, opacity, vertical };
+  return { size, weight, color, fontFollow, font, opacity, vertical, italic: source.italic === true };
 }
 
 /** Per-side prefix/suffix override. Null means follow the field's data style. */
@@ -984,7 +1072,15 @@ function readAffixStyle(config, key, side) {
       : null;
   const verticalNumber = Number(source.vertical);
   const vertical = Number.isFinite(verticalNumber) ? clamp(verticalNumber, 0, 100) : 50;
-  return { size, weight, color, font, opacity, vertical };
+  return {
+    size,
+    weight,
+    color,
+    font,
+    opacity,
+    vertical,
+    italic: typeof source.italic === 'boolean' ? source.italic : null,
+  };
 }
 
 function resolveFieldFontFamily(config, style, roleFamily) {
@@ -1242,6 +1338,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
         weight: affix?.weight ?? dataWeight,
         size: fontSize,
         tracking: fontSize * role.tracking,
+        italic: affix?.italic ?? style.italic,
       };
       return {
         text,
@@ -1257,13 +1354,71 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     if (item.prefix) runs.push({ ...makeRun(item.prefix, 'prefix'), kind: 'prefix' });
     if (item.data) runs.push({ ...makeRun(item.data), kind: 'data' });
     if (item.suffix) runs.push({ ...makeRun(item.suffix, 'suffix'), kind: 'suffix' });
+    if (
+      config.fixed?.enabled === true &&
+      config.fixed.styleId === 'viewfinder' &&
+      item.key === 'iso' &&
+      runs.length
+    ) {
+      // The ISO label occupies a fixed three-digit segment slot whether it
+      // reads "ISO" or "ISO AUTO". A LCD-style slot keeps the whole readout
+      // from shifting when the label mode changes.
+      const prefixRun = runs.find((run) => run.kind === 'prefix');
+      const dataRun = runs.find((run) => run.kind === 'data');
+      if (prefixRun) {
+        prefixRun.text = prefixRun.text.trimEnd();
+        // Reserve one fixed label slot for both "ISO" and "ISO AUTO". Anchor
+        // it on the left so turning AUTO off keeps ISO in place, and size the
+        // slot to the longer label so the value stays close to it.
+        prefixRun.width =
+          Math.max(
+            measureWidth(ctx, prefixRun.font, 'ISO AUTO'),
+            measureWidth(ctx, prefixRun.font, prefixRun.text),
+          ) +
+          (dataRun ? dataRun.font.size * 0.15 : 0);
+      }
+    }
     const fontSize = unit * fit * role.scale * style.size;
     const font = {
       family: dataFamily,
       weight: dataWeight,
       size: fontSize,
       tracking: fontSize * role.tracking,
+      italic: style.italic,
     };
+    if (
+      config.fixed?.enabled === true &&
+      config.fixed.styleId === 'viewfinder' &&
+      item.key === 'custom:custom-1'
+    ) {
+      // The viewfinder mode is four independent display positions (P S A M).
+      // Only the selected position is lit, but all four positions stay in the
+      // layout so changing modes never changes the width of the readout.
+      const rawMode = String(item.data || '').trim().toUpperCase();
+      const selected = VIEWFINDER_MODES.includes(rawMode) ? rawMode : 'A';
+      const selectedIndex = VIEWFINDER_MODES.indexOf(selected);
+      const letterWidths = VIEWFINDER_MODES.map((letter) =>
+        measureWidth(ctx, font, letter),
+      );
+      const slotWidth =
+        Math.max(...letterWidths) + fontSize * 0.45;
+      return {
+        kind: 'viewfinder-mode',
+        tokenId: item.key,
+        role: item.role,
+        text: item.text,
+        font,
+        width: slotWidth * VIEWFINDER_MODES.length,
+        height: fontSize * role.lineHeight,
+        color: style.color,
+        opacity: style.opacity,
+        vertical: style.vertical,
+        selected,
+        selectedIndex,
+        slotWidth,
+        selectedWidth: letterWidths[selectedIndex],
+      };
+    }
     return {
       kind: 'text',
       tokenId: item.key,
@@ -1409,7 +1564,7 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     return { lines, gap, lineGap, width, height };
   };
 
-  const buildGroupLayout = (group, uprightMode = false) => {
+  const buildGroupLayout = (group, uprightMode = false, forcedFit = null) => {
     const sparse = group.positionMode === 'sparse';
     const sparseAlign = group.sparseAlign === 'around' ? 'around' : 'between';
     // Sparse groups are rows: parts stack so every line can use the full
@@ -1533,7 +1688,9 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
         );
     // Each group can be proportionally reduced without changing other groups.
     const groupScale = nonNegative(group.scale, 100) / 100;
-    const fit = Math.max(0.05, baseFit * groupScale);
+    const fit = Number.isFinite(forcedFit)
+      ? Math.max(0.05, forcedFit)
+      : Math.max(0.05, baseFit * groupScale);
     const partGap = base.secondary * fit * 0.8;
     const separatorWidth = Math.max(1, base.secondary * fit * 0.08);
     const separatorMetrics = separatorMetricsAt(fit);
@@ -1622,13 +1779,38 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
     };
   };
 
-  const groupsWithLayout = groups
+  let groupsWithLayout = groups
     .map((group) => {
       const uprightMode =
         !detachedPlacement && !overlay && groupUprightForBand(comp, config, group);
       return { group, uprightMode, layout: buildGroupLayout(group, uprightMode) };
     })
     .filter((entry) => entry.layout);
+
+  // The film fixed layout puts its credits and metadata on one line. They are
+  // separate groups (so one can hug each side) but must share the same type
+  // size, so use the smallest group fit for every film group.
+  if (
+    config.fixed?.enabled === true &&
+    config.fixed.styleId === 'film' &&
+    groupsWithLayout.length > 1
+  ) {
+    const widthsPerFit = groupsWithLayout.reduce(
+      (sum, entry) => sum + entry.layout.contentW / Math.max(0.001, entry.layout.fit),
+      0,
+    );
+    const fitForWidth = (availU * 0.96) / Math.max(1, widthsPerFit);
+    const commonFit = Math.min(
+      ...groupsWithLayout.map((entry) => entry.layout.fit),
+      fitForWidth,
+    );
+    groupsWithLayout = groupsWithLayout
+      .map((entry) => ({
+        ...entry,
+        layout: buildGroupLayout(entry.group, entry.uprightMode, commonFit),
+      }))
+      .filter((entry) => entry.layout);
+  }
 
   const layoutGroups = [];
   ctx.save();
@@ -1748,6 +1930,19 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
       w: overlay || detachedPlacement ? visualW : layout.contentW,
       h: overlay || detachedPlacement ? visualH : layout.contentH,
     };
+    if (
+      !overlay &&
+      !detachedPlacement &&
+      comp.type === 'frame-full' &&
+      config.fixed?.enabled === true &&
+      config.fixed.styleId === 'viewfinder' &&
+      group.id === 'main'
+    ) {
+      // Include the viewfinder's decorative dot/icon and the bracket counter
+      // when centering the row. paintViewfinderDecorations measures the same
+      // group, so both the text and the artwork follow this offset.
+      box.x += viewfinderCenterShift(ctx, comp, box, pads);
+    }
     const baseCanvasBox =
       overlay || detachedPlacement
         ? { x: visualX, y: visualY, w: visualW, h: visualH }
@@ -1946,6 +2141,26 @@ function drawBandContent(ctx, comp, config, meta, logo, options = {}) {
               Math.min(segment.width * 0.25, segment.height * 0.06),
             );
             context.fill();
+          } else if (segment.kind === 'viewfinder-mode') {
+            const identity = segment.role === 'model' || segment.role === 'custom';
+            const defaultAlpha = identity ? 1 : overlay ? 0.8 : 0.68;
+            const opacity = segment.opacity ?? 1;
+            const alpha = (segment.color ? 1 : defaultAlpha) * opacity;
+            const x =
+              lineCursor +
+              segment.selectedIndex * segment.slotWidth +
+              (segment.slotWidth - segment.selectedWidth) / 2;
+            const y =
+              lineTop +
+              segment.height / 2 +
+              (line.height - segment.height) * ((segment.vertical ?? 50) / 100);
+            useFont(context, segment.font);
+            context.fillStyle = segment.color
+              ? alpha >= 0.999
+                ? segment.color
+                : withAlpha(segment.color, alpha)
+              : withAlpha(ink, alpha);
+            context.fillText(segment.selected, x, y);
           } else {
             const identity = segment.role === 'model' || segment.role === 'custom';
             const defaultAlpha = identity ? 1 : overlay ? 0.8 : 0.68;
@@ -2100,7 +2315,7 @@ function coverRect(srcW, srcH, dstW, dstH) {
 }
 
 /** Blurred cover of the photo for the "虚化渐变" paper. */
-function paintBlurPaper(ctx, image, comp, config) {
+function paintBlurPaper(ctx, image, comp, config, clipRect = null) {
   const source = config._fixedPaperImage || image;
   const { width: srcW, height: srcH } = imageSizeOf(source);
   const strength = clamp(Number(config.paperBlur) || 0, 0, 100);
@@ -2114,15 +2329,28 @@ function paintBlurPaper(ctx, image, comp, config) {
   const crop = coverRect(srcW, srcH, comp.canvasW, comp.canvasH);
   probe.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, probeW, probeH);
   ctx.save();
+  if (clipRect) {
+    ctx.beginPath();
+    ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
+    ctx.clip();
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(paperProbe, 0, 0, comp.canvasW, comp.canvasH);
+  const overlayStrength = clamp(Number(config.paperOverlayStrength) || 0, 0, 100);
+  const overlayAlpha = overlayStrength / 100;
+  const scrimRetain = 1 - overlayAlpha * 0.9;
   const scrim = ctx.createLinearGradient(0, 0, comp.canvasW, comp.canvasH);
-  scrim.addColorStop(0, 'rgba(12, 16, 14, 0.34)');
-  scrim.addColorStop(0.55, 'rgba(8, 12, 10, 0.44)');
-  scrim.addColorStop(1, 'rgba(5, 8, 7, 0.58)');
+  scrim.addColorStop(0, `rgba(12, 16, 14, ${0.34 * scrimRetain})`);
+  scrim.addColorStop(0.55, `rgba(8, 12, 10, ${0.44 * scrimRetain})`);
+  scrim.addColorStop(1, `rgba(5, 8, 7, ${0.58 * scrimRetain})`);
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, comp.canvasW, comp.canvasH);
+  if (overlayAlpha > 0) {
+    ctx.globalAlpha = overlayAlpha * 0.9;
+    ctx.fillStyle = normalizeHex(config.paperOverlayColor, '#FFFFFF');
+    ctx.fillRect(0, 0, comp.canvasW, comp.canvasH);
+  }
   ctx.restore();
   return true;
 }
@@ -2225,6 +2453,294 @@ export function deriveAccentPalette(image) {
 }
 
 /**
+ * Two usable versions of the photo accents for the split-colour layout: the
+ * original hue at a stronger tone for the accent block, and a whitened tone
+ * for the light block.
+ */
+export const VIEWFINDER_COUNTER_MAX = 9999;
+export const VIEWFINDER_BUFFER_MAX = 99;
+
+/** Picks 3:2 or 4:3 for the viewfinder window; orientation follows the photo. */
+export function resolveViewfinderAspect(mode, width, height) {
+  const longest = Math.max(1, Math.max(Number(width) || 0, Number(height) || 0));
+  const shortest = Math.max(1, Math.min(Number(width) || 0, Number(height) || 0));
+  const ratio = longest / shortest;
+  if (mode === '3:2') return 3 / 2;
+  if (mode === '4:3') return 4 / 3;
+  return Math.abs(ratio - 3 / 2) <= Math.abs(ratio - 4 / 3) ? 3 / 2 : 4 / 3;
+}
+
+/** Remaining-shot counter for the viewfinder, truncated (never rounded) to 0.1k. */
+export function viewfinderCounterParts(value) {
+  const count = Math.min(
+    VIEWFINDER_COUNTER_MAX,
+    Math.max(0, Math.trunc(Number(value) || 0)),
+  );
+  if (count < 1000) return { number: String(count), suffix: '' };
+  const tenths = Math.floor(count / 100);
+  return { number: `${Math.floor(tenths / 10)}.${tenths % 10}`, suffix: 'k' };
+}
+
+export function formatViewfinderCounter(value) {
+  const { number, suffix } = viewfinderCounterParts(value);
+  return `${number}${suffix}`;
+}
+
+export function formatViewfinderCounterFrame(value) {
+  const { number, suffix } = viewfinderCounterParts(value);
+  return `[${number}${suffix}]`;
+}
+
+/**
+ * What the bracket counter currently represents. Remaining shots use the
+ * card-capacity display (with the reserved "k" slot); buffer mode uses the
+ * Nikon-style fixed "r" + two-digit continuous-shooting count.
+ */
+export function viewfinderCounterDisplay(config) {
+  if (config?.viewfinder?.counterMode === 'buffer') {
+    const raw = Number(config.viewfinder.buffer);
+    const value = clamp(
+      Math.trunc(Number.isFinite(raw) ? raw : 11),
+      0,
+      VIEWFINDER_BUFFER_MAX,
+    );
+    return {
+      mode: 'buffer',
+      prefix: 'r',
+      number: String(value).padStart(2, '0'),
+      suffix: '',
+      value,
+    };
+  }
+  const raw = Number(config?.viewfinder?.counter);
+  const value = clamp(
+    Math.trunc(Number.isFinite(raw) ? raw : 100),
+    0,
+    VIEWFINDER_COUNTER_MAX,
+  );
+  const { number, suffix } = viewfinderCounterParts(value);
+  return { mode: 'remaining', prefix: '', number, suffix, value };
+}
+
+/** Bracketed text used by the inspector's live preview and field summary. */
+export function formatViewfinderCounterDisplay(config) {
+  const display = viewfinderCounterDisplay(config);
+  return `[${display.prefix}${display.number}${display.suffix}]`;
+}
+
+/**
+ * Measure the fixed seven-segment counter area. Like a real LCD, the number
+ * field and the "k" suffix slot are always present, so the brackets keep the
+ * same width whether the count ends in "k" or not.
+ */
+function viewfinderCounterMetrics(ctx, comp, box) {
+  const fontSize = Math.max(8, Math.min(box.h * 0.72, comp.localH * 0.36));
+  const kFontSize = fontSize * 0.56;
+  const kGap = fontSize * 0.1;
+  const bracketW = fontSize * 0.2;
+  const innerGap = fontSize * 0.12;
+  const numberFont = `700 italic ${fontSize}px ${FONT_VIEWFINDER_DSEG}`;
+  const kFont = `500 ${kFontSize}px ${FONT_SANS}`;
+  ctx.save();
+  ctx.font = numberFont;
+  const widestDigits = Math.max(
+    ctx.measureText('999').width,
+    ctx.measureText('9.9').width,
+  );
+  ctx.font = kFont;
+  const kWidth = ctx.measureText('k').width;
+  ctx.restore();
+  const kSlot = kWidth + kGap;
+  const boxWidth = bracketW * 2 + innerGap * 2 + widestDigits + kSlot;
+  return {
+    fontSize,
+    kFontSize,
+    kGap,
+    bracketW,
+    innerGap,
+    numberFont,
+    kFont,
+    widestDigits,
+    kWidth,
+    kSlot,
+    boxWidth,
+  };
+}
+
+/** Width of the decorative dot + camera icon and of the counter on both sides. */
+function viewfinderRowMetrics(ctx, comp, box) {
+  const iconSize = Math.max(6, Math.min(box.h * 0.64, comp.localH * 0.36));
+  const gap = iconSize * 0.7;
+  const dotRadius = iconSize * 0.2;
+  const leftWidth = gap + iconSize + gap * 0.9 + dotRadius * 2;
+  const counter = viewfinderCounterMetrics(ctx, comp, box);
+  const rightWidth = gap * 0.9 + counter.boxWidth;
+  return { iconSize, gap, dotRadius, leftWidth, rightWidth, counter };
+}
+
+/**
+ * The viewfinder readout is one visual row: the dot, camera icon, info text
+ * and the counter. Center that complete row under the photo instead of only
+ * centering the text group (which used to make the row drift to the right).
+ */
+function viewfinderCenterShift(ctx, comp, box, pads) {
+  const metrics = viewfinderRowMetrics(ctx, comp, box);
+  const rowWidth = box.w + metrics.leftWidth + metrics.rightWidth;
+  const targetX = (comp.localW - rowWidth) / 2 + metrics.leftWidth;
+  const leftLimit = Math.max(4, pads.u * 0.2);
+  const rightLimit = comp.localW - Math.max(4, pads.u * 0.2);
+  const minShift = leftLimit - (box.x - metrics.leftWidth);
+  const maxShift = rightLimit - (box.x + box.w + metrics.rightWidth);
+  if (minShift > maxShift) return 0;
+  return clamp(targetX - box.x, minShift, maxShift);
+}
+
+function viewfinderWindowLongSide(comp) {
+  const length =
+    comp?.zone === 'left' || comp?.zone === 'right'
+      ? Number(comp?.windowH)
+      : Number(comp?.windowW);
+  return Number.isFinite(length) ? Math.max(0, length) : 0;
+}
+
+/**
+ * The reference OVF readout spans about 80% of the image width. If the
+ * naturally measured row is wider than that, compress the whole row
+ * horizontally around its center. Keeping the scale at 1 for already-small
+ * rows avoids stretching.
+ */
+function viewfinderInfoScale(comp, rowWidth) {
+  const windowWidth = viewfinderWindowLongSide(comp);
+  if (!(windowWidth > 0) || !(rowWidth > 0)) return 1;
+  return Math.min(1, (windowWidth * VIEWFINDER_INFO_WIDTH_RATIO) / rowWidth);
+}
+
+function applyViewfinderInfoScale(ctx, comp, config) {
+  if (
+    config?.fixed?.enabled !== true ||
+    config.fixed.styleId !== 'viewfinder'
+  ) {
+    return;
+  }
+  const scale = Number(comp?._viewfinderInfoScale);
+  if (!(scale > 0) || Math.abs(scale - 1) < 0.001) return;
+  const center = (Number(comp.localW) || 0) / 2;
+  ctx.translate(center, 0);
+  ctx.scale(scale, 1);
+  ctx.translate(-center, 0);
+}
+
+export function splitAccentVariants(colors) {
+  const source =
+    Array.isArray(colors) && colors.length
+      ? colors.slice(0, 5)
+      : ACCENT_FALLBACK_COLORS;
+  const original = [];
+  const whitened = [];
+  for (const entry of source) {
+    const { r, g, b } = hexToRgb(entry);
+    const [hue, saturation] = rgbToHsl(r, g, b);
+    original.push(
+      hslToHex(hue, clamp(0.3 + saturation * 0.55, 0.34, 0.72), 0.5),
+    );
+    whitened.push(
+      hslToHex(hue, clamp(saturation * 0.55, 0.1, 0.32), 0.94),
+    );
+  }
+  return { original, whitened };
+}
+
+function paintFrameBorderColors(ctx, comp, config, paper, image) {
+  if (comp.style !== 'frame') return;
+  const frame = config.frame || {};
+  const mode = frame.borderColorMode === 'info' || frame.borderColorMode === 'all'
+    ? frame.borderColorMode
+    : 'uniform';
+  if (mode === 'uniform') return;
+  const lineWidths = comp.frameLines || {};
+  const outer = Math.max(0, Number(lineWidths.outerWidth) || 0);
+  const inner = Math.max(0, Number(lineWidths.innerWidth) || 0);
+  const paperColor = normalizeHex(paper || config.paperColor, '#F3EEE4');
+  const resolveSideColor = (value) => (value === 'blur' ? 'blur' : normalizeHex(value, paperColor));
+  const fillRectWithColor = (rect, color) => {
+    if (!rect || rect.w <= 0 || rect.h <= 0) return;
+    if (color === 'blur') {
+      if (image && paintBlurPaper(ctx, image, comp, config, rect)) return;
+      ctx.save();
+      ctx.fillStyle = paperColor;
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      ctx.restore();
+      return;
+    }
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.restore();
+  };
+
+  if (comp.type === 'frame-single') {
+    const side = comp.side;
+    const color = resolveSideColor(
+      mode === 'info' ? frame.infoColor : frame.sideColors?.[side],
+    );
+    fillRectWithColor(comp.band, color);
+    return;
+  }
+  if (comp.type !== 'frame-full') return;
+  const canvasW = Number(comp.canvasW) || 0;
+  const canvasH = Number(comp.canvasH) || 0;
+  const photo = comp.photo;
+  if (!photo) return;
+  const topH = Math.max(0, photo.y - outer - inner);
+  const bottomH = Math.max(0, canvasH - outer - (photo.y + photo.h) - inner);
+  const leftW = Math.max(0, photo.x - outer - inner);
+  const rightW = Math.max(0, canvasW - outer - (photo.x + photo.w) - inner);
+  const interiorY = outer + topH;
+  const interiorH = Math.max(0, canvasH - outer * 2 - topH - bottomH);
+
+  const sideRect = (side) => {
+    if (side === 'top') {
+      return { x: outer, y: outer, w: Math.max(0, canvasW - outer * 2), h: topH };
+    }
+    if (side === 'bottom') {
+      return {
+        x: outer,
+        y: canvasH - outer - bottomH,
+        w: Math.max(0, canvasW - outer * 2),
+        h: bottomH,
+      };
+    }
+    if (side === 'left') {
+      return { x: outer, y: interiorY, w: leftW, h: interiorH };
+    }
+    return { x: canvasW - outer - rightW, y: interiorY, w: rightW, h: interiorH };
+  };
+
+  if (mode === 'info') {
+    const side = ['top', 'right', 'bottom', 'left'].includes(comp.zone) ? comp.zone : 'bottom';
+    if (side === 'top' || side === 'bottom') {
+      fillRectWithColor(sideRect(side), resolveSideColor(frame.infoColor));
+    } else {
+      // Info colors span the full border length, including the corners.
+      const rect =
+        side === 'left'
+          ? { x: outer, y: outer, w: leftW, h: Math.max(0, canvasH - outer * 2) }
+          : {
+              x: canvasW - outer - rightW,
+              y: outer,
+              w: rightW,
+              h: Math.max(0, canvasH - outer * 2),
+            };
+      fillRectWithColor(rect, resolveSideColor(frame.infoColor));
+    }
+    return;
+  }
+
+  for (const side of ['top', 'bottom', 'left', 'right']) {
+    fillRectWithColor(sideRect(side), resolveSideColor(frame.sideColors?.[side]));
+  }
+}
+/**
  * Draws the paper layer according to the active preset:
  *  - solid / custom: one flat paper colour
  *  - auto:          a Monet-like tint derived from the photo
@@ -2235,9 +2751,12 @@ function paintPaper(ctx, image, comp, config) {
   const width = comp.canvasW;
   const height = comp.canvasH;
   const preset = config.paperPreset || 'custom';
+  let result = null;
+  let painted = false;
   if ((comp.style === 'frame' || comp.style === 'board') && image) {
-    if (preset === 'blur' && paintBlurPaper(ctx, image, comp, config)) return null;
-    if (preset === 'auto') {
+    if (preset === 'blur' && paintBlurPaper(ctx, image, comp, config)) {
+      painted = true;
+    } else if (preset === 'auto') {
       const fixed = Array.isArray(config._fixedAccentPalette)
         ? config._fixedAccentPalette
         : null;
@@ -2248,14 +2767,18 @@ function paintPaper(ctx, image, comp, config) {
       if (accent) {
         ctx.fillStyle = accent;
         ctx.fillRect(0, 0, width, height);
-        return { palette, index };
+        result = { palette, index };
+        painted = true;
       }
     }
   }
   const paper = normalizeHex(config.paperColor, '#F3EEE4');
-  ctx.fillStyle = paper;
-  ctx.fillRect(0, 0, width, height);
-  return null;
+  if (!painted) {
+    ctx.fillStyle = paper;
+    ctx.fillRect(0, 0, width, height);
+  }
+  paintFrameBorderColors(ctx, comp, config, paper, image);
+  return result;
 }
 
 function roundedRectPath(ctx, x, y, width, height, radius) {
@@ -2512,12 +3035,53 @@ function paintFrameDecorations(ctx, comp) {
   }
 }
 
+/**
+ * The solid border colour directly behind a group in a full frame. Returns
+ * null for paper-coloured, blurred, or non-separated sides so their existing
+ * auto colours remain untouched.
+ */
+function frameBandBackground(comp, config, side) {
+  if (comp.type !== 'frame-full' || config.style !== 'frame') return null;
+  const frame = config.frame || {};
+  const mode = frame.borderColorMode;
+  if (mode !== 'info' && mode !== 'all') return null;
+  let raw = null;
+  if (mode === 'info') {
+    if (side === comp.zone) raw = frame.infoColor;
+  } else {
+    raw = frame.sideColors?.[side];
+  }
+  if (raw === 'blur') {
+    return Number(config.paperOverlayStrength) > 0
+      ? normalizeHex(config.paperOverlayColor, '#FFFFFF')
+      : '#2F3531';
+  }
+  return /^#[0-9a-f]{6}$/i.test(String(raw || '')) ? String(raw).toUpperCase() : null;
+}
+
+function applyBandContrast(config, logo, background) {
+  if (!background) return { config, logo };
+  const nextConfig =
+    config.inkFollowPaper === false
+      ? config
+      : { ...config, inkColor: readableInk(background) };
+  let nextLogo = logo;
+  if (logo?.type !== 'text' && logo?.variants) {
+    nextLogo = isLightColor(background)
+      ? logo.variants.onLight || logo
+      : logo.variants.onDark || logo;
+  }
+  return { config: nextConfig, logo: nextLogo };
+}
+
 function drawComposedGroups(ctx, comp, config, meta, logo) {
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   const overlayMode = comp.type === 'overlay';
   const useSideBands =
     (comp.type === 'frame-full' &&
-      (comp.fullMode === 'equal' || comp.fullMode === 'opposite') &&
+      (comp.fullMode === 'equal' ||
+        comp.fullMode === 'opposite' ||
+        (config.fixed?.enabled && comp.fullMode === 'weighted')) &&
       comp.bands) ||
     (comp.type === 'board' && comp.bands && Object.keys(comp.bands).length > 1);
 
@@ -2548,16 +3112,22 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
     const combined = [];
 
     if (attachedGroups.length) {
+      const band = applyBandContrast(
+        config,
+        logo,
+        frameBandBackground(comp, config, comp.zone),
+      );
       ctx.save();
       let layout;
       try {
         applyBandTransform(ctx, comp);
+        applyViewfinderInfoScale(ctx, comp, band.config);
         layout = drawBandContent(
           ctx,
           comp,
-          { ...config, elementGroups: attachedGroups },
+          { ...band.config, elementGroups: attachedGroups },
           meta,
-          logo,
+          band.logo,
         );
       } finally {
         ctx.restore();
@@ -2666,6 +3236,11 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
     if (!sideGroups?.length) continue;
     const sideComp = compForSide(side);
     if (!sideComp) continue;
+    const band = applyBandContrast(
+      config,
+      logo,
+      frameBandBackground(comp, config, side),
+    );
     ctx.save();
     let sideLayout;
     try {
@@ -2673,9 +3248,9 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
       sideLayout = drawBandContent(
         ctx,
         sideComp,
-        { ...config, elementGroups: sideGroups },
+        { ...band.config, elementGroups: sideGroups },
         meta,
-        logo,
+        band.logo,
       );
     } finally {
       ctx.restore();
@@ -2738,6 +3313,241 @@ function drawComposedGroups(ctx, comp, config, meta, logo) {
  * context. The context is expected to be in composition coordinates unless a
  * `scale` is supplied.
  */
+function paintViewfinderDecorations(ctx, comp, config, meta, logo) {
+  if (!comp.band) return;
+  const main = (Array.isArray(config.elementGroups) ? config.elementGroups : []).find(
+    (group) => group.id === 'main',
+  );
+  if (!main) return;
+  const measure = drawBandContent(
+    ctx,
+    comp,
+    { ...config, elementGroups: [main] },
+    meta,
+    logo,
+    { measureOnly: true },
+  );
+  const group = measure?.groups?.[0];
+  if (!group || group.contentW <= 0 || group.contentH <= 0) return;
+  const box = {
+    x: group.x,
+    y: group.y,
+    w: group.contentW,
+    h: group.contentH,
+  };
+
+  const green = normalizeHex(config.inkColor, VIEWFINDER_GREEN);
+  const pads = getPads(comp, config);
+  const leftLimit = Math.max(4, pads.u * 0.2);
+  const rightLimit = comp.localW - Math.max(4, pads.u * 0.2);
+  const centerY = box.y + box.h / 2;
+  const row = viewfinderRowMetrics(ctx, comp, box);
+  comp._viewfinderInfoScale = viewfinderInfoScale(
+    comp,
+    box.w + row.leftWidth + row.rightWidth,
+  );
+  const { iconSize, gap, dotRadius } = row;
+  const iconX = box.x - gap - iconSize;
+  const dotX = iconX - gap * 0.9 - dotRadius;
+
+  ctx.save();
+  applyBandTransform(ctx, comp);
+  applyViewfinderInfoScale(ctx, comp, config);
+  ctx.fillStyle = green;
+  ctx.strokeStyle = green;
+  ctx.lineCap = 'round';
+
+  if (dotX - dotRadius >= leftLimit && iconX >= leftLimit) {
+    ctx.beginPath();
+    ctx.arc(dotX, centerY, dotRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(iconX + iconSize / 2, centerY);
+    ctx.lineWidth = Math.max(1, iconSize * 0.075);
+    const half = iconSize / 2;
+    const corner = iconSize * 0.34;
+    const inset = iconSize * 0.12;
+    ctx.beginPath();
+    ctx.moveTo(-half + inset, -half + inset + corner);
+    ctx.lineTo(-half + inset, -half + inset);
+    ctx.lineTo(-half + inset + corner, -half + inset);
+    ctx.moveTo(half - inset - corner, -half + inset);
+    ctx.lineTo(half - inset, -half + inset);
+    ctx.lineTo(half - inset, -half + inset + corner);
+    ctx.moveTo(half - inset, half - inset - corner);
+    ctx.lineTo(half - inset, half - inset);
+    ctx.lineTo(half - inset - corner, half - inset);
+    ctx.moveTo(-half + inset + corner, half - inset);
+    ctx.lineTo(-half + inset, half - inset);
+    ctx.lineTo(-half + inset, half - inset - corner);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, iconSize * 0.27, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, iconSize * 0.085, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const counter = viewfinderCounterDisplay(config);
+  const {
+    fontSize,
+    bracketW,
+    innerGap,
+    numberFont,
+    kFont,
+    kWidth,
+    kSlot,
+    boxWidth,
+  } = row.counter;
+  const labelX = box.x + box.w + gap * 0.9;
+
+  if (labelX + boxWidth <= rightLimit) {
+    const bracketH = fontSize * 0.92;
+    const stroke = Math.max(1, fontSize * 0.075);
+    const top = centerY - bracketH / 2;
+    const bottom = centerY + bracketH / 2;
+    const left = labelX;
+    const right = labelX + boxWidth;
+    ctx.lineWidth = stroke;
+    ctx.lineCap = 'square';
+    ctx.beginPath();
+    ctx.moveTo(left + bracketW, top);
+    ctx.lineTo(left, top);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(left + bracketW, bottom);
+    ctx.moveTo(right - bracketW, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, bottom);
+    ctx.lineTo(right - bracketW, bottom);
+    ctx.stroke();
+
+    ctx.font = numberFont;
+    const counterText = `${counter.prefix}${counter.number}`;
+    const digitsWidth = ctx.measureText(counterText).width;
+    // The "k" segment always occupies the rightmost part of the bracket,
+    // even when this value is below 1000. The number right-aligns against
+    // that reserved slot, so the frame never changes width.
+    const contentRight = right - bracketW - innerGap;
+    const contentX = contentRight - kSlot - digitsWidth;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = green;
+    ctx.fillText(counterText, contentX, centerY);
+    if (counter.mode === 'remaining' && counter.suffix) {
+      ctx.font = kFont;
+      ctx.fillText(
+        counter.suffix,
+        contentRight - kWidth,
+        centerY + fontSize * 0.24,
+      );
+    }
+  }
+  ctx.restore();
+}
+
+function paintFixedDecorations(ctx, comp, config, meta, logo) {
+  const fixed = config.fixed;
+  if (!fixed?.enabled || config.style !== 'frame') return;
+  if (fixed.styleId === 'duotone') {
+    if (comp.type !== 'frame-single' || comp.side !== 'bottom' || !comp.band) return;
+    const band = comp.band;
+    const main = (Array.isArray(config.elementGroups) ? config.elementGroups : []).find(
+      (group) => group.id === 'main',
+    );
+    // The colour block is one third of the band when there is room. On a
+    // shorter band it must never be narrower than the left element group,
+    // so grow it to the group's width instead of shrinking the group.
+    let groupWidth = 0;
+    if (main) {
+      const measure = drawBandContent(
+        ctx,
+        comp,
+        { ...config, elementGroups: [main] },
+        meta,
+        logo,
+        { measureOnly: true },
+      );
+      const left = measure?.groups?.[0];
+      if (left && Number(left.contentW) > 0) {
+        const pads = getPads(comp, config);
+        groupWidth = left.contentW + pads.u * 2;
+      }
+    }
+    const blockWidth = Math.max(
+      1,
+      Math.min(band.w, Math.round(Math.max(band.w / 3, groupWidth))),
+    );
+    ctx.save();
+    ctx.fillStyle = normalizeHex(config.frame?.infoColor, '#B85C3B');
+    ctx.fillRect(band.x, band.y, blockWidth, band.h);
+    ctx.restore();
+    return;
+  }
+  if (comp.type !== 'frame-full') return;
+  if (fixed.styleId === 'viewfinder') {
+    paintViewfinderDecorations(ctx, comp, config, meta, logo);
+    return;
+  }
+  if (fixed.styleId !== 'film') return;
+  const bands = comp.bands;
+  if (!bands?.top || !bands?.bottom) return;
+  const canvasW = Number(comp.canvasW) || 0;
+  const S = Number(comp.S) || Math.min(canvasW, Number(comp.canvasH) || 0);
+  const amber = normalizeHex(config.inkColor, '#E6A64A');
+  const holeColor = '#F4E8D3';
+  const topBand = bands.top.band;
+  const bottomBand = bands.bottom.band;
+  const count = Math.max(6, Math.min(12, Math.round(canvasW / Math.max(40, S * 0.27))));
+  const spacing = canvasW / count;
+  const holeW = spacing * 0.36;
+  const holeH = Math.max(8, topBand.h * 0.19);
+  const radius = Math.max(2, holeH * 0.18);
+
+  ctx.save();
+  ctx.fillStyle = holeColor;
+  for (let index = 0; index < count; index += 1) {
+    const centerX = spacing * (index + 0.5);
+    const x = centerX - holeW / 2;
+    const topY = topBand.y + Math.max(4, topBand.h * 0.12);
+    const bottomY = bottomBand.y + bottomBand.h - Math.max(4, bottomBand.h * 0.1) - holeH;
+    roundedRectPath(ctx, x, topY, holeW, holeH, radius);
+    ctx.fill();
+    roundedRectPath(ctx, x, bottomY, holeW, holeH, radius);
+    ctx.fill();
+  }
+
+  let labelSize = Math.max(10, topBand.h * 0.13);
+  if (meta && logo) {
+    const bandComp = {
+      ...comp,
+      band: bottomBand,
+      localW: bands.bottom.localW,
+      localH: bands.bottom.localH,
+      layoutLocalH: bands.bottom.layoutLocalH,
+      rotation: bands.bottom.rotation,
+    };
+    const filmMeasure = drawBandContent(ctx, bandComp, config, meta, logo, {
+      measureOnly: true,
+    });
+    const filmFit = filmMeasure?.groups?.[0]?.fit;
+    if (filmFit) {
+      labelSize = Math.max(10, getBaseSizes(bandComp, config).primary * filmFit);
+    }
+  }
+  ctx.fillStyle = amber;
+  ctx.font = `400 ${labelSize}px ${FONT_FILM_DOT}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const pad = Math.max(12, S * 0.022);
+  const labelY = topBand.y + topBand.h * 0.63;
+  ctx.fillText('SAFETY FILM 400', pad, labelY);
+  ctx.textAlign = 'right';
+  ctx.fillText('24A', canvasW - pad, labelY);
+  ctx.restore();
+}
+
 export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1, nested = false) {
   ctx.save();
   ctx.scale(scale, scale);
@@ -2746,6 +3556,7 @@ export function paintComposition(ctx, image, comp, config, meta, logo, scale = 1
 
   const accentInfo = paintPaper(ctx, image, comp, config);
   paintFrameDecorations(ctx, comp);
+  paintFixedDecorations(ctx, comp, config, meta, logo);
   if (image) {
     try {
       if (comp.style === 'board') {
@@ -2808,6 +3619,7 @@ export function paintCompositionMask(ctx, image, comp, config, meta, logo, scale
     // background tint or blur, but the image itself is never drawn.
     accentInfo = paintPaper(ctx, image, comp, config);
     paintFrameDecorations(ctx, comp);
+    paintFixedDecorations(ctx, comp, config, meta, logo);
     if (comp.style === 'board') paintBoardShadow(ctx, comp);
     clearPhotoRegion(ctx, comp);
     paintInnerLinerShadow(ctx, comp);
@@ -2879,6 +3691,7 @@ function makeMeasureContext() {
  */
 export function resolveFrameAutoWidths(meta, config, logo) {
   if (!config || config.style !== 'frame' || config.frame?.kind !== 'full') return config;
+  if (config.fixed?.enabled) return config;
   if (config._frameAutoWidthsResolved === true) return config;
   const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
   if (!groups.length) return config;

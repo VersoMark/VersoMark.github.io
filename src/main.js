@@ -23,13 +23,35 @@ import {
 } from './layout-workspace.js';
 import { SAMPLES } from './samples.js';
 import {
+  FIXED_FILM_COLORS,
+  FIXED_STYLES,
+  applyFixedStyle,
+  fixedStyleById,
+  fixedStylePolicy,
+} from './fixed-styles.js';
+import {
   BRANDS,
+  BRAND_MAPPING_OPTIONS,
   LOGO_GROUPS,
   brandById,
   brandLogo,
+  detectBrand,
+  inferVendorName,
   makeBrandName,
   resolveLogo,
 } from './logos.js';
+import {
+  builtinBrandDisplayNameForSource,
+  builtinBrandMappingCount,
+  builtinModelDisplayNameForModel,
+  builtinModelDisplayNameForSource,
+  builtinModelMappingCount,
+  customModelDisplayNameForModel,
+  listBuiltinBrandMappings,
+  listBuiltinModelMappings,
+  normalizeModelMappingKey,
+  setCustomBrandMappings,
+} from './brand-mappings.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
 import {
   extraFieldId,
@@ -75,6 +97,10 @@ import {
   resolveFontFamilies,
   resolveLogoFontFamily,
   resolveOverlayInk,
+  VIEWFINDER_BUFFER_MAX,
+  VIEWFINDER_COUNTER_MAX,
+  VIEWFINDER_MODES,
+  formatViewfinderCounterDisplay,
 } from './renderer.js';
 import {
   CUSTOM_PATTERN_LIMIT,
@@ -86,6 +112,7 @@ import {
   loadUserFonts,
   loadUserLogo,
   loadUserPhotos,
+  loadBrandMappings,
   loadCustomPatternAssets,
   loadUserPresets,
   ensureBuiltInPresetsSeeded,
@@ -95,8 +122,10 @@ import {
   saveUserFont,
   saveUserLogo,
   saveUserPhoto,
+  saveBrandMapping,
   saveCustomPatternAssets,
   saveUserPreset,
+  deleteBrandMapping,
 } from './storage.js';
 import {
   buildAddFieldModalHtml,
@@ -154,6 +183,8 @@ const ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3];
 const THEME_STORAGE_KEY = 'versomark.theme';
 const THEME_PREFERENCES = ['auto', 'light', 'dark'];
 const SOURCE_REPO_URL = 'https://github.com/VersoMark/VersoMark.github.io';
+const RELEASES_URL = 'https://github.com/VersoMark/VersoMark.github.io/releases/latest';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/VersoMark/VersoMark.github.io/releases/latest';
 const CALLIGRAPHY_FONT_URLS = {
   mashan: new URL('./assets/logo-fonts/MaShanZheng-Regular.ttf', import.meta.url).href,
   longcang: new URL('./assets/logo-fonts/LongCang-Regular.ttf', import.meta.url).href,
@@ -253,10 +284,20 @@ const dom = {
   patternInput: $('#patternInput'),
   fontInput: $('#fontInput'),
   presetInput: $('#presetInput'),
+  brandMappingInput: $('#brandMappingInput'),
   imageCount: $('#imageCount'),
   imageList: $('#imageList'),
+  rail: $('.rail'),
+  railAddRow: $('#railAddRow'),
   railAdd: $('#railAdd'),
   railFolder: $('#railFolder'),
+  railManage: $('#railManage'),
+  railBulkRow: $('#railBulkRow'),
+  railSelectAll: $('#railSelectAll'),
+  railSelectAllLabel: $('#railSelectAllLabel'),
+  railBulkDelete: $('#railBulkDelete'),
+  railBulkDeleteLabel: $('#railBulkDeleteLabel'),
+  railBulkDone: $('#railBulkDone'),
   stageFile: $('#stageFile'),
   stageSample: $('#stageSample'),
   stageDims: $('#stageDims'),
@@ -301,13 +342,24 @@ const state = {
   addFieldSession: null,
   userLogo: null,
   userLogoVersion: 0,
+  appVersion: '',
+  latestAppRelease: null,
   customPatternAssets: new Map(),
   userFonts: [],
+  brandMappings: [],
+  brandMappingsReady: false,
+  brandMappingPrompt: null,
   inspectorInk: null,
   accentColors: [],
   groupLockSignature: '',
   images: [],
   selectedId: null,
+  imageMultiSelect: false,
+  fixedStyleMenuOpen: false,
+  fixedStyleMenuReturnScroll: 0,
+  inspectorScrollReturn: null,
+  styleSnapshots: {},
+  imageBulkSelection: new Set(),
   preview: null,
   previewErrorId: null,
   tauriImportLoading: false,
@@ -383,6 +435,7 @@ const exportKeepAlive = {
 let dragDepth = 0;
 let stageScaleRaf = 0;
 let layoutTransitionTimer = 0;
+let railModeTransitionTimer = 0;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -683,6 +736,7 @@ function saveConfigSoon() {
     saveTimer = 0;
     syncLayoutWorkspace(state.config);
     normalizeElementGroups(state.config);
+    rememberStyleSnapshot();
     if (!modalConfigEditIsLive() && !modalEditSessionActive()) {
       recordConfigSnapshot();
     }
@@ -695,14 +749,30 @@ function saveConfigNow() {
   saveTimer = 0;
   syncLayoutWorkspace(state.config);
   normalizeElementGroups(state.config);
+  rememberStyleSnapshot();
   recordConfigSnapshot();
   saveConfig(state.config);
+}
+
+function dataOverridesSnapshot() {
+  const overrides = {};
+  for (const item of state.images) {
+    const entry = item?.meta?.fieldDataOverrides;
+    if (!entry || typeof entry !== 'object') continue;
+    const keys = Object.keys(entry);
+    if (!keys.length) continue;
+    overrides[item.id] = JSON.parse(JSON.stringify(entry));
+  }
+  return overrides;
 }
 
 function configSnapshot() {
   syncLayoutWorkspace(state.config);
   normalizeElementGroups(state.config);
-  return JSON.stringify(state.config);
+  return JSON.stringify({
+    config: JSON.parse(JSON.stringify(state.config)),
+    fieldDataOverrides: dataOverridesSnapshot(),
+  });
 }
 
 function syncCurrentHistorySnapshot() {
@@ -761,9 +831,26 @@ function updateHistoryUi() {
 function applyHistorySnapshot() {
   const snapshot = state.history?.[state.historyIndex];
   if (!snapshot) return;
+  const parsed = JSON.parse(snapshot);
+  const nextConfig = parsed?.config && typeof parsed.config === 'object' ? parsed.config : parsed;
+  const overrides =
+    parsed?.fieldDataOverrides && typeof parsed.fieldDataOverrides === 'object'
+      ? parsed.fieldDataOverrides
+      : null;
   state.historyRestoring = true;
   try {
-    state.config = mergeConfig(JSON.parse(snapshot));
+    state.config = mergeConfig(nextConfig);
+    if (overrides) {
+      for (const item of state.images) {
+        const entry = overrides[item.id];
+        if (entry && typeof entry === 'object' && Object.keys(entry).length) {
+          item.meta = item.meta || {};
+          item.meta.fieldDataOverrides = JSON.parse(JSON.stringify(entry));
+        } else if (item?.meta?.fieldDataOverrides) {
+          delete item.meta.fieldDataOverrides;
+        }
+      }
+    }
     normalizeElementGroups(state.config);
     state.configVersion += 1;
     state.historyPending = false;
@@ -822,8 +909,94 @@ function inkForPaper(paper) {
 }
 
 function autoInkForConfig(config) {
+  if (config.paperPreset === 'blur' && Number(config.paperOverlayStrength) > 0) {
+    return readableInk(config.paperOverlayColor);
+  }
   const preset = PALETTES.find((candidate) => candidate.id === config.paperPreset);
   return preset ? preset.ink : inkForPaper(config.paperColor).ink;
+}
+
+function styleKeyForConfig(config) {
+  if (config?.style === 'frame' && config.fixed?.enabled) {
+    return `fixed:${fixedStyleById(config.fixed.styleId).id}`;
+  }
+  return ['frame', 'overlay', 'board'].includes(config?.style) ? config.style : 'frame';
+}
+
+/** Keeps the active layout's latest state for this session. */
+function rememberStyleSnapshot() {
+  if (!state.config || state.config.layoutMode !== 'single') return;
+  state.styleSnapshots[styleKeyForConfig(state.config)] = snapshotLayoutVisual(state.config);
+}
+
+/** A layout nobody has edited yet opens in its own initial form. */
+function initialStyleSnapshot(key) {
+  const config = mergeConfig(null);
+  if (key.startsWith('fixed:')) {
+    applyFixedStyle(config, key.slice('fixed:'.length));
+  } else {
+    config.style = key;
+    config.fixed = { ...(config.fixed || {}), enabled: false };
+    if (key === 'overlay' && !['top', 'bottom'].includes(config.frame.zone)) {
+      config.frame.zone = 'bottom';
+    }
+    if (key === 'board') {
+      const blur = PALETTES.find((palette) => palette.id === 'blur');
+      if (blur) {
+        config.paperPreset = 'blur';
+        config.paperColor = blur.paper;
+        if (config.inkFollowPaper !== false) config.inkColor = blur.ink;
+      }
+    }
+  }
+  normalizeElementGroups(config);
+  return snapshotLayoutVisual(config);
+}
+
+function takeFixedStyleMenuReturnScroll() {
+  const scroll = state.fixedStyleMenuReturnScroll;
+  state.fixedStyleMenuReturnScroll = 0;
+  return Number.isFinite(scroll) ? scroll : null;
+}
+
+function switchVisualStyle(targetKey) {
+  if (!state.config || state.config.layoutMode !== 'single') return false;
+  if (styleKeyForConfig(state.config) === targetKey) {
+    if (state.fixedStyleMenuOpen) {
+      state.fixedStyleMenuOpen = false;
+      const returnScroll = takeFixedStyleMenuReturnScroll();
+      if (returnScroll !== null) state.inspectorScrollReturn = returnScroll;
+      renderInspector();
+    }
+    return false;
+  }
+  const returnScroll = state.fixedStyleMenuOpen
+    ? takeFixedStyleMenuReturnScroll()
+    : null;
+  rememberStyleSnapshot();
+  const saved = state.styleSnapshots[targetKey];
+  const snapshot = saved ? JSON.parse(JSON.stringify(saved)) : initialStyleSnapshot(targetKey);
+  const previousFixedId = fixedStyleById(state.config.fixed?.styleId).id;
+  const next = mergeConfig({ ...state.config, ...snapshot });
+  if (targetKey.startsWith('fixed:')) {
+    const styleId = fixedStyleById(targetKey.slice('fixed:'.length)).id;
+    next.style = 'frame';
+    next.fixed = { ...(next.fixed || {}), enabled: true, styleId };
+  } else {
+    next.style = targetKey;
+    next.fixed = { ...(next.fixed || {}), enabled: false, styleId: previousFixedId };
+  }
+  normalizeElementGroups(next);
+  state.config = next;
+  syncLayoutWorkspace(state.config);
+  state.styleSnapshots[targetKey] = snapshotLayoutVisual(state.config);
+  state.fixedStyleMenuOpen = false;
+  if (returnScroll !== null) state.inspectorScrollReturn = returnScroll;
+  state.boardSwitchBackup = null;
+  state.drag = null;
+  state.mobileTab = 'layout';
+  touchConfig({ rerender: true });
+  return true;
 }
 
 function setConfigPath(target, path, value) {
@@ -1237,7 +1410,31 @@ function loadCachedImage(url, cacheKey) {
   return promise;
 }
 
-function resolveLogoRef(meta, config) {
+function effectiveLogoPaperColor(config) {
+  // A blur paper with an overlay is visually the overlay colour, not the
+  // original blurred-paper base. Auto text ink already follows that colour;
+  // the automatic image wordmark must follow it too.
+  if (
+    config.style === 'frame' &&
+    config.paperPreset === 'blur' &&
+    Number(config.paperOverlayStrength) > 0
+  ) {
+    return normalizeHex(
+      config.paperOverlayColor,
+      config.paperColor || '#FFFFFF',
+    );
+  }
+  return config.paperColor;
+}
+
+function resolveLogoRef(meta, config, lightOverride = null) {
+  if (
+    config.fixed?.enabled === true &&
+    config.fixed.styleId === 'viewfinder'
+  ) {
+    return null;
+  }
+  const logoPaperColor = effectiveLogoPaperColor(config);
   if (config.logo?.mode === 'text') {
     const text = String(
       config.logo.autoMake === true ? makeBrandName(meta?.make) : config.logo.text || '',
@@ -1263,28 +1460,37 @@ function resolveLogoRef(meta, config) {
       label: text,
       aspect: null,
       key: `text:${text}:${config.logo.font || 'mashan'}`,
-      paper: config.paperColor,
+      paper: logoPaperColor,
       overlay: config.style === 'overlay',
+      lightPaper: isLightColor(logoPaperColor),
     };
   }
   // On paper the wordmark follows paper brightness. On an overlay it follows
   // the tone of the text itself: light ink gets the white wordmark, dark ink
   // gets the black/color wordmark.
   const useLightWordmark =
-    config.style === 'overlay' || config.style === 'board'
-      ? !isLightColor(config.inkColor)
-      : isLightColor(config.paperColor);
+    typeof lightOverride === 'boolean'
+      ? lightOverride
+      : config.style === 'overlay' || config.style === 'board'
+        ? !isLightColor(config.inkColor)
+        : isLightColor(logoPaperColor);
   const resolved = resolveLogo(config.logo, meta, useLightWordmark, state.userLogo);
   if (!resolved) return null;
   if (resolved.source === 'upload' && state.userLogo?.previewUrl) {
     return {
       ...resolved,
       url: state.userLogo.previewUrl,
-      paper: config.paperColor,
+      paper: logoPaperColor,
       overlay: config.style === 'overlay',
+      lightPaper: useLightWordmark,
     };
   }
-  return { ...resolved, paper: config.paperColor, overlay: config.style === 'overlay' };
+  return {
+    ...resolved,
+    paper: logoPaperColor,
+    overlay: config.style === 'overlay',
+    lightPaper: useLightWordmark,
+  };
 }
 
 /**
@@ -1330,13 +1536,8 @@ async function ensureLogoFontLoaded(fontId, sampleText = '') {
   }
 }
 
-async function loadLogoAsset(meta, config) {
-  const ref = resolveLogoRef(meta, config);
-  if (!ref) return null;
-  if (ref.type === 'text') {
-    await ensureLogoFontLoaded(ref.fontId, ref.text);
-    return ref;
-  }
+async function attachLogoImage(ref) {
+  if (!ref || ref.type === 'text') return ref;
   const cacheKey =
     ref.source === 'upload'
       ? `upload:${state.userLogoVersion}:${ref.aspect}:${ref.label}`
@@ -1347,6 +1548,47 @@ async function loadLogoAsset(meta, config) {
   } catch {
     return null;
   }
+}
+
+function needsBorderLogoVariants(config) {
+  return (
+    config.style === 'frame' &&
+    config.frame?.kind === 'full' &&
+    (config.frame?.borderColorMode === 'info' ||
+      config.frame?.borderColorMode === 'all')
+  );
+}
+
+async function loadLogoAsset(meta, config) {
+  const ref = resolveLogoRef(meta, config);
+  if (!ref) return null;
+  if (ref.type === 'text') {
+    await ensureLogoFontLoaded(ref.fontId, ref.text);
+    return ref;
+  }
+  const primary = await attachLogoImage(ref);
+  if (!primary) return null;
+  // Separated border colours can put the same wordmark on different
+  // backgrounds. Keep both automatic black/white variants so the renderer can
+  // choose per border side without reloading the artwork for every group.
+  if (
+    !needsBorderLogoVariants(config) ||
+    primary.source === 'upload' ||
+    typeof primary.lightPaper !== 'boolean'
+  ) {
+    return primary;
+  }
+  const alternateRef = resolveLogoRef(meta, config, !primary.lightPaper);
+  if (!alternateRef || alternateRef.type === 'text') return primary;
+  if (alternateRef.key === primary.key) return primary;
+  const alternate = await attachLogoImage(alternateRef);
+  if (!alternate) return primary;
+  const primaryVariant = { ...primary };
+  const alternateVariant = { ...alternate };
+  primary.variants = primary.lightPaper
+    ? { onLight: primaryVariant, onDark: alternateVariant }
+    : { onLight: alternateVariant, onDark: primaryVariant };
+  return primary;
 }
 
 /**
@@ -1988,6 +2230,7 @@ function renderRail() {
   dom.imageList.innerHTML = state.images
     .map((item, index) => {
       const selected = item.id === state.selectedId;
+      const bulkSelected = state.imageBulkSelection.has(item.id);
       const statusClass =
         item.status === 'loading' ? ' is-loading' : item.status === 'error' ? ' is-error' : '';
       const thumbSrc = item.kind === 'video' ? item.previewUrl : item.url;
@@ -2020,6 +2263,11 @@ function renderRail() {
 
       return `
         <div class="image-item${selected ? ' is-selected' : ''}${statusClass}" role="listitem" data-id="${esc(item.id)}">
+          ${
+            state.imageMultiSelect
+              ? `<button type="button" class="image-bulk-toggle" data-action="toggle-image-select" data-id="${esc(item.id)}" aria-pressed="${bulkSelected}" aria-label="${bulkSelected ? '取消选择' : '选择'} ${esc(item.name)}" title="${bulkSelected ? '取消选择' : '选择'}">${icon('check', 11)}</button>`
+              : ''
+          }
           <button type="button" class="image-main" data-action="select-image" data-id="${esc(item.id)}" aria-pressed="${selected}" aria-label="选择 ${esc(item.name)}${item.isSample ? '（示例照片）' : ''}" title="${esc(item.name)}">
             ${thumb}
             <span class="image-info">
@@ -2034,6 +2282,7 @@ function renderRail() {
     })
     .join('');
   dom.imageCount.setAttribute('aria-label', `共 ${state.images.length} 个素材`);
+  syncRailBulkUi();
 }
 
 function syncStageVisibility() {
@@ -2092,7 +2341,13 @@ function syncDragUi() {
   // before a touch starts, otherwise the browser claims the gesture and fires
   // pointercancel after the first movement.
   const item = getSelected();
-  const canDrag = Boolean(item && item.status === 'ready' && !state.compare && !state.exporting);
+  const canDrag = Boolean(
+    item &&
+    item.status === 'ready' &&
+    !state.compare &&
+    !state.exporting &&
+    !(state.config.style === 'frame' && state.config.fixed?.enabled),
+  );
   dom.stageViewport.classList.toggle('is-group-draggable', canDrag);
   dom.stageViewport.classList.remove('is-dragging-mode');
 }
@@ -2400,6 +2655,11 @@ function ensureHevcSupportDetected() {
     });
 }
 
+function resetInspectorScrollPosition() {
+  const scroller = dom.inspectorContent?.querySelector('.inspector-scroll');
+  if (scroller) scroller.scrollTop = 0;
+}
+
 function renderInspector() {
   if (state.previewRangeDragging) {
     state.previewSliderRefreshDeferred = true;
@@ -2429,8 +2689,30 @@ function renderInspector() {
   const layoutUiKey = multiOverview ? 'overview' : multiEditing ? 'edit' : 'single';
   const previousLayoutUiKey = state.inspectorLayoutUiKey || null;
   if (multiOverview) state.mobileTab = 'layout';
+  if (
+    state.config.style === 'frame' &&
+    state.config.fixed?.enabled &&
+    (state.mobileTab === 'position' || state.mobileTab === 'type')
+  ) {
+    state.mobileTab = 'layout';
+  }
+  if (
+    state.fixedStyleMenuOpen &&
+    !(state.config.style === 'frame' && state.config.fixed?.enabled)
+  ) {
+    state.fixedStyleMenuOpen = false;
+  }
   const previousScroller = dom.inspectorContent.querySelector('.inspector-scroll');
-  const scrollTop = previousScroller ? previousScroller.scrollTop : 0;
+  const requestedScroll = Number.isFinite(state.inspectorScrollReturn)
+    ? Math.max(0, state.inspectorScrollReturn)
+    : null;
+  const scrollTop =
+    requestedScroll !== null
+      ? requestedScroll
+      : previousScroller
+        ? previousScroller.scrollTop
+        : 0;
+  state.inspectorScrollReturn = null;
   const effectiveInk = displayOverlayInk();
   const previewGroupLayouts = currentPreviewGroupLayouts();
   const previewComp =
@@ -2455,6 +2737,7 @@ function renderInspector() {
     groupLayouts: previewGroupLayouts,
     previewComp,
     mobileTab: state.mobileTab,
+    fixedStyleMenuOpen: state.fixedStyleMenuOpen,
   });
   syncPercentSliderStates();
   dom.inspectorContent.classList.toggle('is-layout-overview', multiOverview);
@@ -2493,7 +2776,7 @@ function renderInspector() {
 
 function applyMobileTab() {
   const tabs = Array.from(dom.inspectorContent.querySelectorAll('.mobile-tab'));
-  const valid = new Set(['layout', 'logo', 'elements', 'position', 'type', 'output']);
+  const valid = new Set(tabs.map((tab) => tab.dataset.value));
   if (!valid.has(state.mobileTab)) state.mobileTab = 'layout';
   tabs.forEach((tab) => {
     const active = tab.dataset.value === state.mobileTab;
@@ -2556,6 +2839,88 @@ function schedulePreviewIfReady() {
   });
 }
 
+let previewRecoveryTimer = 0;
+let previewRenderRetries = 0;
+
+function previewCanvasIsLost(canvas = dom.previewCanvas) {
+  if (!canvas) return false;
+  try {
+    const context = canvas.getContext('2d');
+    return typeof context?.isContextLost === 'function' && context.isContextLost();
+  } catch {
+    return true;
+  }
+}
+
+function attachPreviewCanvasEvents(canvas) {
+  if (!canvas) return;
+  canvas.addEventListener('pointerdown', handleDragStart);
+  canvas.addEventListener('pointerdown', handleCanvasTouchTapStart);
+  canvas.addEventListener('dblclick', handleCanvasDoubleClick);
+  canvas.addEventListener('contextlost', handlePreviewContextLost);
+  canvas.addEventListener('contextrestored', handlePreviewContextRestored);
+}
+
+function replacePreviewCanvas() {
+  const previous = dom.previewCanvas;
+  if (!previous || !previous.isConnected) return false;
+  const canvas = document.createElement('canvas');
+  // Keep the same id, aria-label and inline size before the first redraw so
+  // the stage does not jump while the fresh backing store is painted.
+  for (const attribute of previous.attributes) {
+    canvas.setAttribute(attribute.name, attribute.value);
+  }
+  canvas.width = Math.max(1, previous.width);
+  canvas.height = Math.max(1, previous.height);
+  previous.replaceWith(canvas);
+  dom.previewCanvas = canvas;
+  state.drag = null;
+  state.pan = null;
+  dom.stageViewport?.classList.remove('is-drag-active', 'is-pan-active');
+  attachPreviewCanvasEvents(canvas);
+  return true;
+}
+
+function handlePreviewContextLost(event) {
+  if (event?.cancelable) event.preventDefault();
+  schedulePreviewRecovery('context-lost');
+}
+
+function handlePreviewContextRestored() {
+  schedulePreviewRecovery('context-restored');
+}
+
+/**
+ * The browser may drop GPU-backed canvas contents (or even the 2D context)
+ * while a tab/app is in the background. Rebuild a lost canvas, reload the
+ * decoded source, then paint the current preview again on resume.
+ */
+function schedulePreviewRecovery(reason = 'resume', delay = 120) {
+  if (typeof window === 'undefined') return;
+  window.clearTimeout(previewRecoveryTimer);
+  previewRecoveryTimer = window.setTimeout(() => {
+    previewRecoveryTimer = 0;
+    if (state.exporting) {
+      if (document.visibilityState === 'hidden') return;
+      schedulePreviewRecovery(reason, 400);
+      return;
+    }
+    const item = getSelected();
+    if (!item || item.status !== 'ready') return;
+    if (previewCanvasIsLost() && !replacePreviewCanvas()) {
+      schedulePreviewRecovery(reason, 400);
+      return;
+    }
+    // Drop the cached bitmap instead of trusting it after a suspend. This
+    // also recovers when the browser evicted the decoded image while hidden.
+    invalidatePreview();
+    closeDecoded();
+    state.previewErrorId = null;
+    previewRenderRetries = 0;
+    schedulePreviewIfReady();
+  }, Math.max(0, Number(delay) || 0));
+}
+
 function handlePreviewRangePointerDown(event) {
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || target.type !== 'range') return;
@@ -2602,7 +2967,15 @@ async function renderPreviewNow() {
   let logo = null;
   let renderConfig = state.config;
   let multiLayers = null;
+  let splitAccents = null;
   if (!compare) {
+    if (
+      state.config.style === 'frame' &&
+      state.config.fixed?.enabled &&
+      state.config.fixed.styleId === 'duotone'
+    ) {
+      splitAccents = deriveAccentPalette(decoded.drawable);
+    }
     if (state.config.layoutMode === 'multi') {
       multiLayers = await prepareMultiRenderLayers(
         decoded.drawable,
@@ -2626,6 +2999,14 @@ async function renderPreviewNow() {
   }
 
   try {
+    if (previewCanvasIsLost()) {
+      replacePreviewCanvas();
+      if (previewCanvasIsLost()) {
+        previewRenderRetries += 1;
+        if (previewRenderRetries <= 2) schedulePreviewIfReady();
+        return;
+      }
+    }
     const info = multiLayers
       ? renderMultiPreviewCanvas(
           dom.previewCanvas,
@@ -2644,7 +3025,11 @@ async function renderPreviewNow() {
         );
     if (!isCurrent()) return;
     const nextAccentColors =
-      Array.isArray(info.accentColors) && info.accentColors.length ? info.accentColors : null;
+      Array.isArray(splitAccents) && splitAccents.length
+        ? splitAccents
+        : Array.isArray(info.accentColors) && info.accentColors.length
+          ? info.accentColors
+          : null;
     const accentChanged = Boolean(
       nextAccentColors &&
         nextAccentColors.join('|') !== (state.accentColors || []).join('|'),
@@ -2652,6 +3037,7 @@ async function renderPreviewNow() {
     if (nextAccentColors) state.accentColors = nextAccentColors;
     state.preview = { ...info, itemId };
     state.previewErrorId = null;
+    previewRenderRetries = 0;
     const lockSignatureChanged =
       frameGroupLockSignature(info.layout?.groups) !== state.groupLockSignature;
     syncStageVisibility();
@@ -2663,6 +3049,10 @@ async function renderPreviewNow() {
       (state.config.style === 'overlay' && state.inspectorInk !== renderConfig.inkColor) ||
       ((state.config.style === 'frame' || state.config.style === 'board') &&
         state.config.paperPreset === 'auto' &&
+        accentChanged) ||
+      (state.config.style === 'frame' &&
+        state.config.fixed?.enabled &&
+        state.config.fixed.styleId === 'duotone' &&
         accentChanged) ||
       lockSignatureChanged;
     if (needsInspectorRefresh) {
@@ -2676,6 +3066,14 @@ async function renderPreviewNow() {
     }
   } catch (error) {
     if (!isCurrent()) return;
+    if (previewCanvasIsLost() && previewRenderRetries < 2) {
+      previewRenderRetries += 1;
+      replacePreviewCanvas();
+      state.previewErrorId = null;
+      schedulePreviewIfReady();
+      return;
+    }
+    previewRenderRetries = 0;
     console.error('无法渲染水印预览', error);
     state.previewErrorId = itemId;
     state.preview = null;
@@ -3014,6 +3412,17 @@ function animateRemovedImageRow(row) {
     background && background !== 'rgba(0, 0, 0, 0)'
       ? background
       : fallbackBackground;
+  const list = row.closest('.image-list');
+  if (list) {
+    const viewport = list.getBoundingClientRect();
+    ghost.style.clipPath = `inset(${Math.max(0, viewport.top - rect.top)}px ${Math.max(
+      0,
+      rect.right - viewport.right,
+    )}px ${Math.max(0, rect.bottom - viewport.bottom)}px ${Math.max(
+      0,
+      viewport.left - rect.left,
+    )}px)`;
+  }
   document.body.appendChild(ghost);
   ghost.animate(
     [
@@ -3026,32 +3435,148 @@ function animateRemovedImageRow(row) {
   return true;
 }
 
-function removeImage(id) {
+function imageHasUniqueSettings(item) {
+  const overrides = item?.meta?.fieldDataOverrides;
+  return Boolean(overrides && typeof overrides === 'object' && Object.keys(overrides).length);
+}
+
+function syncRailBulkUi() {
+  const validIds = new Set(state.images.map((item) => item.id));
+  for (const id of [...state.imageBulkSelection]) {
+    if (!validIds.has(id)) state.imageBulkSelection.delete(id);
+  }
+  const selectedCount = state.imageBulkSelection.size;
+  const allSelected = state.images.length > 0 && selectedCount === state.images.length;
+  if (dom.imageList) dom.imageList.classList.toggle('is-managing', state.imageMultiSelect);
+  if (dom.railAddRow && dom.railAddRow.hidden !== state.imageMultiSelect) {
+    dom.railAddRow.hidden = state.imageMultiSelect;
+  }
+  if (dom.railBulkRow && dom.railBulkRow.hidden !== !state.imageMultiSelect) {
+    dom.railBulkRow.hidden = !state.imageMultiSelect;
+  }
+  if (dom.railManage) dom.railManage.disabled = state.images.length === 0;
+  if (dom.railSelectAll) {
+    dom.railSelectAll.disabled = state.images.length === 0;
+    dom.railSelectAll.setAttribute('aria-pressed', String(allSelected));
+  }
+  if (dom.railSelectAllLabel) {
+    dom.railSelectAllLabel.textContent = allSelected ? '取消全选' : '全选';
+  }
+  if (dom.railBulkDelete) {
+    dom.railBulkDelete.disabled = selectedCount === 0;
+    dom.railBulkDelete.setAttribute(
+      'title',
+      selectedCount ? `清除所选素材 (${selectedCount})` : '清除所选素材',
+    );
+  }
+  if (dom.railBulkDeleteLabel) {
+    dom.railBulkDeleteLabel.textContent = selectedCount ? `清除 ${selectedCount}` : '清除';
+  }
+}
+
+function animateRailModeSwitch() {
+  if (!dom.rail) return;
+  dom.rail.classList.remove('is-mode-switching');
+  window.clearTimeout(railModeTransitionTimer);
+  window.requestAnimationFrame(() => {
+    dom.rail?.classList.add('is-mode-switching');
+    railModeTransitionTimer = window.setTimeout(() => {
+      dom.rail?.classList.remove('is-mode-switching');
+    }, 280);
+  });
+}
+
+function setImageMultiSelect(active) {
+  const next = active === true;
+  if (state.imageMultiSelect === next) {
+    if (!next) state.imageBulkSelection.clear();
+    renderRail();
+    return;
+  }
+  state.imageMultiSelect = next;
+  state.imageBulkSelection.clear();
+  renderRail();
+  animateRailModeSwitch();
+}
+
+function toggleImageBulkSelection(id) {
+  if (!state.imageMultiSelect) return;
+  if (!state.images.some((item) => item.id === id)) return;
+  if (state.imageBulkSelection.has(id)) state.imageBulkSelection.delete(id);
+  else state.imageBulkSelection.add(id);
+  renderRail();
+}
+
+function toggleSelectAllImages() {
+  if (!state.imageMultiSelect) return;
+  const allSelected =
+    state.images.length > 0 &&
+    state.images.every((item) => state.imageBulkSelection.has(item.id));
+  state.imageBulkSelection.clear();
+  if (!allSelected) {
+    for (const item of state.images) state.imageBulkSelection.add(item.id);
+  }
+  renderRail();
+}
+
+function requestRemoveImages(ids) {
   if (state.exporting) return;
-  const index = state.images.findIndex((item) => item.id === id);
-  if (index < 0) return;
-  const item = state.images[index];
-  const wasSelected = state.selectedId === id;
-  const animateRemoval = state.images.length > 1 && !prefersReducedMotion();
+  const wanted = new Set(Array.isArray(ids) ? ids : [ids]);
+  const items = state.images.filter((item) => wanted.has(item.id));
+  if (!items.length) return;
+  const uniqueCount = items.filter(imageHasUniqueSettings).length;
+  if (uniqueCount > 0) {
+    const single = items.length === 1;
+    openDeleteConfirmModal({
+      title: single ? '关闭这张图片？' : '关闭所选图片？',
+      message: single
+        ? `图片「${items[0].name}」包含仅对当前照片生效的字段数据改写，关闭后会一并移除。`
+        : `所选的 ${items.length} 张图片中有 ${uniqueCount} 张包含仅对当前照片生效的字段数据改写，关闭后会一并移除。`,
+      confirmLabel: '关闭',
+      note: '关闭后无法恢复。',
+      onConfirm: () => removeImages(items.map((item) => item.id)),
+    });
+    return;
+  }
+  removeImages(items.map((item) => item.id));
+}
+
+function removeImages(ids) {
+  if (state.exporting) return;
+  const idSet = new Set(Array.isArray(ids) ? ids : [ids]);
+  if (!idSet.size) return;
+  const removed = state.images.filter((item) => idSet.has(item.id));
+  if (!removed.length) return;
+  const firstRemovedIndex = Math.min(
+    ...state.images.map((item, index) => (idSet.has(item.id) ? index : Number.POSITIVE_INFINITY)),
+  );
+  const remaining = state.images.filter((item) => !idSet.has(item.id));
+  const selectedRemoved = idSet.has(state.selectedId);
+  const animateRemoval =
+    removed.length === 1 && remaining.length > 0 && !prefersReducedMotion();
   const positions = animateRemoval ? captureRailPositions() : null;
   const ghosted = animateRemoval
-    ? animateRemovedImageRow(imageRowById(id))
+    ? animateRemovedImageRow(imageRowById(removed[0].id))
     : false;
   const revokeItemUrls = () => {
-    safeRevokeUrl(item.url);
-    safeRevokeUrl(item.previewUrl);
+    for (const item of removed) {
+      safeRevokeUrl(item.url);
+      safeRevokeUrl(item.previewUrl);
+    }
   };
-  if (ghosted) {
-    window.setTimeout(revokeItemUrls, 220);
-  } else {
-    revokeItemUrls();
+  if (ghosted) window.setTimeout(revokeItemUrls, 220);
+  else revokeItemUrls();
+
+  state.queue = state.queue.filter((queued) => !idSet.has(queued.id));
+  state.images = remaining;
+  for (const item of removed) {
+    if (!item.isSample) void deleteUserPhoto(item.id);
+    state.imageBulkSelection.delete(item.id);
   }
 
-  state.queue = state.queue.filter((queued) => queued !== item);
-  state.images.splice(index, 1);
-  if (!item.isSample) void deleteUserPhoto(item.id);
-
   if (!state.images.length) {
+    state.imageMultiSelect = false;
+    state.imageBulkSelection.clear();
     invalidatePreview();
     closeDecoded();
     state.selectedId = null;
@@ -3069,9 +3594,9 @@ function removeImage(id) {
   }
 
   let selectionChanged = false;
-  if (wasSelected) {
-    const next =
-      state.images[index] || state.images[index - 1] || state.images[0] || null;
+  if (selectedRemoved) {
+    const nextIndex = Math.max(0, Math.min(firstRemovedIndex, state.images.length - 1));
+    const next = state.images[nextIndex] || state.images[0] || null;
     if (next) {
       setSelectionState(next.id);
       selectionChanged = true;
@@ -3079,7 +3604,7 @@ function removeImage(id) {
   }
 
   renderRail();
-  animateRailReorder(positions);
+  if (positions) animateRailReorder(positions);
   renderStageChrome();
   if (selectionChanged) renderInspector();
   renderExportControls();
@@ -3205,11 +3730,14 @@ function restoreLogo() {
     showToast('品牌标识已在其他版式中显示', 'info', 2600);
     return;
   }
+  const fixed = state.config.fixed?.enabled === true;
   mutateConfig(
     (config) => {
-      let mode = config.logo.prevMode || 'auto';
-      if (!['auto', 'library', 'upload', 'text'].includes(mode)) mode = 'auto';
-      if (mode === 'upload' && !state.userLogo) mode = 'auto';
+      let mode = fixed ? 'text' : config.logo.prevMode || 'auto';
+      if (!fixed) {
+        if (!['auto', 'library', 'upload', 'text'].includes(mode)) mode = 'auto';
+        if (mode === 'upload' && !state.userLogo) mode = 'auto';
+      }
       config.logo.mode = mode;
       config.logo.prevMode = mode;
       ensureLibraryBrand(config);
@@ -3231,6 +3759,10 @@ function toggleLogoElement() {
   } else {
     if (isLogoUsedElsewhere()) {
       showToast('品牌标识已在其他版式中显示', 'info', 2600);
+      return;
+    }
+    if (state.config.fixed?.enabled) {
+      changeLogoMode('text');
       return;
     }
     restoreLogo();
@@ -3311,6 +3843,7 @@ function openFieldStyleModal(key, { replace = false } = {}) {
     dateShowDate: key === 'date' ? state.config.dateShowDate !== false : null,
     dateShowTime: key === 'date' ? state.config.dateShowTime === true : null,
     modelBrandAuto: key === 'model' ? state.config.modelBrandAuto === true : null,
+    dataOnly: state.config.style === 'frame' && state.config.fixed?.enabled === true,
   });
   if (replace && state.modal?.type === 'field-style') {
     replaceTopModal(html, { type: 'field-style', key });
@@ -3701,6 +4234,11 @@ const COLOR_PICKER_LABELS = {
   'logo-text': '文字标识颜色',
   'frame-inner': '内衬线颜色',
   'frame-outer': '外衬线颜色',
+  'frame-info': '信息侧边框颜色',
+  'frame-side': '单边边框颜色',
+  'blur-overlay': '虚化底色叠加颜色',
+  'fixed-split-left': '左侧色块颜色',
+  'fixed-split-right': '右侧色块颜色',
   field: '字段颜色',
   separator: '分隔符颜色',
   affix: '前后缀颜色',
@@ -3711,6 +4249,34 @@ function updateColorSwatchButton(button, color) {
   const hex = normalizeHex(color, '#000000').toUpperCase();
   button.dataset.colorCurrent = hex;
   button.style.setProperty('--swatch-color', hex);
+}
+
+function syncAutoInkUi() {
+  const swatch = dom.inspectorContent.querySelector('#fontColorInput');
+  if (swatch) updateColorSwatchButton(swatch, state.config.inkColor);
+  const code = dom.inspectorContent.querySelector('.font-color-row code');
+  if (code) code.textContent = state.config.inkColor;
+}
+
+function applyFixedSplitColor(config, side, value) {
+  const color = normalizeHex(value, side === 'left' ? '#B85C3B' : '#F4EFE4').toUpperCase();
+  if (side === 'left') {
+    config.frame.infoColor = color;
+    config.inkColor = readableInk(color).toUpperCase();
+    return;
+  }
+  if (side !== 'right') return;
+  config.paperPreset = 'custom';
+  config.paperColor = color;
+  const ink = readableInk(color).toUpperCase();
+  config.fieldStyles = config.fieldStyles || {};
+  for (const key of ['focal', 'aperture', 'shutter', 'iso', 'date', 'custom:custom-1']) {
+    config.fieldStyles[key] = {
+      ...(config.fieldStyles[key] || {}),
+      colorFollow: false,
+      color: ink,
+    };
+  }
 }
 
 function applyColorTarget(target, key, color, opener, affixSide = null) {
@@ -3770,6 +4336,22 @@ function applyColorTarget(target, key, color, opener, affixSide = null) {
     config.frame.innerLinerColor = hex;
   } else if (target === 'frame-outer') {
     config.frame.outerLinerColor = hex;
+  } else if (target === 'frame-info') {
+    config.frame.infoColor = hex;
+  } else if (target === 'frame-side') {
+    const side = opener?.dataset.colorSide;
+    if (!['top', 'right', 'bottom', 'left'].includes(side)) return;
+    config.frame.sideColors = { ...(config.frame.sideColors || {}), [side]: hex };
+  } else if (target === 'blur-overlay') {
+    config.paperOverlayColor = hex;
+    if (config.inkFollowPaper !== false) {
+      config.inkColor = autoInkForConfig(config);
+      syncAutoInkUi();
+    }
+  } else if (target === 'fixed-split-left') {
+    applyFixedSplitColor(config, 'left', hex);
+  } else if (target === 'fixed-split-right') {
+    applyFixedSplitColor(config, 'right', hex);
   } else {
     return;
   }
@@ -5506,6 +6088,10 @@ function addLayoutFromStyle(style) {
       : state.config.singleLayout || state.config,
   );
   template.style = style;
+  template.fixed = {
+    enabled: false,
+    styleId: template.fixed?.styleId || 'film',
+  };
   template.nestedShadow = false;
   template.nestedShadowStrength = 55;
   if (list.length) clearLayoutFields(template);
@@ -5677,54 +6263,163 @@ function handleInspectorClick(event) {
       openBreakStyleModal(target.dataset.groupId, target.dataset.value);
       break;
     case 'style':
-      if (value === 'frame' || value === 'overlay' || value === 'board') {
-        const previousStyle = state.config.style;
-        if (value === previousStyle) break;
-        const enteringBoard = value === 'board';
-        const leavingBoard = previousStyle === 'board';
-        const before = state.config;
-        if (enteringBoard) {
-          state.boardSwitchBackup = {
-            paperPreset: before.paperPreset,
-            paperColor: before.paperColor,
-            inkColor: before.inkColor,
-          };
-        }
-        mutateConfig((config) => {
-          config.style = value;
-          if (value === 'overlay' && !['top', 'bottom'].includes(config.frame.zone)) {
-            config.frame.zone = 'bottom';
-          }
-          if (enteringBoard && state.boardSwitchBackup) {
-            const backup = state.boardSwitchBackup;
-            // First-time board users get a blurred backdrop; their custom paper
-            // choice is kept, and group positions remain independently controlled.
-            if (backup.paperPreset === 'ivory') {
-              const blur = PALETTES.find((palette) => palette.id === 'blur');
-              config.paperPreset = 'blur';
-              config.paperColor = blur?.paper || '#2F3531';
-              if (config.inkFollowPaper !== false) {
-                config.inkColor = blur?.ink || '#F7F1E6';
-              }
-            }
-          }
-          if (leavingBoard && state.boardSwitchBackup) {
-            const backup = state.boardSwitchBackup;
-            if (
-              backup.paperPreset === 'ivory' &&
-              config.paperPreset === 'blur' &&
-              config.paperColor === '#2F3531' &&
-              (config.inkFollowPaper === false || config.inkColor === '#F7F1E6')
-            ) {
-              config.paperPreset = backup.paperPreset;
-              config.paperColor = backup.paperColor;
-              if (config.inkFollowPaper !== false) config.inkColor = backup.inkColor;
-            }
-          }
-        }, { rerender: true });
-        if (leavingBoard) state.boardSwitchBackup = null;
+      if (value === 'fixed') {
+        const styleId = fixedStyleById(state.config.fixed?.styleId).id;
+        switchVisualStyle(`fixed:${styleId}`);
+      } else if (value === 'frame' || value === 'overlay' || value === 'board') {
+        switchVisualStyle(value);
       }
       break;
+    case 'fixed-style-select':
+      if (FIXED_STYLES.some((style) => style.id === value)) {
+        switchVisualStyle(`fixed:${value}`);
+      }
+      break;
+    case 'open-fixed-style-menu':
+      if (state.config.style !== 'frame' || !state.config.fixed?.enabled) break;
+      {
+        const scroller = dom.inspectorContent?.querySelector('.inspector-scroll');
+        state.fixedStyleMenuReturnScroll = scroller ? scroller.scrollTop : 0;
+      }
+      state.inspectorScrollReturn = null;
+      state.fixedStyleMenuOpen = true;
+      state.mobileTab = 'layout';
+      resetInspectorScrollPosition();
+      renderInspector();
+      // The film preview uses the bundled dot-matrix face even when the
+      // current style is the split-colour layout.
+      void ensureLogoFontLoaded('ark-pixel-12px-monospaced', 'SONY A1').then(() => {
+        if (state.fixedStyleMenuOpen) renderInspector();
+      });
+      break;
+    case 'close-fixed-style-menu':
+      state.fixedStyleMenuOpen = false;
+      {
+        const returnScroll = takeFixedStyleMenuReturnScroll();
+        if (returnScroll !== null) state.inspectorScrollReturn = returnScroll;
+      }
+      renderInspector();
+      break;
+    case 'fixed-film-color': {
+      const preset = FIXED_FILM_COLORS.find((entry) => entry.id === value);
+      if (
+        !preset ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'film'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        config.paperPreset = 'custom';
+        config.paperColor = preset.paper;
+        config.inkColor = preset.ink;
+        config.inkFollowPaper = false;
+      }, { rerender: true });
+      break;
+    }
+    case 'fixed-split-color': {
+      const side = target.dataset.side === 'left' ? 'left' : 'right';
+      const color = target.dataset.color || '';
+      if (
+        !color ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'duotone'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        applyFixedSplitColor(config, side, color);
+      }, { rerender: true });
+      break;
+    }
+    case 'viewfinder-aspect': {
+      if (
+        !['auto', '3:2', '4:3'].includes(value) ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'viewfinder'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        config.viewfinder = { ...(config.viewfinder || {}), aspect: value };
+      }, { rerender: true });
+      break;
+    }
+    case 'viewfinder-counter-mode': {
+      if (
+        !['remaining', 'buffer'].includes(value) ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'viewfinder'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        const viewfinder = config.viewfinder || {};
+        config.viewfinder = {
+          ...viewfinder,
+          buffer: viewfinder.buffer ?? 11,
+          counterMode: value,
+        };
+      }, { rerender: true });
+      break;
+    }
+    case 'viewfinder-iso-label': {
+      if (
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'viewfinder'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        config.fieldAffixes = config.fieldAffixes || {};
+        config.fieldAffixes.iso = {
+          ...(config.fieldAffixes.iso || {}),
+          prefix: value === 'auto' ? 'ISO AUTO ' : 'ISO ',
+        };
+      }, { rerender: true });
+      break;
+    }
+    case 'viewfinder-mode': {
+      if (
+        !VIEWFINDER_MODES.includes(value) ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'viewfinder'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        const texts = Array.isArray(config.customTexts) ? config.customTexts : [];
+        const entry = texts.find((candidate) => candidate?.id === 'custom-1');
+        if (entry) {
+          entry.text = value;
+          entry.enabled = true;
+        } else {
+          config.customTexts = [...texts, { id: 'custom-1', text: value, enabled: true }];
+        }
+      }, { rerender: true });
+      break;
+    }
+    case 'frame-color-blur': {
+      const side = value;
+      mutateConfig((config) => {
+        const fallback = config.paperColor || '#F3EEE4';
+        if (side === 'info') {
+          config.frame.infoColor = config.frame.infoColor === 'blur' ? fallback : 'blur';
+          return;
+        }
+        if (!['top', 'right', 'bottom', 'left'].includes(side)) return;
+        config.frame.sideColors = { ...(config.frame.sideColors || {}) };
+        const current = config.frame.sideColors[side];
+        config.frame.sideColors[side] = current === 'blur' ? fallback : 'blur';
+      }, { rerender: true });
+      break;
+    }
     case 'frame-kind':
       if (value === 'full' || value === 'single') {
         mutateConfig((config) => {
@@ -5743,6 +6438,23 @@ function handleInspectorClick(event) {
       if (value === 'equal' || value === 'opposite' || value === 'weighted') {
         mutateConfig((config) => {
           config.frame.fullMode = value;
+        }, { rerender: true });
+      }
+      break;
+    case 'frame-color-mode':
+      if (value === 'uniform' || value === 'info' || value === 'all') {
+        mutateConfig((config) => {
+          config.frame.borderColorMode = value;
+          const fallback = config.paperColor || '#F3EEE4';
+          if (value === 'info' && !config.frame.infoColor) {
+            config.frame.infoColor = fallback;
+          }
+          if (value === 'all') {
+            config.frame.sideColors = { ...(config.frame.sideColors || {}) };
+            for (const side of ['top', 'right', 'bottom', 'left']) {
+              if (!config.frame.sideColors[side]) config.frame.sideColors[side] = fallback;
+            }
+          }
         }, { rerender: true });
       }
       break;
@@ -5822,6 +6534,9 @@ function handleInspectorClick(event) {
       break;
     case 'logo-pick':
       openLogoModal();
+      break;
+    case 'open-brand-mappings':
+      void openBrandMappingModal();
       break;
     case 'open-font-picker':
       if (value === 'logo') openFontPickerModal('logo');
@@ -6050,7 +6765,15 @@ function handleInspectorClick(event) {
     case 'cycle-separator':
       cycleSeparatorToken(target.dataset.groupId, value);
       break;
-    case 'element':
+    case 'element': {
+      if (state.config.fixed?.enabled) {
+        const policy = fixedStylePolicy(state.config.fixed.styleId);
+        const canToggle =
+          value === 'logo'
+            ? policy.allowLogo
+            : policy.flexibleElements.includes(value);
+        if (!canToggle) break;
+      }
       if (value === 'logo') {
         toggleLogoElement();
       } else if (BASE_ELEMENT_KEYS.includes(value)) {
@@ -6063,13 +6786,14 @@ function handleInspectorClick(event) {
         }, { rerender: true });
       }
       break;
+    }
     case 'palette': {
       const palette = PALETTES.find((candidate) => candidate.id === value);
       if (palette) {
         mutateConfig((config) => {
           config.paperPreset = palette.id;
           config.paperColor = palette.paper;
-          if (config.inkFollowPaper !== false) config.inkColor = palette.ink;
+          if (config.inkFollowPaper !== false) config.inkColor = autoInkForConfig(config);
         }, { rerender: true });
       }
       break;
@@ -6315,12 +7039,32 @@ function handleInspectorInput(event) {
       input.value = String(value);
     } else if (path === 'output.videoBitrate') {
       value = Math.min(100, Math.max(0.5, value));
+    } else if (path === 'viewfinder.counter') {
+      value = Math.max(0, Math.min(VIEWFINDER_COUNTER_MAX, Math.trunc(value)));
+      input.value = String(value);
+    } else if (path === 'viewfinder.buffer') {
+      value = Math.max(0, Math.min(VIEWFINDER_BUFFER_MAX, Math.trunc(value)));
+      input.value = String(value);
     }
     setConfigPath(state.config, path, value);
     input.classList.remove('is-out-of-range');
     const section = input.closest('.panel-section');
     const valueNode = section?.querySelector(`[data-value-for="${path}"]`);
     if (valueNode) valueNode.textContent = formatSettingValue(format, value);
+    if (path === 'viewfinder.counter' || path === 'viewfinder.buffer') {
+      const counterLabel = section?.querySelector('[data-viewfinder-counter-value]');
+      if (counterLabel) counterLabel.textContent = formatViewfinderCounterDisplay(state.config);
+    }
+    if (path === 'paperOverlayStrength') {
+      section?.querySelectorAll('.paper-overlay-color-row').forEach((row) => {
+        row.hidden = value <= 0;
+        row.classList.toggle('is-hidden', value <= 0);
+      });
+      if (state.config.inkFollowPaper !== false) {
+        state.config.inkColor = autoInkForConfig(state.config);
+        syncAutoInkUi();
+      }
+    }
     if (path === 'output.quality') {
       const current = getSelected();
       const isVideo = current?.kind === 'video';
@@ -7128,6 +7872,7 @@ function handleDragStart(event) {
   const preview = state.preview;
   const canDragGroup =
     !state.compare &&
+    !(state.config.style === 'frame' && state.config.fixed?.enabled) &&
     Boolean(
       item &&
       item.status === 'ready' &&
@@ -7914,6 +8659,708 @@ function chooseBrand(brandId) {
   closeModal();
 }
 
+function brandMappingBrandLabel(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const resolved = brandById(raw);
+  if (resolved) return resolved.name;
+  const byName = BRAND_MAPPING_OPTIONS.find(
+    (option) => option.name.toLowerCase() === raw.toLowerCase(),
+  );
+  return byName ? byName.name : raw;
+}
+
+function brandMappingNormalizeBrand(value) {
+  return brandMappingBrandLabel(value).toLowerCase();
+}
+
+function brandMappingBrandName(record) {
+  return brandMappingBrandLabel(record?.target ?? record?.brand ?? record?.brandName ?? record?.brandId);
+}
+
+function brandMappingModelName(record) {
+  return String(record?.target ?? record?.modelName ?? '').trim();
+}
+
+function brandMappingRecordTarget(record) {
+  return record?.type === 'model' ? brandMappingModelName(record) : brandMappingBrandName(record);
+}
+
+function brandMappingBuiltinTarget(type, source) {
+  return type === 'model'
+    ? builtinModelDisplayNameForSource(source)
+    : builtinBrandDisplayNameForSource(source);
+}
+
+function brandMappingTargetsEqual(type, left, right) {
+  const a = type === 'model' ? String(left || '').trim().toLowerCase() : brandMappingNormalizeBrand(left);
+  const b = type === 'model' ? String(right || '').trim().toLowerCase() : brandMappingNormalizeBrand(right);
+  return a === b;
+}
+
+function brandMappingIsIdentity(type, source, target) {
+  return brandMappingTargetsEqual(type, source, target);
+}
+
+function brandMappingTypeLabel(type) {
+  return type === 'model' ? '型号显示映射' : '品牌名映射';
+}
+
+function brandMappingCustomRowsHtml(type) {
+  const records = state.brandMappings
+    .filter(
+      (record) =>
+        record.type === type &&
+        !brandMappingIsIdentity(type, record.source, brandMappingRecordTarget(record)),
+    )
+    .sort((a, b) => a.source.localeCompare(b.source, undefined, { numeric: true }));
+  if (!records.length) {
+    return `<div class="brand-mapping-empty">还没有自定义${brandMappingTypeLabel(type)}。</div>`;
+  }
+  return records
+    .map((record) => {
+      const target = brandMappingRecordTarget(record);
+      const sourceLabel =
+        type === 'model' && record.scope
+          ? `${record.scope} · ${record.source}`
+          : record.source;
+      const builtin = brandMappingBuiltinTarget(type, record.source);
+      const tag =
+        builtin && brandMappingTargetsEqual(type, builtin, target)
+          ? '<span class="brand-mapping-tag">与内置相同</span>'
+          : builtin
+            ? '<span class="brand-mapping-tag is-override">覆盖内置</span>'
+            : '';
+      return `
+        <div class="brand-mapping-row">
+          <span class="brand-mapping-source" title="${esc(sourceLabel)}">${esc(sourceLabel)}</span>
+          <span class="brand-mapping-arrow" aria-hidden="true">→</span>
+          <span class="brand-mapping-brand">${esc(target)}</span>
+          ${tag}
+          <button type="button" class="row-remove" data-action="delete-brand-mapping" data-value="${esc(record.key)}" aria-label="删除映射 ${esc(record.source)}" title="删除这条映射">${icon('trash', 14)}</button>
+        </div>`;
+    })
+    .join('');
+}
+
+function brandMappingBuiltinRowsHtml(type) {
+  const entries =
+    type === 'model' ? listBuiltinModelMappings() : listBuiltinBrandMappings();
+  const customByKey = new Map(
+    state.brandMappings
+      .filter(
+        (record) =>
+          !brandMappingIsIdentity(
+            record.type === 'model' ? 'model' : 'brand',
+            record.source,
+            brandMappingRecordTarget(record),
+          ),
+      )
+      .map((record) => [record.key, record]),
+  );
+  return entries
+    .map((entry) => {
+      const target = type === 'model' ? entry.target : brandMappingBrandLabel(entry.target);
+      let overridden = false;
+      if (type === 'model') {
+        overridden = state.brandMappings.some(
+          (record) =>
+            record.type === 'model' &&
+            !brandMappingIsIdentity('model', record.source, brandMappingRecordTarget(record)) &&
+            normalizeModelMappingKey(record.source) === entry.key &&
+            !brandMappingTargetsEqual('model', brandMappingRecordTarget(record), target),
+        );
+      } else {
+        const custom = customByKey.get(`brand:${entry.key}`);
+        overridden =
+          Boolean(custom) &&
+          !brandMappingTargetsEqual('brand', brandMappingRecordTarget(custom), target);
+      }
+      return `
+        <div class="brand-mapping-row is-builtin">
+          <span class="brand-mapping-source" title="${esc(entry.source)}">${esc(entry.source)}</span>
+          <span class="brand-mapping-arrow" aria-hidden="true">→</span>
+          <span class="brand-mapping-brand">${esc(target)}</span>
+          ${overridden ? '<span class="brand-mapping-overridden">（已被覆盖）</span>' : ''}
+        </div>`;
+    })
+    .join('');
+}
+
+function buildBrandMappingModalHtml() {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal brand-mapping-modal" role="dialog" aria-modal="true" aria-labelledby="brandMappingModalTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">DISPLAY MAPPINGS</div>
+            <h2 id="brandMappingModalTitle">品牌与型号显示映射</h2>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body brand-mapping-body">
+          <section class="brand-mapping-section">
+            <div class="brand-mapping-section-head">
+              <div>
+                <h3>型号显示映射</h3>
+                <p>例如 ILCE-1 → A1。</p>
+              </div>
+              <div class="brand-mapping-section-actions">
+                <button type="button" class="btn btn-quiet" data-action="brand-mapping-fill-model">填入本图型号</button>
+                <button type="button" class="btn btn-quiet" data-action="open-brand-mapping-builtin-model">查看内置型号映射</button>
+              </div>
+            </div>
+            <div class="display-mapping-add display-mapping-add-model">
+              <label class="brand-mapping-field">
+                <span>型号原值</span>
+                <input id="brandMappingModelSourceInput" class="text-input" type="text" maxlength="120" placeholder="例如 ILCE-1" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="brand-mapping-field">
+                <span>显示型号名</span>
+                <input id="brandMappingModelTargetInput" class="text-input" type="text" maxlength="120" placeholder="例如 A1" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="brand-mapping-field">
+                <span>制造商（可选，留空通用）</span>
+                <input id="brandMappingModelScopeInput" class="text-input" type="text" maxlength="120" placeholder="例如 SONY" autocomplete="off" spellcheck="false">
+              </label>
+              <button type="button" class="btn btn-primary" data-action="brand-mapping-add-model">添加型号映射</button>
+            </div>
+            <div class="brand-mapping-list">${brandMappingCustomRowsHtml('model')}</div>
+          </section>
+
+          <section class="brand-mapping-section">
+            <div class="brand-mapping-section-head">
+              <div>
+                <h3>品牌名映射</h3>
+                <p>例如 Sony Corporation → Sony。</p>
+              </div>
+              <div class="brand-mapping-section-actions">
+                <button type="button" class="btn btn-quiet" data-action="brand-mapping-fill-brand">填入本图制造商</button>
+                <button type="button" class="btn btn-quiet" data-action="open-brand-mapping-builtin-brand">查看内置品牌名映射</button>
+              </div>
+            </div>
+            <div class="display-mapping-add">
+              <label class="brand-mapping-field">
+                <span>制造商 / 品牌名原值</span>
+                <input id="brandMappingBrandSourceInput" class="text-input" type="text" maxlength="120" placeholder="例如 Sony Corporation" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="brand-mapping-field">
+                <span>显示品牌名</span>
+                <input id="brandMappingBrandTargetInput" class="text-input" type="text" maxlength="80" placeholder="例如 Sony" autocomplete="off" spellcheck="false">
+              </label>
+              <button type="button" class="btn btn-primary" data-action="brand-mapping-add-brand">添加品牌名映射</button>
+            </div>
+            <div class="brand-mapping-list">${brandMappingCustomRowsHtml('brand')}</div>
+          </section>
+        </div>
+        <div class="modal-footer modal-footer-end">
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="brand-mapping-import">导入</button>
+            <button type="button" class="btn btn-quiet" data-action="brand-mapping-export">导出</button>
+            <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildBrandMappingBuiltinModalHtml(type) {
+  const isModel = type === 'model';
+  const label = isModel ? '型号显示映射' : '品牌名映射';
+  const count = isModel ? builtinModelMappingCount() : builtinBrandMappingCount();
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal brand-mapping-builtin-modal" role="dialog" aria-modal="true" aria-labelledby="brandMappingBuiltinTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">BUILT-IN MAPPINGS</div>
+            <h2 id="brandMappingBuiltinTitle">内置${label}</h2>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body brand-mapping-body">
+          <section class="brand-mapping-builtin-section">
+            <div class="brand-mapping-builtin-title">
+              <h3>${label}</h3>
+              <span>${count} 条</span>
+            </div>
+            <div class="brand-mapping-builtin-list">${brandMappingBuiltinRowsHtml(type)}</div>
+          </section>
+        </div>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-primary" data-action="close-modal">关闭</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderBrandMappingModal({ replace = false } = {}) {
+  const html = buildBrandMappingModalHtml();
+  if (replace && state.modal?.type === 'brand-mappings') {
+    replaceTopModal(html, { type: 'brand-mappings' });
+  } else {
+    openModal(html, { type: 'brand-mappings' });
+  }
+}
+
+function openBrandMappingBuiltinModal(type = 'model') {
+  if (state.exporting) return;
+  openModal(buildBrandMappingBuiltinModalHtml(type === 'brand' ? 'brand' : 'model'), {
+    type: 'brand-mapping-builtin',
+  });
+}
+
+function remapPhotoDisplayFields() {
+  let changed = false;
+  for (const item of state.images) {
+    const meta = item?.meta;
+    if (!meta) continue;
+    const baseModel = meta.baseModel || meta.model || '';
+    const rawModel = meta.rawModel || baseModel;
+    const brand = detectBrand(meta.make || '', rawModel);
+    const vendor = inferVendorName(meta.make || '', rawModel);
+    const mappedModel =
+      customModelDisplayNameForModel(
+        meta.make || '',
+        meta.rawModel || '',
+        baseModel,
+        brand?.name || '',
+        brand?.id || '',
+      ) ||
+      builtinModelDisplayNameForModel(meta.make || '', meta.rawModel || '', baseModel) ||
+      baseModel;
+    const nextId = brand?.id || null;
+    const nextName = brand?.name || '';
+    const nextVendor = vendor || nextName;
+    if (
+      meta.baseModel !== baseModel ||
+      meta.brandId !== nextId ||
+      meta.brandName !== nextName ||
+      meta.vendorName !== nextVendor ||
+      meta.model !== mappedModel
+    ) {
+      meta.baseModel = baseModel;
+      meta.brandId = nextId;
+      meta.brandName = nextName;
+      meta.vendorName = nextVendor;
+      meta.model = mappedModel;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  renderRail();
+  renderInspector();
+  renderExportControls();
+  schedulePreviewIfReady();
+}
+
+async function initBrandMappings() {
+  let records = [];
+  try {
+    records = await loadBrandMappings();
+  } catch {
+    records = [];
+  }
+  state.brandMappings = records;
+  state.brandMappingsReady = true;
+  setCustomBrandMappings(records);
+  remapPhotoDisplayFields();
+}
+
+async function openBrandMappingModal() {
+  if (state.exporting) return;
+  try {
+    state.brandMappings = await loadBrandMappings();
+  } catch {
+    /* keep the in-memory list */
+  }
+  setCustomBrandMappings(state.brandMappings);
+  renderBrandMappingModal();
+}
+
+function fillBrandMappingFromCurrent(type = 'model') {
+  if (state.modal?.type !== 'brand-mappings') return;
+  const meta = getSelected()?.meta;
+  if (!meta) {
+    showToast('请先选择一张有照片信息的图片', 'info', 3200);
+    return;
+  }
+  const isModel = type === 'model';
+  const value = isModel
+    ? String(meta.rawModel || meta.model || '').trim()
+    : String(meta.make || meta.vendorName || meta.brandName || '').trim();
+  if (!value) {
+    showToast(
+      isModel ? '当前图片没有可用的型号信息' : '当前图片没有可用的制造商或品牌名信息',
+      'info',
+      3200,
+    );
+    return;
+  }
+  const sourceInput = dom.modalRoot.querySelector(
+    isModel ? '#brandMappingModelSourceInput' : '#brandMappingBrandSourceInput',
+  );
+  const targetInput = dom.modalRoot.querySelector(
+    isModel ? '#brandMappingModelTargetInput' : '#brandMappingBrandTargetInput',
+  );
+  if (sourceInput) sourceInput.value = value;
+  let filledManufacturer = '';
+  if (isModel) {
+    filledManufacturer = String(meta.make || meta.vendorName || meta.brandName || '').trim();
+    const scopeInput = dom.modalRoot.querySelector('#brandMappingModelScopeInput');
+    if (scopeInput) scopeInput.value = filledManufacturer;
+  }
+  targetInput?.focus();
+  showToast(
+    isModel
+      ? `已填入型号「${value}」${filledManufacturer ? `和制造商「${filledManufacturer}」` : ''}`
+      : `已填入制造商「${value}」`,
+    'info',
+    3000,
+  );
+}
+
+async function addBrandMappingFromModal(type = 'brand') {
+  if (state.modal?.type !== 'brand-mappings') return;
+  const isModel = type === 'model';
+  const sourceInput = dom.modalRoot.querySelector(
+    isModel ? '#brandMappingModelSourceInput' : '#brandMappingBrandSourceInput',
+  );
+  const targetInput = dom.modalRoot.querySelector(
+    isModel ? '#brandMappingModelTargetInput' : '#brandMappingBrandTargetInput',
+  );
+  const scopeInput = isModel
+    ? dom.modalRoot.querySelector('#brandMappingModelScopeInput')
+    : null;
+  const source = String(sourceInput?.value || '').trim().replace(/\s+/g, ' ');
+  const rawTarget = String(targetInput?.value || '').trim();
+  const rawScope = String(scopeInput?.value || '').trim().replace(/\s+/g, ' ');
+  if (!source) {
+    showToast(`请输入${isModel ? '型号' : '制造商或品牌名'}原值`, 'info', 3200);
+    sourceInput?.focus();
+    return;
+  }
+  if (!rawTarget) {
+    showToast(`请输入${isModel ? '显示型号名' : '显示品牌名'}`, 'info', 3000);
+    targetInput?.focus();
+    return;
+  }
+  const target = isModel ? rawTarget : brandMappingBrandLabel(rawTarget);
+  const scope = isModel && rawScope ? brandMappingBrandLabel(rawScope) : '';
+  if (brandMappingIsIdentity(type, source, target)) {
+    showToast('原值与显示值相同，无需添加这条映射', 'info', 3400);
+    return;
+  }
+  const normalized = normalizeModelMappingKey(source);
+  if (!normalized) {
+    showToast('请输入有效的原值', 'info', 3200);
+    return;
+  }
+  const record = {
+    key: isModel
+      ? `model:${normalizeModelMappingKey(scope) || '*'}:${normalized}`
+      : `brand:${normalized}`,
+    type: isModel ? 'model' : 'brand',
+    source: source.slice(0, 120),
+    target: target.slice(0, isModel ? 120 : 80),
+    ...(isModel ? { scope: scope.slice(0, 120) } : {}),
+    updatedAt: Date.now(),
+  };
+  const saved = await saveBrandMapping(record);
+  if (!saved) {
+    showToast('无法保存这条映射', 'error', 4200);
+    return;
+  }
+  state.brandMappings = await loadBrandMappings();
+  setCustomBrandMappings(state.brandMappings);
+  remapPhotoDisplayFields();
+  renderBrandMappingModal({ replace: true });
+  showToast(`已保存${brandMappingTypeLabel(type)}`, 'success', 3600);
+  dom.modalRoot
+    .querySelector(isModel ? '#brandMappingModelTargetInput' : '#brandMappingBrandTargetInput')
+    ?.focus();
+}
+
+function resolveBrandMappingPrompt(value) {
+  const resolve = state.brandMappingPrompt;
+  state.brandMappingPrompt = null;
+  if (typeof resolve === 'function') resolve(value);
+}
+
+function askBrandMappingImport(fileName, count) {
+  return new Promise((resolve) => {
+    state.brandMappingPrompt = resolve;
+    openModal(`
+      <div class="modal-backdrop" data-modal-backdrop>
+        <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="brandMappingImportTitle">
+          <div class="modal-head">
+            <div>
+              <div class="eyebrow">IMPORT</div>
+              <h2 id="brandMappingImportTitle">导入映射？</h2>
+              <p>从「${esc(fileName || '未命名文件')}」读取到 ${count} 条有效映射，是否导入到本机数据库？</p>
+            </div>
+            ${modalCloseButton()}
+          </div>
+          <div class="modal-footer modal-footer-end">
+            <button type="button" class="btn btn-quiet" data-action="brand-mapping-import-cancel">取消</button>
+            <button type="button" class="btn btn-primary" data-action="brand-mapping-import-confirm">导入映射</button>
+          </div>
+        </div>
+      </div>`, {
+      type: 'brand-mapping-import-confirm',
+      onClose: () => resolveBrandMappingPrompt(null),
+    });
+  });
+}
+
+function askBrandMappingConflict(existing, incoming) {
+  return new Promise((resolve) => {
+    state.brandMappingPrompt = resolve;
+    openModal(`
+      <div class="modal-backdrop" data-modal-backdrop>
+        <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="brandMappingConflictTitle">
+          <div class="modal-head">
+            <div>
+              <div class="eyebrow">DISPLAY MAPPING</div>
+              <h2 id="brandMappingConflictTitle">原值重复，是否覆盖？</h2>
+              <p>「${esc(brandMappingTypeLabel(existing.type))}」的原值「${esc(existing.source)}」当前显示为「${esc(brandMappingRecordTarget(existing))}」，导入值为「${esc(brandMappingRecordTarget(incoming))}」。</p>
+            </div>
+            ${modalCloseButton()}
+          </div>
+          <div class="modal-body brand-mapping-conflict-body">
+            <label class="meta-check brand-mapping-conflict-check">
+              <input type="checkbox" id="brandMappingConflictApplyAll">
+              <span class="meta-check-box">${icon('check', 11)}</span>
+              <span class="meta-check-text"><b>为后续冲突执行相同操作</b><em>后续遇到重复原值时，直接沿用本次选择</em></span>
+            </label>
+          </div>
+          <div class="modal-footer modal-footer-end">
+            <button type="button" class="btn btn-quiet" data-action="brand-mapping-conflict-cancel">取消导入</button>
+            <button type="button" class="btn btn-quiet" data-action="brand-mapping-conflict-skip">跳过</button>
+            <button type="button" class="btn btn-accent" data-action="brand-mapping-conflict-overwrite">覆盖</button>
+          </div>
+        </div>
+      </div>`, {
+      type: 'brand-mapping-conflict',
+      onClose: () => resolveBrandMappingPrompt(null),
+    });
+  });
+}
+
+function parseBrandMappingSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const source = String(raw.source ?? raw.model ?? '').trim().replace(/\s+/g, ' ');
+  if (!source) return null;
+  const type =
+    raw.type === 'model' || String(raw.key || '').startsWith('model:') ? 'model' : 'brand';
+  const rawTarget = String(
+    raw.target ?? raw.modelName ?? raw.brandName ?? raw.brand ?? raw.brandId ?? '',
+  ).trim();
+  if (!rawTarget) return null;
+  const target = type === 'brand' ? brandMappingBrandLabel(rawTarget) : rawTarget;
+  if (brandMappingIsIdentity(type, source, target)) return null;
+  const rawScope =
+    type === 'model' ? String(raw.scope ?? raw.manufacturer ?? raw.brandScope ?? '').trim() : '';
+  const scope = rawScope ? brandMappingBrandLabel(rawScope) : '';
+  const normalized = normalizeModelMappingKey(source);
+  if (!normalized) return null;
+  return {
+    key:
+      type === 'model'
+        ? `model:${normalizeModelMappingKey(scope) || '*'}:${normalized}`
+        : `brand:${normalized}`,
+    type,
+    source: source.slice(0, 120),
+    target: target.slice(0, type === 'brand' ? 80 : 120),
+    ...(type === 'model' ? { scope: scope.slice(0, 120) } : {}),
+    updatedAt: Date.now(),
+  };
+}
+
+async function importBrandMappingsFromFile(file) {
+  if (!file || state.exporting) return;
+  let payload;
+  try {
+    payload = JSON.parse(await file.text());
+  } catch {
+    showToast('无法读取映射文件：不是有效的 JSON', 'error', 4200);
+    return;
+  }
+  const rawMappings = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.mappings)
+      ? payload.mappings
+      : payload && typeof payload === 'object' && !payload.format
+        ? Object.entries(payload).map(([source, value]) => ({
+            source,
+            brand: typeof value === 'string' ? value : value?.brand,
+            target: typeof value === 'string' ? '' : value?.target,
+          }))
+        : null;
+  if (!rawMappings) {
+    showToast('映射文件格式不正确', 'error', 4200);
+    return;
+  }
+  const byKey = new Map();
+  let invalid = 0;
+  for (const raw of rawMappings) {
+    const entry = parseBrandMappingSource(raw);
+    if (!entry) {
+      invalid += 1;
+      continue;
+    }
+    byKey.set(entry.key, entry);
+  }
+  const entries = [...byKey.values()];
+  if (!entries.length) {
+    showToast('没有可导入的有效映射', 'info', 3600);
+    return;
+  }
+  const accepted = await askBrandMappingImport(file.name, entries.length);
+  if (!accepted) return;
+
+  const current = await loadBrandMappings();
+  const currentByKey = new Map(current.map((record) => [record.key, record]));
+  let applyAll = null;
+  const plan = [];
+  let skipped = 0;
+  for (const entry of entries) {
+    const existing = currentByKey.get(entry.key);
+    if (!existing) {
+      plan.push({ entry, overwrite: false });
+      continue;
+    }
+    let overwrite;
+    if (applyAll !== null) {
+      overwrite = applyAll;
+    } else {
+      const choice = await askBrandMappingConflict(existing, entry);
+      if (!choice) return;
+      overwrite = choice.overwrite === true;
+      if (choice.applyAll === true) applyAll = overwrite;
+    }
+    if (overwrite) plan.push({ entry, overwrite: true });
+    else skipped += 1;
+  }
+
+  let added = 0;
+  let updated = 0;
+  let failed = 0;
+  for (const step of plan) {
+    const saved = await saveBrandMapping(step.entry);
+    if (!saved) {
+      failed += 1;
+      continue;
+    }
+    if (step.overwrite) updated += 1;
+    else added += 1;
+  }
+  state.brandMappings = await loadBrandMappings();
+  setCustomBrandMappings(state.brandMappings);
+  remapPhotoDisplayFields();
+  if (state.modal?.type === 'brand-mappings') renderBrandMappingModal({ replace: true });
+  const parts = [];
+  if (added) parts.push(`新增 ${added} 条`);
+  if (updated) parts.push(`覆盖 ${updated} 条`);
+  if (skipped) parts.push(`跳过 ${skipped} 条`);
+  if (failed) parts.push(`保存失败 ${failed} 条`);
+  if (invalid) parts.push(`忽略无效 ${invalid} 条`);
+  if (!added && !updated) {
+    showToast(parts.length ? `没有导入映射：${parts.join('，')}` : '没有导入映射', 'info', 4200);
+    return;
+  }
+  showToast(`映射导入完成：${parts.join('，')}`, 'success', 4600);
+}
+
+function openDeleteBrandMappingModal(key) {
+  if (state.exporting) return;
+  const record = state.brandMappings.find((candidate) => candidate.key === key);
+  if (!record) return;
+  const typeLabel = brandMappingTypeLabel(record.type);
+  openDeleteConfirmModal({
+    title: `删除${typeLabel}？`,
+    message: `将删除「${record.source} → ${brandMappingRecordTarget(record)}」这条${typeLabel}。`,
+    confirmLabel: '删除映射',
+    note: '删除后无法恢复。',
+    onConfirm: async () => {
+      const removed = await deleteBrandMapping(record.key);
+      if (!removed) {
+        showToast('删除映射失败，请稍后再试', 'error', 3600);
+        return;
+      }
+      state.brandMappings = await loadBrandMappings();
+      setCustomBrandMappings(state.brandMappings);
+      remapPhotoDisplayFields();
+      if (state.modal?.type === 'brand-mappings') renderBrandMappingModal({ replace: true });
+      showToast(`已删除映射「${record.source}」`, 'success', 3600);
+    },
+  });
+}
+
+function mappingFileStamp(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+async function exportBrandMappings() {
+  if (state.exporting) return;
+  const exported = [...state.brandMappings]
+    .map((record) => {
+      const type = record.type === 'model' ? 'model' : 'brand';
+      const target = brandMappingRecordTarget(record);
+      if (brandMappingIsIdentity(type, record.source, target)) return null;
+      const builtin = brandMappingBuiltinTarget(type, record.source);
+      if (builtin && brandMappingTargetsEqual(type, builtin, target)) return null;
+      return {
+        type,
+        source: record.source,
+        target,
+        ...(type === 'model' && record.scope ? { scope: record.scope } : {}),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (a.type !== b.type) return a.type.localeCompare(b.type);
+      const bySource = a.source.localeCompare(b.source, undefined, { numeric: true });
+      return bySource || String(a.scope || '').localeCompare(String(b.scope || ''));
+    });
+  if (!exported.length) {
+    showToast(
+      state.brandMappings.length
+        ? '没有需要导出的映射：自定义内容与内置映射完全相同'
+        : '还没有自定义映射可导出',
+      'info',
+      4200,
+    );
+    return;
+  }
+  const date = new Date();
+  const payload = {
+    format: 'versomark-display-mappings',
+    formatVersion: 2,
+    exportedAt: date.toISOString(),
+    mappings: exported,
+  };
+  const filename = `VersoMark-brand-mappings-${mappingFileStamp(date)}.json`;
+  try {
+    await triggerDownload(
+      new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+      filename,
+    );
+    const skipped = state.brandMappings.length - exported.length;
+    showToast(
+      skipped
+        ? `已导出 ${exported.length} 条映射，跳过 ${skipped} 条与内置相同的映射`
+        : `已导出 ${exported.length} 条映射`,
+      'success',
+      4600,
+    );
+  } catch (error) {
+    console.error('导出显示映射失败', error);
+    showToast(`导出映射失败：${error.message || '请重试'}`, 'error', 4400);
+  }
+}
+
 function exifRow(label, value) {
   if (!value) return '';
   return `<div class="exif-row"><span class="k">${esc(label)}</span><span class="v">${esc(value)}</span></div>`;
@@ -8069,6 +9516,7 @@ function applyResetConfig() {
   state.zoom = 1;
   state.drag = null;
   state.boardSwitchBackup = null;
+  state.styleSnapshots = {};
   dom.compareBtn.setAttribute('aria-pressed', 'false');
   dom.stageViewport.classList.remove('is-drag-active');
   saveConfigNow();
@@ -8253,6 +9701,61 @@ function handleModalClick(event) {
       break;
     case 'field-content-reset':
       resetFieldContent();
+      break;
+    case 'brand-mapping-add-brand':
+      void addBrandMappingFromModal('brand');
+      break;
+    case 'brand-mapping-add-model':
+      void addBrandMappingFromModal('model');
+      break;
+    case 'brand-mapping-fill-model':
+      fillBrandMappingFromCurrent('model');
+      break;
+    case 'brand-mapping-fill-brand':
+      fillBrandMappingFromCurrent('brand');
+      break;
+    case 'open-brand-mapping-builtin-model':
+      openBrandMappingBuiltinModal('model');
+      break;
+    case 'open-brand-mapping-builtin-brand':
+      openBrandMappingBuiltinModal('brand');
+      break;
+    case 'delete-brand-mapping':
+      openDeleteBrandMappingModal(value);
+      break;
+    case 'brand-mapping-export':
+      void exportBrandMappings();
+      break;
+    case 'brand-mapping-import':
+      dom.brandMappingInput?.click();
+      break;
+    case 'brand-mapping-import-confirm':
+      resolveBrandMappingPrompt(true);
+      closeModal();
+      break;
+    case 'brand-mapping-import-cancel':
+      resolveBrandMappingPrompt(null);
+      closeModal();
+      break;
+    case 'brand-mapping-conflict-overwrite': {
+      const applyAll = Boolean(
+        dom.modalRoot.querySelector('#brandMappingConflictApplyAll')?.checked,
+      );
+      resolveBrandMappingPrompt({ overwrite: true, applyAll });
+      closeModal();
+      break;
+    }
+    case 'brand-mapping-conflict-skip': {
+      const applyAll = Boolean(
+        dom.modalRoot.querySelector('#brandMappingConflictApplyAll')?.checked,
+      );
+      resolveBrandMappingPrompt({ overwrite: false, applyAll });
+      closeModal();
+      break;
+    }
+    case 'brand-mapping-conflict-cancel':
+      resolveBrandMappingPrompt(null);
+      closeModal();
       break;
     case 'date-separator-quick':
       setDateSeparator(value);
@@ -9599,6 +11102,79 @@ function versionDisplayLabel(version) {
   return text ? `v${text}` : '';
 }
 
+function versionCore(value) {
+  const match = String(value || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/i);
+  return match ? match.slice(1, 4).map(Number) : null;
+}
+
+function isNewerVersion(candidate, current) {
+  const next = versionCore(candidate);
+  const now = versionCore(current);
+  if (!next || !now) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (next[index] > now[index]) return true;
+    if (next[index] < now[index]) return false;
+  }
+  return false;
+}
+
+function showVersionUpdate(release, localVersion) {
+  const latest = String(release?.tag_name || release?.name || '').trim();
+  if (!isNewerVersion(latest, localVersion)) return;
+  const latestLabel = versionDisplayLabel(latest);
+  document.querySelectorAll('[data-app-version-host]').forEach((host) => {
+    const badge = host.querySelector('.version-update');
+    if (badge) badge.hidden = false;
+    host.classList.add('has-update');
+    host.title = `发现新版本 ${latestLabel}，点击查看`;
+    host.setAttribute('aria-label', `应用版本 ${versionDisplayLabel(localVersion)}，发现新版本 ${latestLabel}，点击查看`);
+  });
+}
+
+async function checkForAppUpdate(localVersion) {
+  if (!localVersion || typeof fetch !== 'function') return;
+  let release = null;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 6000) : 0;
+  try {
+    const response = await fetch(LATEST_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    if (!response.ok) return;
+    release = await response.json();
+  } catch {
+    // Offline, rate-limited, and unsupported environments simply stay quiet.
+    return;
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
+  if (!release) return;
+  state.latestAppRelease = release;
+  showVersionUpdate(release, localVersion);
+}
+
+function openReleasePage() {
+  if (
+    window.VersoMarkAndroid &&
+    typeof window.VersoMarkAndroid.openExternalUrl === 'function'
+  ) {
+    window.VersoMarkAndroid.openExternalUrl(RELEASES_URL);
+    return;
+  }
+  if (isTauriDesktopApp()) {
+    window.__TAURI_INTERNALS__
+      .invoke('open_release_page', {})
+      .catch((error) => {
+        console.warn('无法打开发布页面', error);
+        showToast('无法打开外部链接', 'error', 3200);
+      });
+    return;
+  }
+  window.open(RELEASES_URL, '_blank', 'noopener,noreferrer');
+}
+
 function prefersReducedMotion() {
   return Boolean(
     typeof window.matchMedia === 'function' &&
@@ -9737,12 +11313,23 @@ async function initAppVersion() {
   } catch (error) {
     console.warn('无法读取应用版本号', error);
   }
-  const label = versionDisplayLabel(version || WEB_BUILD_VERSION);
+  const localVersion = version || WEB_BUILD_VERSION;
+  state.appVersion = localVersion;
+  const label = versionDisplayLabel(localVersion);
   document.querySelectorAll('[data-app-version]').forEach((element) => {
     element.textContent = label;
     element.hidden = !label;
     if (label) element.title = `应用版本 ${label}`;
+    const host = element.closest('[data-app-version-host]');
+    if (host) {
+      host.hidden = !label;
+      if (label) {
+        host.title = `应用版本 ${label}，点击查看发布页面`;
+        host.setAttribute('aria-label', `应用版本 ${label}，点击查看发布页面`);
+      }
+    }
   });
+  if (localVersion) void checkForAppUpdate(localVersion);
 }
 
 function setupWebRepoLink() {
@@ -11382,10 +12969,25 @@ function bindEvents() {
   dom.exportFolderReset?.addEventListener('click', () => {
     void reselectExportFolder();
   });
+  dom.railManage?.addEventListener('click', () => setImageMultiSelect(true));
+  dom.railBulkDone?.addEventListener('click', () => setImageMultiSelect(false));
+  dom.railSelectAll?.addEventListener('click', toggleSelectAllImages);
+  dom.railBulkDelete?.addEventListener('click', () => {
+    if (!state.imageMultiSelect) return;
+    requestRemoveImages([...state.imageBulkSelection]);
+  });
+  document.querySelectorAll('[data-app-version-host]').forEach((host) => {
+    host.addEventListener('click', openReleasePage);
+  });
   dom.presetInput?.addEventListener('change', () => {
     const files = Array.from(dom.presetInput.files || []);
     dom.presetInput.value = '';
     if (files.length) void importUserPresetsFromFiles(files);
+  });
+  dom.brandMappingInput?.addEventListener('change', () => {
+    const file = dom.brandMappingInput.files?.[0];
+    dom.brandMappingInput.value = '';
+    if (file) void importBrandMappingsFromFile(file);
   });
   document.querySelectorAll('.source-repo-link').forEach((button) => {
     button.addEventListener('click', openSourceRepository);
@@ -11425,8 +13027,14 @@ function bindEvents() {
     const target = event.target.closest('[data-action]');
     if (!target) return;
     const id = target.dataset.id;
-    if (target.dataset.action === 'select-image') selectImage(id);
-    else if (target.dataset.action === 'remove-image') removeImage(id);
+    if (target.dataset.action === 'select-image') {
+      if (state.imageMultiSelect) toggleImageBulkSelection(id);
+      else selectImage(id);
+    } else if (target.dataset.action === 'toggle-image-select') {
+      toggleImageBulkSelection(id);
+    } else if (target.dataset.action === 'remove-image') {
+      requestRemoveImages([id]);
+    }
   });
 
   dom.inspectorContent.addEventListener('click', handleInspectorClick);
@@ -11461,9 +13069,7 @@ function bindEvents() {
   dom.zoomOut.addEventListener('click', () => changeZoom(-1));
   dom.zoomReset.addEventListener('click', resetZoom);
 
-  dom.previewCanvas.addEventListener('pointerdown', handleDragStart);
-  dom.previewCanvas.addEventListener('pointerdown', handleCanvasTouchTapStart);
-  dom.previewCanvas.addEventListener('dblclick', handleCanvasDoubleClick);
+  attachPreviewCanvasEvents(dom.previewCanvas);
   window.addEventListener('pointermove', handleDragMove, { passive: false });
   window.addEventListener('pointermove', handleCanvasTouchTapMove, { passive: true });
   window.addEventListener('pointerup', handleDragEnd);
@@ -11553,10 +13159,16 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
+      window.clearTimeout(previewRecoveryTimer);
+      previewRecoveryTimer = 0;
       saveConfigNow();
       return;
     }
     requestExportWakeLock();
+    schedulePreviewRecovery('visible');
+  });
+  window.addEventListener('focus', () => {
+    schedulePreviewRecovery('focus');
   });
   window.addEventListener('pagehide', () => {
     saveConfigNow();
@@ -11564,7 +13176,11 @@ function bindEvents() {
   });
   window.addEventListener('pageshow', () => {
     if (state.exporting) beginExportKeepAlive();
+    schedulePreviewRecovery('pageshow');
   });
+  // Android WebView and the desktop shell call this explicitly on resume so
+  // canvas recovery does not depend on the host firing visibilitychange.
+  window.__versomarkRefreshCanvas = () => schedulePreviewRecovery('native-resume');
 }
 
 function scheduleStageScale() {
@@ -11809,7 +13425,9 @@ function init() {
   loadExportFallbackPreferences();
   loadShutterSoundPreference();
   renderLandingSpecimens();
-  restoreUserPhotos();
+  void initBrandMappings().finally(() => {
+    restoreUserPhotos();
+  });
   scheduleHeaderFolderLayout();
   if (document.fonts?.ready) {
     document.fonts.ready.then(scheduleHeaderFolderLayout).catch(() => {});

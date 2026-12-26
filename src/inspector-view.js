@@ -43,8 +43,24 @@ import {
   resolveOverlayInk,
   resolveFontFamilies,
   resolveLogoFontFamily,
+  splitAccentVariants,
+  VIEWFINDER_BUFFER_MAX,
+  VIEWFINDER_COUNTER_MAX,
+  VIEWFINDER_MODES,
+  formatViewfinderCounterDisplay,
 } from './renderer.js';
 import { escapeHtml as esc, formatFileSize, formatSettingValue } from './util.js';
+import {
+  FIXED_COLLAGE_PREVIEW,
+  FIXED_FILM_COLORS,
+  FIXED_SPLIT_LEFT_COLORS,
+  FIXED_SPLIT_RIGHT_COLORS,
+  FIXED_STYLE_DESCRIPTION,
+  FIXED_STYLES,
+  fixedFilmColorId,
+  fixedStyleById,
+  fixedStylePolicy,
+} from './fixed-styles.js';
 
 const FIELD_ICONS = {
   model: 'camera',
@@ -69,17 +85,19 @@ function fieldStyleActive(config, key) {
   return Boolean(config.fieldStyles && config.fieldStyles[key]);
 }
 
-function fieldTileHtml(config, def, disabled = false) {
+function fieldTileHtml(config, def, disabled = false, locked = false) {
   const customStyle = def.styleKey ? fieldStyleActive(config, def.styleKey) : false;
-  const title = disabled
-    ? '该字段已在其他版式中显示'
-    : `${def.active ? '隐藏' : '显示'}${def.label}`;
+  const title = locked
+    ? '固定版式字段不可关闭'
+    : disabled
+      ? '该字段已在其他版式中显示'
+      : `${def.active ? '隐藏' : '显示'}${def.label}`;
   return `
-    <div class="field-tile${def.active ? ' is-active' : ''}${disabled ? ' is-disabled' : ''}">
-      <button type="button" class="field-toggle" data-action="element" data-value="${def.key}" aria-pressed="${def.active}" title="${esc(title)}"${disabled ? ' disabled' : ''}>
+    <div class="field-tile${def.active ? ' is-active' : ''}${disabled ? ' is-disabled' : ''}${locked ? ' is-locked' : ''}">
+      <button type="button" class="field-toggle" data-action="element" data-value="${def.key}" aria-pressed="${def.active}" title="${esc(title)}"${disabled || locked ? ' disabled' : ''}>
         <span class="field-icon">${icon(def.icon, 15)}</span>
         <span class="field-label">${esc(def.label)}</span>
-        <span class="field-check">${icon('check', 9)}</span>
+        ${locked ? '' : `<span class="field-check">${icon('check', 9)}</span>`}
       </button>
       ${def.styleKey ? `<button type="button" class="field-aa${customStyle ? ' is-custom' : ''}" data-action="field-style" data-value="${def.styleKey}" aria-label="设置「${esc(def.label)}」的字段设置" title="字段设置：数据 / 前后缀 / 文字样式"${disabled ? ' disabled' : ''}>Aa</button>` : ''}
     </div>`;
@@ -161,13 +179,22 @@ const STYLE_THUMBS = {
     </svg>`,
 };
 
+STYLE_THUMBS.fixed = FIXED_COLLAGE_PREVIEW;
+
 function colorSwatchButton({ id, target, color, label, disabled = false, extra = '' }) {
   const hex = normalizeHex(color, '#000000').toUpperCase();
   return `<button type="button"${id ? ` id="${id}"` : ''} class="color-input color-swatch" data-action="open-color-picker" data-color-target="${esc(target)}" data-color-current="${esc(hex)}" style="--swatch-color:${esc(hex)}" aria-label="${esc(label)}" title="${esc(label)}"${extra ? ` ${extra}` : ''}${disabled ? ' disabled' : ''}></button>`;
 }
 
 function styleCard(kind, active, description) {
-  const title = kind === 'frame' ? '边框式' : kind === 'overlay' ? '附加式' : '背景板';
+  const title =
+    kind === 'fixed'
+      ? '固定式'
+      : kind === 'frame'
+        ? '边框式'
+        : kind === 'overlay'
+          ? '附加式'
+          : '背景板';
   return `
     <button type="button" class="style-card${active ? ' is-active' : ''}" data-action="style" data-value="${kind}" aria-pressed="${active}">
       <span class="style-visual">${STYLE_THUMBS[kind]}</span>
@@ -175,6 +202,221 @@ function styleCard(kind, active, description) {
       <span class="style-desc">${esc(description)}</span>
       <span class="style-check">${icon('check', 11)}</span>
     </button>`;
+}
+
+function fixedStylePickerHtml(config) {
+  const activeId = fixedStyleById(config.fixed?.styleId).id;
+  const cards = FIXED_STYLES.map((style) => {
+    const active = style.id === activeId;
+    return `
+      <button type="button" class="fixed-style-card${active ? ' is-active' : ''}" data-action="fixed-style-select" data-value="${esc(style.id)}" aria-pressed="${active}">
+        <span class="fixed-style-preview">${style.preview}</span>
+        <span class="fixed-style-meta">
+          <b>${esc(style.name)}</b>
+          <em>${esc(style.description)}</em>
+        </span>
+        <span class="fixed-style-check">${icon('check', 11)}</span>
+      </button>`;
+  }).join('');
+  return `<div class="fixed-style-picker" role="listbox" aria-label="固定式样式">${cards}</div>`;
+}
+
+function fixedSelectedStyleHtml(config) {
+  const style = fixedStyleById(config.fixed?.styleId);
+  return `
+    <button type="button" class="fixed-style-selected" data-action="open-fixed-style-menu" aria-label="更换固定式版式">
+      <span class="fixed-style-selected-preview">${style.preview}</span>
+      <span class="fixed-style-selected-meta">
+        <em>已选择的版式：</em>
+        <b>${esc(style.name)}</b>
+      </span>
+      <span class="fixed-style-selected-chevron">${icon('chevronRight', 16)}</span>
+    </button>`;
+}
+
+function fixedViewfinderControlsHtml(config) {
+  const aspect = ['auto', '3:2', '4:3'].includes(config.viewfinder?.aspect)
+    ? config.viewfinder.aspect
+    : 'auto';
+  const isoPrefix = String(config.fieldAffixes?.iso?.prefix || '');
+  const isoLabel = /^ISO AUTO/i.test(isoPrefix) ? 'auto' : 'iso';
+  const modeEntry = (Array.isArray(config.customTexts) ? config.customTexts : []).find(
+    (entry) => entry?.id === 'custom-1',
+  );
+  const rawMode = String(modeEntry?.text || 'A').trim().toUpperCase();
+  const mode = VIEWFINDER_MODES.includes(rawMode) ? rawMode : 'A';
+  const counterMode = config.viewfinder?.counterMode === 'buffer' ? 'buffer' : 'remaining';
+  const rawCounter = Number(config.viewfinder?.counter);
+  const counter = Math.max(
+    0,
+    Math.min(
+      VIEWFINDER_COUNTER_MAX,
+      Math.trunc(Number.isFinite(rawCounter) ? rawCounter : 100),
+    ),
+  );
+  const rawBuffer = Number(config.viewfinder?.buffer);
+  const buffer = Math.max(
+    0,
+    Math.min(
+      VIEWFINDER_BUFFER_MAX,
+      Math.trunc(Number.isFinite(rawBuffer) ? rawBuffer : 11),
+    ),
+  );
+  const counterValue = counterMode === 'buffer' ? buffer : counter;
+  const counterPath = counterMode === 'buffer' ? 'viewfinder.buffer' : 'viewfinder.counter';
+  const counterMax = counterMode === 'buffer' ? VIEWFINDER_BUFFER_MAX : VIEWFINDER_COUNTER_MAX;
+  const counterLabel = counterMode === 'buffer' ? '缓存区张数' : '剩余张数';
+  const counterDisplay = formatViewfinderCounterDisplay(config);
+  return `
+    <div class="fixed-custom-block">
+      <div class="field-row palette-heading">
+        <label>画幅</label>
+        <span class="value">${aspect === 'auto' ? '自动选择' : esc(aspect)}</span>
+      </div>
+      ${seg(
+        'three',
+        [
+          segButton('自动选择', 'viewfinder-aspect', 'auto', aspect === 'auto'),
+          segButton('3:2', 'viewfinder-aspect', '3:2', aspect === '3:2'),
+          segButton('4:3', 'viewfinder-aspect', '4:3', aspect === '4:3'),
+        ].join(''),
+      )}
+      <div class="field-row palette-heading">
+        <label>ISO 标识</label>
+        <span class="value">${isoLabel === 'auto' ? 'ISO AUTO' : 'ISO'}</span>
+      </div>
+      ${seg(
+        'two',
+        [
+          segButton('ISO', 'viewfinder-iso-label', 'iso', isoLabel === 'iso'),
+          segButton('ISO AUTO', 'viewfinder-iso-label', 'auto', isoLabel === 'auto'),
+        ].join(''),
+      )}
+      <div class="field-row palette-heading">
+        <label>模式</label>
+        <span class="value">${esc(mode)}</span>
+      </div>
+      ${seg(
+        'four',
+        VIEWFINDER_MODES
+          .map((value) => segButton(value, 'viewfinder-mode', value, mode === value))
+          .join(''),
+      )}
+      <div class="field-row palette-heading">
+        <label>计数类型</label>
+        <span class="value">${esc(counterLabel)}</span>
+      </div>
+      ${seg(
+        'two',
+        [
+          segButton('剩余张数', 'viewfinder-counter-mode', 'remaining', counterMode === 'remaining'),
+          segButton('缓存区张数', 'viewfinder-counter-mode', 'buffer', counterMode === 'buffer'),
+        ].join(''),
+      )}
+      <div class="field-row palette-heading">
+        <label>${esc(counterLabel)}</label>
+        <span class="value" data-viewfinder-counter-value>${esc(counterDisplay)}</span>
+      </div>
+      ${
+        counterMode === 'buffer'
+          ? '<p class="help">r 固定显示，最多输入两位数字（0–99）。</p>'
+          : ''
+      }
+      <input id="viewfinderCounterInput" class="text-input viewfinder-counter-input" type="number" inputmode="numeric" min="0" max="${counterMax}" step="1" data-config="${counterPath}" data-format="int" value="${counterValue}" aria-label="${esc(counterLabel)}" autocomplete="off">
+    </div>`;
+}
+
+function fixedStyleCustomControlsHtml(config, accentColors) {
+  if (config.fixed?.styleId === 'film') {
+    const activeId = fixedFilmColorId(config);
+    const active = FIXED_FILM_COLORS.find((color) => color.id === activeId);
+    const buttons = FIXED_FILM_COLORS.map((color) => {
+      const isActive = color.id === activeId;
+      return `<button type="button" class="fixed-film-color${isActive ? ' is-active' : ''}" data-action="fixed-film-color" data-value="${esc(color.id)}" aria-pressed="${isActive}" title="${esc(color.name)}" style="--film-base:${esc(color.paper)};--film-ink:${esc(color.ink)}">
+        <span class="fixed-film-color-chip" aria-hidden="true">Aa</span>
+        <span>${esc(color.name)}</span>
+      </button>`;
+    }).join('');
+    return `
+      <div class="fixed-custom-block">
+        <div class="field-row palette-heading">
+          <label>胶片颜色</label>
+          <span class="value">${esc(active?.name || '')}</span>
+        </div>
+        <div class="fixed-film-colors">${buttons}</div>
+      </div>`;
+  }
+  if (config.fixed?.styleId === 'viewfinder') {
+    return fixedViewfinderControlsHtml(config);
+  }
+  if (config.fixed?.styleId !== 'duotone') return '';
+
+  const left = normalizeHex(config.frame?.infoColor, '#B85C3B');
+  const right = normalizeHex(config.paperColor, '#F4EFE4');
+  const accentVariants = splitAccentVariants(accentColors);
+  const swatches = (colors, side, current) =>
+    colors
+      .map(
+        (color) =>
+          `<button type="button" class="fixed-solid-swatch${color.toUpperCase() === current ? ' is-active' : ''}" data-action="fixed-split-color" data-side="${side}" data-color="${esc(color)}" aria-label="${side === 'left' ? '左侧' : '右侧'}色块 ${esc(color)}" aria-pressed="${color.toUpperCase() === current}" style="--swatch-color:${esc(color)}"></button>`,
+      )
+      .join('');
+  const accentSwatches = (colors, side) =>
+    colors
+      .map(
+        (color, index) =>
+          `<button type="button" class="fixed-solid-swatch fixed-accent-swatch${color.toUpperCase() === (side === 'left' ? left : right) ? ' is-active' : ''}" data-action="fixed-split-color" data-side="${side}" data-color="${esc(color)}" aria-label="图片${side === 'left' ? '原色' : '偏白'} ${index + 1} ${esc(color)}" aria-pressed="${color.toUpperCase() === (side === 'left' ? left : right)}" title="图片${side === 'left' ? '原色' : '偏白'} ${index + 1} · ${esc(color)}" style="--swatch-color:${esc(color)}"></button>`,
+      )
+      .join('');
+  return `
+    <div class="fixed-custom-block">
+      <div class="fixed-split-row">
+        <div class="field-row palette-heading">
+          <label>左侧色块</label>
+          <span class="value">${esc(left)}</span>
+        </div>
+        <div class="fixed-accent-line">
+          <span class="fixed-accent-tag">图片原色</span>
+          <div class="fixed-accent-swatches">${accentSwatches(accentVariants.original, 'left')}</div>
+        </div>
+        <div class="fixed-solid-swatches">
+          ${swatches(FIXED_SPLIT_LEFT_COLORS, 'left', left)}
+          <span class="fixed-custom-color">
+            ${colorSwatchButton({ id: 'fixedSplitLeftColor', target: 'fixed-split-left', color: left, label: '自定义左侧色块颜色' })}
+            <em>自定义</em>
+          </span>
+        </div>
+      </div>
+      <div class="fixed-split-row">
+        <div class="field-row palette-heading">
+          <label>右侧色块</label>
+          <span class="value">${esc(right)}</span>
+        </div>
+        <div class="fixed-accent-line">
+          <span class="fixed-accent-tag">图片偏白</span>
+          <div class="fixed-accent-swatches">${accentSwatches(accentVariants.whitened, 'right')}</div>
+        </div>
+        <div class="fixed-solid-swatches">
+          ${swatches(FIXED_SPLIT_RIGHT_COLORS, 'right', right)}
+          <span class="fixed-custom-color">
+            ${colorSwatchButton({ id: 'fixedSplitRightColor', target: 'fixed-split-right', color: right, label: '自定义右侧色块颜色' })}
+            <em>自定义</em>
+          </span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function fixedStyleMenuHtml(config) {
+  return `
+    <div class="fixed-style-menu-head">
+      <button type="button" class="layout-edit-back" data-action="close-fixed-style-menu" title="返回版式" aria-label="返回版式">${icon('chevronLeft', 16)}</button>
+      <div class="fixed-style-menu-title">
+        <div class="eyebrow">FIXED LAYOUT</div>
+        <h3>固定式版式</h3>
+      </div>
+    </div>
+    ${fixedStylePickerHtml(config)}`;
 }
 
 function seg(className, buttons) {
@@ -188,6 +430,29 @@ function segButton(label, action, value, active, extra = '') {
 
 function rangeInput(path, value, min, max, step, format, label, disabled = false) {
   return `<input type="range" data-config="${path}" data-format="${format}" min="${min}" max="${max}" step="${step}" value="${value}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}>`;
+}
+
+function paperBlurControlsHtml(config, { videoFix = '' } = {}) {
+  const overlayStrength = Number(config.paperOverlayStrength) || 0;
+  return `
+    <div class="field-row">
+      <label>模糊强度</label>
+      <span class="value" data-value-for="paperBlur">${Math.round(config.paperBlur)}</span>
+    </div>
+    ${rangeInput('paperBlur', config.paperBlur, 0, 100, 5, 'int', '纸张虚化强度')}
+    <div class="field-row">
+      <label for="paperOverlayStrength">底色叠加强度</label>
+      <span class="value" data-value-for="paperOverlayStrength">${Math.round(overlayStrength)}</span>
+    </div>
+    ${rangeInput('paperOverlayStrength', overlayStrength, 0, 100, 5, 'int', '虚化底色叠加强度')}
+    <div class="custom-color-row paper-overlay-color-row${overlayStrength > 0 ? '' : ' is-hidden'}"${overlayStrength > 0 ? '' : ' hidden'}>
+      ${colorSwatchButton({ id: 'paperOverlayColorInput', target: 'blur-overlay', color: config.paperOverlayColor, label: '虚化底色叠加颜色' })}
+      <div class="custom-color-info">
+        <span>叠加颜色</span>
+        <code>${esc(normalizeHex(config.paperOverlayColor, '#FFFFFF').toUpperCase())}</code>
+      </div>
+    </div>
+    ${videoFix}`;
 }
 
 function zoneSeg(activeZone) {
@@ -301,9 +566,11 @@ function multiLayoutListHtml(config) {
   const displayLayers = layers.slice().reverse();
   const rows = displayLayers
     .map((layer, index) => {
-      const style = ['frame', 'overlay', 'board'].includes(layer.style)
-        ? layer.style
-        : 'frame';
+      const style = layer.fixed?.enabled
+        ? 'fixed'
+        : ['frame', 'overlay', 'board'].includes(layer.style)
+          ? layer.style
+          : 'frame';
       return `
         <div class="multi-layout-card" data-layout-card="${esc(layer.id)}">
           <button type="button" class="layout-drag-handle" data-layout-drag-handle="${esc(layer.id)}" title="拖动调整版式顺序" aria-label="拖动调整版式顺序">${icon('dragHandle', 15)}</button>
@@ -428,7 +695,10 @@ function layoutNestedShadowControls(config) {
     </div>`;
 }
 
-function layoutSection(config) {
+function layoutSection(config, accentColors) {
+  if (config.fixed?.enabled) {
+    return `${fixedSelectedStyleHtml(config)}${fixedStyleCustomControlsHtml(config, accentColors)}`;
+  }
   const nestedShadowControls = layoutNestedShadowControls(config);
   if (config.style === 'board') {
     const ratioOptions = BOARD_RATIO_OPTIONS;
@@ -745,15 +1015,74 @@ function logoLink(label, action) {
   return `<button type="button" class="link-btn" data-action="${action}">${esc(label)}${icon('chevronRight', 10)}</button>`;
 }
 
+/** Background behind the logo group, matching the renderer's border logic. */
+function logoPreviewBackground(config) {
+  const frame = config.frame || {};
+  if (config.style === 'frame' && frame.kind === 'full') {
+    const mode = frame.borderColorMode;
+    if (mode === 'info' || mode === 'all') {
+      const zone = ['top', 'right', 'bottom', 'left'].includes(frame.zone)
+        ? frame.zone
+        : 'bottom';
+      const groups = Array.isArray(config.elementGroups) ? config.elementGroups : [];
+      const group =
+        groups.find(
+          (entry) =>
+            entry.hidden !== true &&
+            Array.isArray(entry.tokens) &&
+            entry.tokens.some((token) => token?.type === 'element' && token.id === 'logo'),
+        ) || null;
+      let side = zone;
+      if (group && group.id !== 'main') {
+        if (frame.fullMode === 'opposite') {
+          const opposite =
+            zone === 'top'
+              ? 'bottom'
+              : zone === 'bottom'
+                ? 'top'
+                : zone === 'left'
+                  ? 'right'
+                  : 'left';
+          side = group.frameSide === opposite ? opposite : zone;
+        } else if (['top', 'right', 'bottom', 'left'].includes(group.frameSide)) {
+          side = group.frameSide;
+        }
+      }
+      const raw =
+        mode === 'info'
+          ? side === zone
+            ? frame.infoColor
+            : null
+          : frame.sideColors?.[side];
+      if (raw === 'blur') {
+        return Number(config.paperOverlayStrength) > 0
+          ? normalizeHex(config.paperOverlayColor, '#FFFFFF')
+          : '#2F3531';
+      }
+      if (/^#[0-9a-f]{6}$/i.test(String(raw || ''))) return String(raw).toUpperCase();
+    }
+  }
+  if (
+    config.style === 'frame' &&
+    config.paperPreset === 'blur' &&
+    Number(config.paperOverlayStrength) > 0
+  ) {
+    return normalizeHex(config.paperOverlayColor, config.paperColor || '#FFFFFF');
+  }
+  return config.paperColor;
+}
+
 function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk, usedLogoElsewhere = false) {
   const mode = config.logo.mode;
+  const fixed = config.fixed?.enabled === true;
   const overlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
   const onImage = overlay || isBoard;
   const inkColor = overlay
     ? effectiveInk || resolveOverlayInk(config.overlay?.tone, null)
     : config.inkColor;
-  const lightVariant = onImage ? !isLightColor(inkColor) : isLightColor(config.paperColor);
+  const logoBackground = logoPreviewBackground(config);
+  const lightVariant = onImage ? !isLightColor(inkColor) : isLightColor(logoBackground);
   const rawRef = resolveLogo(config.logo, meta, lightVariant, userLogo);
   let logoRef = null;
   if (rawRef) {
@@ -766,7 +1095,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     ? isLightColor(inkColor)
       ? '#2C3833'
       : '#E8E2D7'
-    : config.paperColor;
+    : logoBackground;
   const variant = ['auto', 'color', 'mono', 'custom'].includes(config.logo?.variant)
     ? config.logo.variant
     : 'auto';
@@ -806,7 +1135,9 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     ['upload', '上传'],
     ['text', '文字'],
     ['none', '无'],
-  ].map(([value, label]) =>
+  ]
+    .filter(([value]) => !fixed || value === 'text' || value === 'none')
+    .map(([value, label]) =>
     segButton(
       label,
       'logo-mode',
@@ -947,7 +1278,15 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
         <div class="logo-info">
           <div class="logo-kicker">TEXT WORDMARK</div>
           <div class="logo-name">${logoText ? esc(logoText) : '文字标识'}</div>
-          <div class="logo-note">${autoMake ? '自动读取 Make 并显示对应相机品牌；没有映射时直接使用 Make。' : '可选择基础字体、书法字体或已上传字体；可单独设置粗细和颜色。'}</div>
+          <div class="logo-note">${
+            fixed
+              ? autoMake
+                ? '自动读取 Make 并显示对应相机品牌。'
+                : '使用文字标识。'
+              : autoMake
+                ? '自动读取 Make 并显示对应相机品牌；没有映射时直接使用 Make。'
+                : '可选择基础字体、书法字体或已上传字体；可单独设置粗细和颜色。'
+          }</div>
         </div>
       </div>
       <label class="meta-check logo-auto-make">
@@ -962,22 +1301,22 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
       <div class="text-field-wrap logo-text-field">
         <input id="logoTextInput" class="text-input" type="text" maxlength="40" value="${esc(logoText)}" placeholder="${autoMake ? '当前照片没有 Make 字段' : '输入文字标识，例如：VersoMark / Nikon'}" autocomplete="off" spellcheck="false"${autoMake ? ' disabled' : ''}>
       </div>
-      <div class="field-row">
+      <div class="field-row"${fixed ? ' hidden' : ''}>
         <label>标识字体</label>
         <span class="value">${esc(fontName)}</span>
       </div>
-      <div class="logo-font-row">
+      <div class="logo-font-row"${fixed ? ' hidden' : ''}>
         <button type="button" id="logoFontTrigger" class="font-picker-trigger" data-action="open-font-picker" data-value="logo" aria-label="选择文字标识字体">
           <span class="font-picker-value" style="font-family:${esc(logoFontFamily)}">${esc(fontName)}</span>
           <span class="font-picker-chevron">${icon('chevronRight', 15)}</span>
         </button>
       </div>
-      <div class="field-style-block logo-text-block">
+      <div class="field-style-block logo-text-block"${fixed ? ' hidden' : ''}>
         <div class="field-style-label"><span>字重</span><span class="value">${logoWeightValue === 'auto' ? '自动' : logoWeightValue}</span></div>
         ${seg('six field-weight-seg logo-weight-seg', logoWeightButtons)}
         <div class="field-style-scale"><span>细</span><span>常规</span><span>粗</span></div>
       </div>
-      <div class="field-style-block logo-text-block">
+      <div class="field-style-block logo-text-block"${fixed ? ' hidden' : ''}>
         <div class="field-style-label"><span>颜色</span><span class="value">${logoColorFollow ? '跟随字体颜色' : '自定义'}</span></div>
         <label class="meta-check field-follow-check">
           <input type="checkbox" id="logoColorFollowInput"${logoColorFollow ? ' checked' : ''}>
@@ -1009,7 +1348,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
 
   const customColor = normalizeHex(config.logo.customColor, '#B2492F').toUpperCase();
   const variantControl =
-    builtinBrand && (mode === 'auto' || mode === 'library')
+    !fixed && builtinBrand && (mode === 'auto' || mode === 'library')
       ? `
       <div class="field-row">
         <label>标识版本</label>
@@ -1051,7 +1390,7 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
             : ''
       }` 
       : '';
-  const showScale = mode === 'text' || (mode !== 'none' && (mode !== 'auto' || Boolean(logoRef)));
+  const showScale = !fixed && (mode === 'text' || (mode !== 'none' && (mode !== 'auto' || Boolean(logoRef))));
   const scaleControl = showScale
     ? `
       <div class="field-row">
@@ -1065,19 +1404,23 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
     <div class="panel-section" data-section="logo">
       <div class="section-head">
         <span class="section-num">02</span>
-        <h3>品牌标识</h3>
+        <h3>${fixed ? '文字标识' : '品牌标识'}</h3>
         <span class="section-hint">${
-          mode === 'none'
-            ? '已关闭'
-            : effectiveVariant === 'custom'
-              ? '自定义标识颜色'
-              : effectiveVariant === 'color'
-                ? '彩色标识'
-                : effectiveVariant === 'mono'
-                  ? '单色标识'
-                  : overlay
-                    ? '随水印明暗反色'
-                    : '自动适配纸色'
+          fixed
+            ? mode === 'none'
+              ? '已关闭'
+              : '仅文字'
+            : mode === 'none'
+              ? '已关闭'
+              : effectiveVariant === 'custom'
+                ? '自定义标识颜色'
+                : effectiveVariant === 'color'
+                  ? '彩色标识'
+                  : effectiveVariant === 'mono'
+                    ? '单色标识'
+                    : overlay
+                      ? '随水印明暗反色'
+                      : '自动适配纸色'
         }</span>
       </div>
       ${seg('five', modeButtons)}
@@ -1089,7 +1432,8 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
           ? '<p class="help">品牌标识已在其他版式中显示；当前版式只能关闭“无”。</p>'
           : ''
       }
-      <p class="help">分组和顺序在“位置”页调整。</p>
+      ${fixed ? '' : '<p class="help">分组和顺序在“位置”页调整。</p>'}
+      <div class="logo-mapping-entry">${logoLink('自定义品牌与型号映射', 'open-brand-mappings')}</div>
     </div>`;
 }
 
@@ -1098,10 +1442,13 @@ function logoSection(config, meta, item, ready, userLogo, userFonts, effectiveIn
 /* ------------------------------------------------------------------ */
 
 function elementsSection(config, meta, ready, customPatternAssets, usage = null) {
+  const fixed = config.fixed?.enabled === true;
+  const policy = fixed ? fixedStylePolicy(config.fixed.styleId) : null;
+  const hiddenFields = new Set(policy?.hiddenElements || []);
   const baseDefs = [
     {
       key: 'logo',
-      label: '品牌标识',
+      label: fixed ? '文字标识' : '品牌标识',
       icon: 'spark',
       active: config.logo.mode !== 'none',
       styleKey: null,
@@ -1157,31 +1504,62 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
     },
   ];
   const used = usage || layoutFieldUsage(config);
+  const flexibleFields = new Set(
+    fixed ? ['logo', ...(policy?.flexibleElements || [])] : [],
+  );
   const baseTiles = baseDefs
-    .map((def) =>
-      fieldTileHtml(
-        config,
-        def,
-        def.key === 'logo' ? used.logo : used.elements.has(def.key),
-      ),
+    .filter(
+      (def) =>
+        !fixed ||
+        (!hiddenFields.has(def.key) &&
+          (def.key !== 'logo' || policy?.allowLogo !== false)),
     )
+    .map((def) => {
+      const blocked = def.key === 'logo' ? used.logo : used.elements.has(def.key);
+      const locked = fixed && !flexibleFields.has(def.key);
+      return fieldTileHtml(
+        config,
+        { ...def, active: locked ? true : def.active },
+        fixed ? false : blocked,
+        locked,
+      );
+    })
     .join('');
 
   const customTexts = Array.isArray(config.customTexts) ? config.customTexts : [];
   const customList = customTexts
     .map((entry, index) => {
       const styleKey = `custom:${entry.id}`;
-      const enabled = entry.enabled !== false;
+      const toggleAllowed = !fixed || policy?.customTextToggle !== false;
+      const enabled = fixed && !toggleAllowed ? true : entry.enabled !== false;
       const blocked = used.customTexts.has(entry.id);
       return `
-        <div class="custom-text-item${enabled ? '' : ' is-off'}${blocked ? ' is-disabled' : ''}">
-          <button type="button" class="custom-text-toggle" data-action="toggle-custom-text" data-value="${esc(entry.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这段自定义文本`}"${blocked ? ' disabled' : ''}><span class="field-check">${icon('check', 9)}</span></button>
-          <input type="text" class="text-input text-input-inline" maxlength="48" value="${esc(entry.text)}" data-custom-id="${esc(entry.id)}" aria-label="自定义文本 ${index + 1}" placeholder="输入署名或补充文字…" autocomplete="off" spellcheck="false"${blocked ? ' disabled' : ''}>
-          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的字段设置" title="字段设置：数据 / 前后缀 / 文字样式"${blocked ? ' disabled' : ''}>Aa</button>
-          <button type="button" class="row-remove" data-action="remove-custom-text" data-value="${esc(entry.id)}" aria-label="删除自定义文本 ${index + 1}" title="删除这段文本"${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
+        <div class="custom-text-item${enabled ? '' : ' is-off'}${blocked && !fixed ? ' is-disabled' : ''}">
+          ${
+            toggleAllowed
+              ? `<button type="button" class="custom-text-toggle" data-action="toggle-custom-text" data-value="${esc(entry.id)}" aria-pressed="${enabled}" title="${blocked ? '该字段已在其他版式中显示' : `${enabled ? '隐藏' : '显示'}这段自定义文本`}"${blocked ? ' disabled' : ''}><span class="field-check">${icon('check', 9)}</span></button>`
+              : ''
+          }
+          <input type="text" class="text-input text-input-inline" maxlength="48" value="${esc(entry.text)}" data-custom-id="${esc(entry.id)}" aria-label="自定义文本 ${index + 1}" placeholder="输入署名或补充文字…" autocomplete="off" spellcheck="false"${blocked && !fixed ? ' disabled' : ''}>
+          <button type="button" class="field-aa${fieldStyleActive(config, styleKey) ? ' is-custom' : ''}" data-action="field-style" data-value="${esc(styleKey)}" aria-label="设置自定义文本 ${index + 1} 的字段设置" title="${fixed ? '字段数据改写' : '字段设置：数据 / 前后缀 / 文字样式'}"${blocked ? ' disabled' : ''}>Aa</button>
+          <button type="button" class="row-remove" data-action="remove-custom-text" data-value="${esc(entry.id)}" aria-label="删除自定义文本 ${index + 1}" title="删除这段文本"${fixed ? ' hidden' : ''}${blocked ? ' disabled' : ''}>${icon('x', 14)}</button>
         </div>`;
     })
     .join('');
+  const hideCustomTexts = fixed && policy?.hideCustomTexts === true;
+  const customTextSection = hideCustomTexts
+    ? ''
+    : `
+      <div class="sub-head">
+        <span class="sub-title">自定义文本</span>
+        <span class="sub-count">${customTexts.length}/8</span>
+        <button type="button" class="mini-add" data-action="add-custom-text"${fixed ? ' hidden' : ''}>${icon('plus', 13)}<span>添加文本</span></button>
+      </div>
+      ${
+        customTexts.length
+          ? `<div class="custom-text-list">${customList}</div>`
+          : '<p class="sub-empty">可以添加多条署名、备注或说明文字，每条都支持独立的字号、字重与颜色。</p>'
+      }`;
 
   const customPatterns = Array.isArray(config.customPatterns) ? config.customPatterns : [];
   const patternAssetMap =
@@ -1254,7 +1632,7 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
       <div class="section-head">
         <span class="section-num">03</span>
         <h3>水印元素</h3>
-        <span class="section-hint">可逐项调样式</span>
+        <span class="section-hint">${fixed ? '固定版式 · 仅数据' : '可逐项调样式'}</span>
       </div>
       <div class="field-grid">${baseTiles}</div>
       ${
@@ -1263,17 +1641,9 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
           : ''
       }
 
-      <div class="sub-head">
-        <span class="sub-title">自定义文本</span>
-        <span class="sub-count">${customTexts.length}/8</span>
-        <button type="button" class="mini-add" data-action="add-custom-text">${icon('plus', 13)}<span>添加文本</span></button>
-      </div>
-      ${
-        customTexts.length
-          ? `<div class="custom-text-list">${customList}</div>`
-          : '<p class="sub-empty">可以添加多条署名、备注或说明文字，每条都支持独立的字号、字重与颜色。</p>'
-      }
+      ${customTextSection}
 
+      <div class="elements-advanced"${fixed ? ' hidden' : ''}>
       <div class="sub-head">
         <span class="sub-title">自定义图案</span>
         <span class="sub-count">${customPatterns.length}/8</span>
@@ -1296,7 +1666,8 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
           : '<p class="sub-empty">从当前素材的其他 EXIF 或厂商私有 MakerNote 字段中选择；没有该字段时会自动跳过。</p>'
       }
 
-      <p class="help">点击字段右侧的 <b class="inline-aa">Aa</b> 可单独调整样式。</p>
+      </div>
+      ${fixed ? '<p class="help">点击 <b class="inline-aa">Aa</b> 可改写当前照片的字段数据。</p>' : '<p class="help">点击字段右侧的 <b class="inline-aa">Aa</b> 可单独调整样式。</p>'}
       ${missingNote}
     </div>`;
 }
@@ -2065,16 +2436,9 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
               ${isVideo ? videoPaperAutoColorFix(config) : ''}
             </div>`
           : activePaper?.type === 'blur'
-            ? `<div class="paper-blur-control">
-                <div class="field-row">
-                  <label>模糊强度</label>
-                  <span class="value" data-value-for="paperBlur">${Math.round(config.paperBlur)}</span>
-                </div>
-                ${rangeInput('paperBlur', config.paperBlur, 0, 100, 5, 'int', '纸张虚化强度')}
-                <div class="field-style-scale"><span>轻 · 0</span><span>强 · 100</span></div>
-                <p class="help">强度越高越接近大色块，越低越接近原图。</p>
-                ${isVideo ? videoPaperAutoColorFix(config, 'blur') : ''}
-              </div>`
+            ? `<div class="paper-blur-control">${paperBlurControlsHtml(config, {
+                videoFix: isVideo ? videoPaperAutoColorFix(config, 'blur') : '',
+              })}</div>`
             : ''
       }
       <div class="custom-color-row">
@@ -2083,6 +2447,88 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
           <span>自定义纯色底 · ${inkFollowPaper ? '文字自动反色' : '文字颜色固定'}</span>
           <code>${esc(config.paperColor)}</code>
         </div>
+      </div>`;
+  }
+
+  let frameColorControls = '';
+  if (config.style === 'frame' && config.frame?.kind === 'full') {
+    const frame = config.frame || {};
+    const colorMode = ['uniform', 'info', 'all'].includes(frame.borderColorMode)
+      ? frame.borderColorMode
+      : 'uniform';
+    const fallback = normalizeHex(config.paperColor, '#F3EEE4');
+    const infoBlur = frame.infoColor === 'blur';
+    const infoColor = infoBlur
+      ? fallback
+      : normalizeHex(frame.infoColor || fallback, fallback);
+    const sideLabels = { top: '上边', right: '右边', bottom: '下边', left: '左边' };
+    const sideRows = ['top', 'right', 'bottom', 'left']
+      .map((side) => {
+        const raw = frame.sideColors?.[side];
+        const isBlur = raw === 'blur';
+        const color = isBlur ? fallback : normalizeHex(raw || fallback, fallback);
+        return `<div class="frame-side-color-row${isBlur ? ' is-blur' : ''}">
+          <span class="frame-side-color-label">${sideLabels[side]}</span>
+          ${colorSwatchButton({
+            id: `frameSideColorInput-${side}`,
+            target: 'frame-side',
+            color,
+            label: `${sideLabels[side]}边框颜色`,
+            extra: `data-color-side="${side}"${isBlur ? ' data-blur-active="true"' : ''}`,
+          })}
+          <code>${isBlur ? '虚化渐变' : esc(color.toUpperCase())}</code>
+          <button type="button" class="frame-blur-toggle${isBlur ? ' is-active' : ''}" data-action="frame-color-blur" data-value="${side}" aria-pressed="${isBlur}" title="使用虚化渐变">虚化</button>
+        </div>`;
+      })
+      .join('');
+    const anyBlur =
+      (colorMode === 'info' && infoBlur) ||
+      (colorMode === 'all' && ['top', 'right', 'bottom', 'left'].some((side) => frame.sideColors?.[side] === 'blur'));
+    frameColorControls = `
+      <div class="frame-color-block">
+        <div class="field-row palette-heading">
+          <label>边框颜色分离</label>
+          <span class="value">${
+            colorMode === 'uniform'
+              ? '四边同色'
+              : colorMode === 'info'
+                ? '信息侧与其他边分离'
+                : '四边颜色各自独立'
+          }</span>
+        </div>
+        ${seg(
+          'three',
+          [
+            segButton('四边同色', 'frame-color-mode', 'uniform', colorMode === 'uniform'),
+            segButton('信息侧分离', 'frame-color-mode', 'info', colorMode === 'info'),
+            segButton('四边分离', 'frame-color-mode', 'all', colorMode === 'all'),
+          ].join(''),
+        )}
+        ${
+          colorMode === 'info'
+            ? `<div class="custom-color-row frame-color-row${infoBlur ? ' is-blur' : ''}">
+                ${colorSwatchButton({
+                  id: 'frameInfoColorInput',
+                  target: 'frame-info',
+                  color: infoColor,
+                  label: '信息侧边框颜色',
+                  extra: infoBlur ? 'data-blur-active="true"' : '',
+                })}
+                <div class="custom-color-info">
+                  <span>信息侧边框</span>
+                  <code>${infoBlur ? '虚化渐变' : esc(infoColor.toUpperCase())}</code>
+                </div>
+                <button type="button" class="frame-blur-toggle${infoBlur ? ' is-active' : ''}" data-action="frame-color-blur" data-value="info" aria-pressed="${infoBlur}" title="使用虚化渐变">虚化渐变</button>
+              </div>`
+            : ''
+        }
+        ${colorMode === 'all' ? `<div class="frame-side-colors">${sideRows}</div>` : ''}
+        ${anyBlur ? '<p class="help frame-blur-hint">虚化渐变使用纸张虚化参数。</p>' : ''}
+        ${
+          anyBlur && config.paperPreset !== 'blur'
+            ? `<div class="frame-blur-settings">${paperBlurControlsHtml(config)}</div>`
+            : ''
+        }
       </div>`;
   }
 
@@ -2098,6 +2544,7 @@ function fontSection(config, userFonts, effectiveInk, accentColors, isVideo = fa
       ${uploadBlock}
       ${colorControls}
       ${paperControls}
+      ${frameColorControls}
     </div>`;
 }
 
@@ -2352,12 +2799,17 @@ export function buildInspectorHtml({
   groupLayouts,
   previewComp,
   mobileTab = 'layout',
+  fixedStyleMenuOpen = false,
 }) {
   const isOverlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
+  const isFixed = config.fixed?.enabled === true;
+  const fixedPolicy = isFixed ? fixedStylePolicy(config.fixed.styleId) : null;
+  const showLogo = !fixedPolicy || fixedPolicy.allowLogo;
   const isSingle = config.style === 'frame' && config.frame.kind === 'single';
   const isWeighted = config.style === 'frame' && config.frame.kind === 'full' && config.frame.fullMode === 'weighted';
   const isOpposite = config.style === 'frame' && config.frame.kind === 'full' && config.frame.fullMode === 'opposite';
+  const fixedStyleMenu = isFixed && fixedStyleMenuOpen === true;
   const isMultiMode = config.layoutMode === 'multi';
   const multiEditing = isMultiMode && Boolean(config.activeLayoutId);
   const multiOverview = isMultiMode && !multiEditing;
@@ -2376,20 +2828,23 @@ export function buildInspectorHtml({
 
   const styleOptions = `
     <div class="style-options">
-      ${styleCard('frame', config.style === 'frame', frameDescription)}
+      ${styleCard('frame', config.style === 'frame' && !isFixed, frameDescription)}
       ${styleCard('overlay', isOverlay, overlayDescription)}
       ${styleCard('board', isBoard, isBoard ? '画面居中 · 背景板' : '画面居中 · 圆角 / 阴影')}
+      ${styleCard('fixed', isFixed, FIXED_STYLE_DESCRIPTION)}
     </div>`;
 
   const styleHint = multiOverview
     ? `多版式 · ${layoutCount ? `${layoutCount} 层` : '空'}`
     : multiEditing
       ? `正在编辑 · ${layoutStyleName(config)}`
-      : isOverlay
-        ? '直接叠加'
-        : isBoard
-          ? '背景板'
-          : isSingle
+      : isFixed
+        ? '固定式' 
+        : isOverlay
+          ? '直接叠加'
+          : isBoard
+            ? '背景板'
+            : isSingle
             ? '单边框'
             : isOpposite
               ? '全边框 · 对边等宽'
@@ -2401,10 +2856,9 @@ export function buildInspectorHtml({
     ['layout', '版式', 'frame'],
     ['logo', '标识', 'spark'],
     ['elements', '元素', 'sliders'],
-    ['position', '位置', 'move'],
-    ['type', '外观', 'pen'],
+    ...(isFixed ? [] : [['position', '位置', 'move'], ['type', '外观', 'pen']]),
     ['output', '导出', 'download'],
-  ];
+  ].filter(([value]) => showLogo || value !== 'logo');
   const mobileTabsHtml = mobileTabDefs
     .map(
       ([value, label, iconName]) => {
@@ -2418,6 +2872,39 @@ export function buildInspectorHtml({
       },
     )
     .join('');
+
+  if (fixedStyleMenu) {
+    return `
+      <div class="mobile-sheet-head">
+        <div class="mobile-sheet-row">
+          <div class="mobile-sheet-title">
+            <span class="eyebrow">WATERMARK</span>
+            <b>水印设计</b>
+          </div>
+          <div class="mobile-sheet-actions">
+            <button type="button" class="icon-btn" data-action="undo" title="撤销" aria-label="撤销">${icon('undo', 17)}</button>
+            <button type="button" class="icon-btn" data-action="redo" title="重做" aria-label="重做">${icon('redo', 17)}</button>
+            <button type="button" class="preset-trigger" data-action="open-presets" title="水印预设：保存与套用" aria-label="水印预设">${icon('archive', 15)}<span>预设</span></button>
+            <button type="button" class="icon-btn" data-action="reset" title="恢复默认样式" aria-label="恢复默认样式">${icon('reset', 17)}</button>
+            <button type="button" class="icon-btn" data-action="close-inspector" title="完成设置" aria-label="完成设置">${icon('check', 17)}</button>
+          </div>
+        </div>
+      </div>
+      <div class="inspector-head">
+        <div class="inspector-title">
+          <div class="eyebrow">WATERMARK</div>
+          <h2>水印设计</h2>
+        </div>
+        <div class="inspector-head-actions">
+          <button type="button" class="icon-btn" data-action="undo" title="撤销" aria-label="撤销">${icon('undo', 17)}</button>
+          <button type="button" class="icon-btn" data-action="redo" title="重做" aria-label="重做">${icon('redo', 17)}</button>
+          <button type="button" class="preset-trigger" data-action="open-presets" title="水印预设：保存与套用" aria-label="水印预设">${icon('archive', 15)}<span>预设</span></button>
+          <button type="button" class="icon-btn" data-action="reset" title="恢复默认样式" aria-label="恢复默认样式">${icon('reset', 17)}</button>
+          <button type="button" class="icon-btn inspector-close" data-action="close-inspector" title="关闭设置" aria-label="关闭设置">${icon('x', 17)}</button>
+        </div>
+      </div>
+      <div class="inspector-scroll fixed-style-menu-scroll">${fixedStyleMenuHtml(config)}</div>`;
+  }
 
   return `
     <div class="mobile-sheet-head">
@@ -2451,10 +2938,9 @@ export function buildInspectorHtml({
     </div>
     <nav class="inspector-jump" aria-label="设置分区">
       <button type="button" data-action="jump-section" data-value="layout">版式</button>
-      <button type="button" data-action="jump-section" data-value="logo">标识</button>
+      ${showLogo ? '<button type="button" data-action="jump-section" data-value="logo">标识</button>' : ''}
       <button type="button" data-action="jump-section" data-value="elements">元素</button>
-      <button type="button" data-action="jump-section" data-value="position">位置</button>
-      <button type="button" data-action="jump-section" data-value="type">外观</button>
+      ${isFixed ? '' : '<button type="button" data-action="jump-section" data-value="position">位置</button><button type="button" data-action="jump-section" data-value="type">外观</button>'}
       <button type="button" data-action="jump-section" data-value="output">导出</button>
     </nav>
     <div class="inspector-scroll">
@@ -2478,19 +2964,19 @@ export function buildInspectorHtml({
         }
         ${
           multiEditing
-            ? layoutSection(config)
+            ? layoutSection(config, accentColors)
             : `${layoutModeSwitchHtml(config)}
                ${
                  multiOverview
                    ? multiLayoutListHtml(config)
-                   : `${styleOptions}${layoutSection(config)}`
+                   : `${styleOptions}${layoutSection(config, accentColors)}`
                }`
         }
       </div>
-      ${logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk, otherFieldUsage.logo)}
+      ${showLogo ? logoSection(config, meta, item, ready, userLogo, userFonts, effectiveInk, otherFieldUsage.logo) : ''}
       ${elementsSection(config, meta, ready, customPatternAssets, otherFieldUsage)}
-      ${positionSection(config, meta, groupLayouts)}
-      ${fontSection(config, userFonts, effectiveInk, accentColors, item?.kind === 'video')}
+      ${isFixed ? '' : positionSection(config, meta, groupLayouts)}
+      ${isFixed ? '' : fontSection(config, userFonts, effectiveInk, accentColors, item?.kind === 'video')}
       ${outputSection(config, sourceFormat, ready, {
         isVideo: item?.kind === 'video',
         meta,
@@ -2778,7 +3264,38 @@ export function buildFieldStyleModalHtml({
   dateShowDate = null,
   dateShowTime = null,
   modelBrandAuto = null,
+  dataOnly = false,
 }) {
+  if (dataOnly) {
+    return `
+      <div class="modal-backdrop" data-modal-backdrop>
+        <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="fieldStyleModalTitle">
+          <div class="modal-head">
+            <div>
+              <div class="eyebrow">FIELD DATA</div>
+              <h2 id="fieldStyleModalTitle">${esc(title)} · 数据改写</h2>
+              <p>仅对当前照片生效。</p>
+            </div>
+            ${modalCloseButton()}
+          </div>
+          <div class="modal-body field-style-body">
+            <div class="field-style-block field-content-block">
+              <div class="field-style-label">
+                <span>数据</span>
+                <span class="value" data-field-content-state>${content?.hasOverride ? '当前照片已改写' : '当前照片识别值'}</span>
+              </div>
+              <div class="field-content-row">
+                <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="仅当前照片" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据">
+                <button type="button" class="btn btn-quiet field-content-reset" data-action="field-content-reset"${content?.hasOverride ? '' : ' disabled'}>重置</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer modal-footer-end">
+            <button type="button" class="btn btn-primary" data-action="field-style-confirm">完成</button>
+          </div>
+        </div>
+      </div>`;
+  }
   const isDateField = typeof dateSeparator === 'string';
   const dateSign = isDateField && dateSeparator ? dateSeparator : '.';
   const size = Number.isFinite(Number(style?.size)) ? Number(style.size) : 1;

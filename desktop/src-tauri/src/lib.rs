@@ -283,6 +283,12 @@ fn open_source_repo() -> Result<(), String> {
     open::that("https://github.com/VersoMark/VersoMark.github.io").map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn open_release_page() -> Result<(), String> {
+    open::that("https://github.com/VersoMark/VersoMark.github.io/releases/latest")
+        .map_err(|error| error.to_string())
+}
+
 
 fn supported_import_extension(path: &Path) -> bool {
     path.extension()
@@ -507,6 +513,7 @@ pub fn run() {
             choose_import_files,
             read_import_file_chunk,
             open_source_repo,
+            open_release_page,
             begin_stream_file,
             write_stream_chunk,
             finish_stream_file,
@@ -527,7 +534,7 @@ pub fn run() {
                 .cloned()
                 .expect("main window config is missing");
             let app_handle = app.handle().clone();
-            WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+            let window = WebviewWindowBuilder::from_config(app.handle(), &window_config)?
                 .on_download(move |_webview, event| {
                     match event {
                         DownloadEvent::Requested { destination, .. } => {
@@ -560,6 +567,17 @@ pub fn run() {
                     true
                 })
                 .build()?;
+            // Canvas contents can be discarded while the window is inactive.
+            // Ask the page to repaint as soon as this window gets focus again.
+            let refresh_window = window.clone();
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Focused(true)) {
+                    let _ = refresh_window.eval(
+                        "(function(){if(typeof window.__versomarkRefreshCanvas==='function'){"
+                            + "window.__versomarkRefreshCanvas();}})();",
+                    );
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

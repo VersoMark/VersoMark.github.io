@@ -87,8 +87,14 @@ function baseFieldData(key, meta, config) {
       return String(meta?.focalText || '').replace(/mm$/i, '');
     case 'aperture':
       return String(meta?.apertureText || '').replace(/^f\//i, '');
-    case 'shutter':
-      return String(meta?.exposureText || '').replace(/s$/i, '');
+    case 'shutter': {
+      const shutter = String(meta?.exposureText || '').replace(/s$/i, '');
+      return config?.style === 'frame' &&
+        config.fixed?.enabled === true &&
+        config.fixed.styleId === 'viewfinder'
+        ? shutter.replace(/^1\s*\/\s*/, '')
+        : shutter;
+    }
     case 'iso':
       return String(meta?.isoText || '').replace(/^ISO\s+/i, '');
     case 'date':
