@@ -573,8 +573,7 @@ pub fn run() {
             window.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Focused(true)) {
                     let _ = refresh_window.eval(
-                        "(function(){if(typeof window.__versomarkRefreshCanvas==='function'){"
-                            + "window.__versomarkRefreshCanvas();}})();",
+                        "(function(){if(typeof window.__versomarkRefreshCanvas==='function'){window.__versomarkRefreshCanvas();}})();",
                     );
                 }
             });
