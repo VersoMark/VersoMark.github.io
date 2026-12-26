@@ -46,6 +46,7 @@ import {
   splitAccentVariants,
   VIEWFINDER_BUFFER_MAX,
   VIEWFINDER_COUNTER_MAX,
+  VIEWFINDER_METERING_MODES,
   VIEWFINDER_MODES,
   formatViewfinderCounterDisplay,
 } from './renderer.js';
@@ -235,6 +236,28 @@ function fixedSelectedStyleHtml(config) {
     </button>`;
 }
 
+function viewfinderMeteringIcon(modeId) {
+  const brackets =
+    '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>';
+  let glyph = '';
+  if (modeId === 'evaluative') {
+    glyph =
+      '<g fill="currentColor" stroke="none"><circle cx="8" cy="8" r="0.9"/><circle cx="12" cy="8" r="0.9"/><circle cx="16" cy="8" r="0.9"/><circle cx="8" cy="12" r="0.9"/><circle cx="12" cy="12" r="0.9"/><circle cx="16" cy="12" r="0.9"/><circle cx="8" cy="16" r="0.9"/><circle cx="12" cy="16" r="0.9"/><circle cx="16" cy="16" r="0.9"/></g>';
+  } else if (modeId === 'center') {
+    glyph =
+      '<circle cx="12" cy="12" r="5.3"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>';
+  } else if (modeId === 'partial') {
+    glyph =
+      '<path d="M9.4 5.7C4.8 8 4.8 16 9.4 18.3M14.6 5.7C19.2 8 19.2 16 14.6 18.3"/>';
+  } else if (modeId === 'spot') {
+    glyph = '<circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>';
+  } else if (modeId === 'highlight') {
+    glyph =
+      '<circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><path d="M12 4.3v2.5M12 17.2v2.5M4.3 12h2.5M17.2 12h2.5M6.55 6.55l1.75 1.75M15.7 15.7l1.75 1.75M17.45 6.55l-1.75 1.75M8.3 15.7l-1.75 1.75"/>';
+  }
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${brackets}${glyph}</svg>`;
+}
+
 function fixedViewfinderControlsHtml(config) {
   const aspect = ['auto', '3:2', '4:3'].includes(config.viewfinder?.aspect)
     ? config.viewfinder.aspect
@@ -246,6 +269,10 @@ function fixedViewfinderControlsHtml(config) {
   );
   const rawMode = String(modeEntry?.text || 'A').trim().toUpperCase();
   const mode = VIEWFINDER_MODES.includes(rawMode) ? rawMode : 'A';
+  const metering =
+    VIEWFINDER_METERING_MODES.find(
+      (entry) => entry.id === config.viewfinder?.metering,
+    ) || VIEWFINDER_METERING_MODES[0];
   const counterMode = config.viewfinder?.counterMode === 'buffer' ? 'buffer' : 'remaining';
   const rawCounter = Number(config.viewfinder?.counter);
   const counter = Math.max(
@@ -303,6 +330,20 @@ function fixedViewfinderControlsHtml(config) {
           .map((value) => segButton(value, 'viewfinder-mode', value, mode === value))
           .join(''),
       )}
+      <div class="field-row palette-heading">
+        <label>测光</label>
+        <span class="value">${esc(metering.name)}</span>
+      </div>
+      <div class="viewfinder-metering-picker" role="group" aria-label="测光模式">
+        ${VIEWFINDER_METERING_MODES.map((entry) => {
+          const active = entry.id === metering.id;
+          return `<button type="button" class="viewfinder-metering-btn${active ? ' is-active' : ''}" data-action="viewfinder-metering" data-value="${esc(entry.id)}" aria-pressed="${active}" title="${esc(entry.name)}">
+            <span class="viewfinder-metering-icon" aria-hidden="true">${viewfinderMeteringIcon(entry.id)}</span>
+            <span class="viewfinder-metering-label">${esc(entry.shortName)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      <p class="help viewfinder-metering-help">${esc(metering.description)}</p>
       <div class="field-row palette-heading">
         <label>计数类型</label>
         <span class="value">${esc(counterLabel)}</span>
@@ -3266,7 +3307,16 @@ export function buildFieldStyleModalHtml({
   dateShowTime = null,
   modelBrandAuto = null,
   dataOnly = false,
+  shutterValueOnly = false,
 }) {
+  const shutterRule = shutterValueOnly === true;
+  const contentPlaceholder = shutterRule ? '1/200、0.2、2 或 2.5' : '仅当前照片';
+  const contentRule = shutterRule
+    ? '<p class="help field-content-rule" id="fieldContentRule">只支持 1/200、0.2、2 或 2.5 这类快门值，不能包含单位或其他文字。</p>'
+    : '';
+  const contentError = shutterRule
+    ? '<p class="help field-content-error" data-field-content-error role="alert" hidden>格式不支持，请填写 1/200、0.2、2 或 2.5 这类快门值。</p>'
+    : '';
   if (dataOnly) {
     return `
       <div class="modal-backdrop" data-modal-backdrop>
@@ -3286,9 +3336,11 @@ export function buildFieldStyleModalHtml({
                 <span class="value" data-field-content-state>${content?.hasOverride ? '当前照片已改写' : '当前照片识别值'}</span>
               </div>
               <div class="field-content-row">
-                <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="仅当前照片" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据">
+                <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="${contentPlaceholder}" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据"${shutterRule ? ' aria-describedby="fieldContentRule" aria-invalid="false"' : ''}>
                 <button type="button" class="btn btn-quiet field-content-reset" data-action="field-content-reset"${content?.hasOverride ? '' : ' disabled'}>重置</button>
               </div>
+              ${contentRule}
+              ${contentError}
             </div>
           </div>
           <div class="modal-footer modal-footer-end">
@@ -3365,9 +3417,11 @@ export function buildFieldStyleModalHtml({
               <span class="value" data-field-content-state>${content?.hasOverride ? '当前照片已改写' : '当前照片识别值'}</span>
             </div>
             <div class="field-content-row">
-              <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="仅当前照片" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据">
+              <input id="fieldContentInput" class="field-text-input" type="text" value="${esc(content?.data || '')}" placeholder="${contentPlaceholder}" maxlength="200" autocomplete="off" spellcheck="false" aria-label="字段显示数据"${shutterRule ? ' aria-describedby="fieldContentRule" aria-invalid="false"' : ''}>
               <button type="button" class="btn btn-quiet field-content-reset" data-action="field-content-reset"${content?.hasOverride ? '' : ' disabled'}>重置</button>
             </div>
+            ${contentRule}
+            ${contentError}
             <p class="help">这里只填写数据本身，不包含下面的前后缀。数据改写仅对当前照片生效，不会写入预设。</p>
           </div>
 

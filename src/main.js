@@ -99,6 +99,7 @@ import {
   resolveOverlayInk,
   VIEWFINDER_BUFFER_MAX,
   VIEWFINDER_COUNTER_MAX,
+  VIEWFINDER_METERING_IDS,
   VIEWFINDER_MODES,
   formatViewfinderCounterDisplay,
 } from './renderer.js';
@@ -146,6 +147,7 @@ import {
   clearFieldDataOverride,
   fieldAffixStyleConfig,
   fieldContentSettings,
+  isValidShutterValue,
   setFieldDataOverride,
 } from './text-items.js';
 import {
@@ -4180,6 +4182,7 @@ function openFieldStyleModal(key, { replace = false } = {}) {
     dateShowTime: key === 'date' ? state.config.dateShowTime === true : null,
     modelBrandAuto: key === 'model' ? state.config.modelBrandAuto === true : null,
     dataOnly: state.config.style === 'frame' && state.config.fixed?.enabled === true,
+    shutterValueOnly: key === 'shutter',
   });
   if (replace && state.modal?.type === 'field-style') {
     replaceTopModal(html, { type: 'field-style', key });
@@ -4286,6 +4289,19 @@ function setFieldContentInputValue(value) {
   if (input && input.value !== value) input.value = value;
 }
 
+function syncShutterContentValidity(valid) {
+  if (state.modal?.type !== 'field-style' || state.modal.key !== 'shutter') return;
+  const input = dom.modalRoot.querySelector('#fieldContentInput');
+  if (!input) return;
+  const invalid = valid !== true;
+  input.classList.toggle('is-invalid', invalid);
+  input.setAttribute('aria-invalid', String(invalid));
+  const error = dom.modalRoot.querySelector('[data-field-content-error]');
+  if (error) error.hidden = !invalid;
+  const confirm = dom.modalRoot.querySelector('[data-action="field-style-confirm"]');
+  if (confirm) confirm.disabled = invalid;
+}
+
 function resetFieldContent() {
   if (state.modal?.type !== 'field-style') return;
   const key = state.modal.key;
@@ -4295,6 +4311,7 @@ function resetFieldContent() {
   const content = fieldContentSettings(key, meta, state.config);
   setFieldContentInputValue(content.data);
   syncFieldContentUi();
+  if (key === 'shutter') syncShutterContentValidity(true);
   schedulePreviewIfReady();
 }
 
@@ -6741,6 +6758,23 @@ function handleInspectorClick(event) {
       }, { rerender: true });
       break;
     }
+    case 'viewfinder-metering': {
+      if (
+        !VIEWFINDER_METERING_IDS.includes(value) ||
+        state.config.style !== 'frame' ||
+        !state.config.fixed?.enabled ||
+        state.config.fixed.styleId !== 'viewfinder'
+      ) {
+        break;
+      }
+      mutateConfig((config) => {
+        config.viewfinder = {
+          ...(config.viewfinder || {}),
+          metering: value,
+        };
+      }, { rerender: true });
+      break;
+    }
     case 'frame-color-blur': {
       const side = value;
       mutateConfig((config) => {
@@ -7646,7 +7680,17 @@ function handleModalInput(event) {
     const key = state.modal.key;
     const meta = getSelected()?.meta;
     if (!key || !meta) return;
-    setFieldDataOverride(meta, key, input.value);
+    let value = input.value;
+    if (key === 'shutter') {
+      value = value.trim();
+      if (!isValidShutterValue(value)) {
+        syncShutterContentValidity(false);
+        return;
+      }
+      if (input.value !== value) input.value = value;
+      syncShutterContentValidity(true);
+    }
+    setFieldDataOverride(meta, key, value);
     syncFieldContentUi();
     syncVerticalControls();
     schedulePreviewIfReady();
@@ -10111,10 +10155,15 @@ function handleModalClick(event) {
     case 'model-brand-auto':
       setModelBrandAuto(state.config.modelBrandAuto !== true);
       break;
-    case 'field-style-confirm':
+    case 'field-style-confirm': {
+      if (state.modal?.type === 'field-style' && state.modal.key === 'shutter') {
+        const input = dom.modalRoot.querySelector('#fieldContentInput');
+        if (input?.classList.contains('is-invalid')) break;
+      }
       commitFieldStyleSession();
       closeModal();
       break;
+    }
     case 'affix-style-confirm':
       commitAffixStyleSession();
       closeModal();

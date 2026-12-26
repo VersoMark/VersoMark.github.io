@@ -7437,6 +7437,70 @@ html.android-app .sidebars-toggle {
   border-top: 1px dashed var(--line);
 }
 
+.viewfinder-metering-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.viewfinder-metering-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 9.5px;
+  line-height: 1.2;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease,
+    color 0.16s ease;
+}
+
+.viewfinder-metering-btn:hover {
+  border-color: var(--ink);
+  background: var(--hover-tint);
+  color: var(--ink);
+}
+
+.viewfinder-metering-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.viewfinder-metering-icon {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--accent-deep);
+}
+
+.viewfinder-metering-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.viewfinder-metering-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewfinder-metering-help {
+  margin-top: 8px;
+}
+
 .fixed-film-colors {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -10302,6 +10366,16 @@ body.is-canvas-color-picking .modal-root {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 2px rgba(31, 40, 32, 0.06);
+}
+
+.field-text-input.is-invalid,
+.field-text-input.is-invalid:focus {
+  border-color: var(--update-red);
+  box-shadow: 0 0 0 2px rgba(194, 65, 45, 0.12);
+}
+
+.field-content-error {
+  color: var(--update-red);
 }
 
 .field-text-input::placeholder {

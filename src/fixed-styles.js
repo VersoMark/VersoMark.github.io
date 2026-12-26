@@ -4,6 +4,7 @@
  * data overrides and logo source/mode controls available.
  */
 import { normalizeElementGroups } from './element-groups.js';
+import { VIEWFINDER_SHUTTER_QUOTE_STYLE } from './text-items.js';
 
 const DARK_ACCENT = '#3B332D';
 const FILM_FONT = 'ark-pixel-12px-monospaced';
@@ -276,9 +277,10 @@ const viewfinderPreview = `
     <g fill="#93B357"><circle cx="76" cy="49" r="9"/><circle cx="118" cy="52" r="8"/><circle cx="160" cy="38" r="9"/><circle cx="201" cy="59" r="7"/><circle cx="223" cy="72" r="6"/></g>
     <g fill="#A6D24E">
       <circle cx="66" cy="135" r="2.8"/>
-      <rect x="78" y="130" width="12" height="11" rx="1.2" fill="none" stroke="#A6D24E" stroke-width="1.4"/>
-      <circle cx="84" cy="135.5" r="2.7" fill="none" stroke="#A6D24E" stroke-width="1.4"/>
-      <circle cx="84" cy="135.5" r="0.9"/>
+      <path d="M78 132.5v-2.5h2.5M87.5 130h2.5v2.5M90 138.5v2.5h-2.5M80.5 141h-2.5v-2.5" fill="none" stroke="#A6D24E" stroke-width="1.1"/>
+      <circle cx="81.5" cy="133" r="0.8"/><circle cx="84" cy="133" r="0.8"/><circle cx="86.5" cy="133" r="0.8"/>
+      <circle cx="81.5" cy="135.5" r="0.8"/><circle cx="84" cy="135.5" r="0.8"/><circle cx="86.5" cy="135.5" r="0.8"/>
+      <circle cx="81.5" cy="138" r="0.8"/><circle cx="84" cy="138" r="0.8"/><circle cx="86.5" cy="138" r="0.8"/>
       <rect x="100" y="132" width="5" height="8"/><rect x="108" y="132" width="5" height="8"/><rect x="116" y="132" width="5" height="8"/>
       <rect x="129" y="132" width="4" height="8"/><rect x="136" y="132" width="4" height="8"/><rect x="143" y="132" width="4" height="8"/>
       <rect x="155" y="131" width="5" height="9" transform="skewX(-8)"/>
@@ -467,7 +469,11 @@ export function fixedVisualConfig(id) {
       vertical: 15,
     };
     fieldAffixes = {
-      shutter: { prefix: '', suffix: '' },
+      shutter: {
+        prefix: '',
+        suffix: '',
+        suffixStyle: { ...VIEWFINDER_SHUTTER_QUOTE_STYLE },
+      },
       aperture: {
         prefix: 'F ',
         suffix: '',
@@ -551,6 +557,7 @@ export function fixedVisualConfig(id) {
     modelBrandAuto: false,
     viewfinder: {
       aspect: 'auto',
+      metering: 'evaluative',
       counterMode: 'remaining',
       counter: 100,
       buffer: 11,

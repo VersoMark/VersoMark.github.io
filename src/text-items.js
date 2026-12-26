@@ -20,6 +20,15 @@ export const TEXT_ROLE_STYLES = {
   detail: { family: 'sans', weight: 400, lineHeight: 1.22, scale: 1, tracking: 0.035 },
 };
 
+/** Double-prime suffix used by the viewfinder's full-second shutter readout. */
+export const VIEWFINDER_SHUTTER_QUOTE_STYLE = {
+  fontFollow: false,
+  font: 'sans',
+  weight: 500,
+  size: 0.82,
+  vertical: 0,
+};
+
 const FIELD_LABELS = BASE_ELEMENT_LABELS;
 const BASE_FIELD_AFFIX_DEFAULTS = {
   focal: { prefix: '', suffix: 'mm' },
@@ -27,6 +36,54 @@ const BASE_FIELD_AFFIX_DEFAULTS = {
   shutter: { prefix: '', suffix: 's' },
   iso: { prefix: 'ISO ', suffix: '' },
 };
+const SHUTTER_NUMBER_PATTERN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/**
+ * Reads a shutter value and returns its viewfinder data.
+ *
+ * Only three input shapes are supported: a fraction (1/200), a decimal
+ * fraction of a second (0.2), or a value of at least one second (2). The
+ * viewfinder hides "1/" and uses the denominator; a sub-second decimal is
+ * converted to its hundredths denominator first (0.2 -> 1/20 -> 20).
+ * Whole-second-or-longer values keep their text and get the quote suffix.
+ */
+export function shutterValueReadout(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (text.startsWith('1/')) {
+    const denominator = text.slice(2);
+    if (
+      !SHUTTER_NUMBER_PATTERN.test(denominator) ||
+      !(Number(denominator) > 0)
+    ) {
+      return null;
+    }
+    return { type: 'fraction', value: text, display: denominator, quote: false };
+  }
+  if (!SHUTTER_NUMBER_PATTERN.test(text)) return null;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 1) {
+    const denominator = Number((seconds * 100).toPrecision(12));
+    if (!(denominator > 0)) return null;
+    const display = Number.isInteger(denominator)
+      ? String(denominator)
+      : denominator.toFixed(12).replace(/0+$/, '').replace(/\.$/, '');
+    if (!(Number(display) > 0)) return null;
+    return {
+      type: 'decimal',
+      value: text,
+      display,
+      quote: false,
+    };
+  }
+  return { type: 'seconds', value: text, display: text, quote: true };
+}
+
+/** Whether a shutter rewrite value is one of the supported numeric shapes. */
+export function isValidShutterValue(value) {
+  return shutterValueReadout(value) !== null;
+}
 
 function dateTimeClock(meta) {
   const full = String(meta?.dateTimeText || '').trim();
@@ -87,14 +144,8 @@ function baseFieldData(key, meta, config) {
       return String(meta?.focalText || '').replace(/mm$/i, '');
     case 'aperture':
       return String(meta?.apertureText || '').replace(/^f\//i, '');
-    case 'shutter': {
-      const shutter = String(meta?.exposureText || '').replace(/s$/i, '');
-      return config?.style === 'frame' &&
-        config.fixed?.enabled === true &&
-        config.fixed.styleId === 'viewfinder'
-        ? shutter.replace(/^1\s*\/\s*/, '')
-        : shutter;
-    }
+    case 'shutter':
+      return String(meta?.exposureText || '').replace(/s$/i, '');
     case 'iso':
       return String(meta?.isoText || '').replace(/^ISO\s+/i, '');
     case 'date':
@@ -176,14 +227,27 @@ export function fieldDataValue(key, meta, config) {
 
 /** Raw data and its template affixes, before rendering. */
 export function fieldTextParts(key, meta, config) {
-  const data = fieldDataValue(key, meta, config);
+  let data = fieldDataValue(key, meta, config);
   if (!data) return { prefix: '', data: '', suffix: '', text: '' };
   const affix = fieldAffixSettings(key, config);
+  let suffix = affix.suffix;
+  if (
+    key === 'shutter' &&
+    config?.style === 'frame' &&
+    config.fixed?.enabled === true &&
+    config.fixed.styleId === 'viewfinder'
+  ) {
+    const readout = shutterValueReadout(data);
+    if (readout) {
+      data = readout.display;
+      suffix = readout.quote ? '"' : '';
+    }
+  }
   return {
     prefix: affix.prefix,
     data,
-    suffix: affix.suffix,
-    text: `${affix.prefix}${data}${affix.suffix}`,
+    suffix,
+    text: `${affix.prefix}${data}${suffix}`,
   };
 }
 

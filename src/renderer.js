@@ -1,4 +1,8 @@
-import { TEXT_ROLE_STYLES, buildTextItemMap } from './text-items.js';
+import {
+  TEXT_ROLE_STYLES,
+  VIEWFINDER_SHUTTER_QUOTE_STYLE,
+  buildTextItemMap,
+} from './text-items.js';
 import {
   PART_SEPARATOR_GLYPHS,
   VERTICAL_FIELD_GLYPH,
@@ -22,6 +26,39 @@ const FONT_FILM_DOT = '"Ark Pixel 12px Monospaced", monospace';
 const FONT_VIEWFINDER_DSEG = '"DSEG7 Classic Bold Italic", monospace';
 const VIEWFINDER_GREEN = '#A6D24E';
 export const VIEWFINDER_MODES = ['P', 'S', 'A', 'M'];
+export const VIEWFINDER_METERING_MODES = [
+  {
+    id: 'evaluative',
+    name: '评价/矩阵测光',
+    shortName: '评价/矩阵',
+    description: '综合整个画面的多区测光，多数单反的默认模式',
+  },
+  {
+    id: 'center',
+    name: '中央重点测光',
+    shortName: '中央重点',
+    description: '以画面中央为主要权重，同时兼顾整体亮度',
+  },
+  {
+    id: 'partial',
+    name: '局部测光',
+    shortName: '局部',
+    description: '测量中央较大的局部区域，适合逆光主体',
+  },
+  {
+    id: 'spot',
+    name: '点测光',
+    shortName: '点测',
+    description: '只测量画面中心很小的区域，适合精确控制单点曝光',
+  },
+  {
+    id: 'highlight',
+    name: '高光重点测光',
+    shortName: '高光重点',
+    description: '优先保留高光细节，适合舞台和高反差场景',
+  },
+];
+export const VIEWFINDER_METERING_IDS = VIEWFINDER_METERING_MODES.map((mode) => mode.id);
 const VIEWFINDER_INFO_WIDTH_RATIO = 0.80;
 
 export const PREVIEW_MAX_EDGE = 1800;
@@ -1040,12 +1077,20 @@ function readFieldStyle(config, key) {
 
 /** Per-side prefix/suffix override. Null means follow the field's data style. */
 function readAffixStyle(config, key, side) {
-  const source =
+  const stored =
     config.fieldAffixes &&
     config.fieldAffixes[key] &&
     typeof config.fieldAffixes[key][`${side}Style`] === 'object'
       ? config.fieldAffixes[key][`${side}Style`]
       : {};
+  const source =
+    Object.keys(stored).length ||
+    key !== 'shutter' ||
+    side !== 'suffix' ||
+    config.fixed?.enabled !== true ||
+    config.fixed.styleId !== 'viewfinder'
+      ? stored
+      : VIEWFINDER_SHUTTER_QUOTE_STYLE;
   const sizeNumber = Number(source.size);
   const size =
     Number.isFinite(sizeNumber) && sizeNumber > 0 ? clamp(sizeNumber, 0.2, 5) : null;
@@ -2567,7 +2612,7 @@ function viewfinderCounterMetrics(ctx, comp, box) {
   };
 }
 
-/** Width of the decorative dot + camera icon and of the counter on both sides. */
+/** Width of the decorative dot + metering icon and of the counter on both sides. */
 function viewfinderRowMetrics(ctx, comp, box) {
   const iconSize = Math.max(6, Math.min(box.h * 0.64, comp.localH * 0.36));
   const gap = iconSize * 0.7;
@@ -2579,7 +2624,7 @@ function viewfinderRowMetrics(ctx, comp, box) {
 }
 
 /**
- * The viewfinder readout is one visual row: the dot, camera icon, info text
+ * The viewfinder readout is one visual row: the dot, metering icon, info text
  * and the counter. Center that complete row under the photo instead of only
  * centering the text group (which used to make the row drift to the right).
  */
@@ -2628,6 +2673,84 @@ function applyViewfinderInfoScale(ctx, comp, config) {
   ctx.translate(center, 0);
   ctx.scale(scale, 1);
   ctx.translate(-center, 0);
+}
+
+function drawViewfinderMeteringIcon(ctx, iconSize, mode) {
+  const half = iconSize / 2;
+  const corner = iconSize * 0.34;
+  const inset = iconSize * 0.12;
+  const dotAt = (x, y, radius) => {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  // Every classic DSLR metering icon sits inside the AF-area brackets.
+  ctx.beginPath();
+  ctx.moveTo(-half + inset, -half + inset + corner);
+  ctx.lineTo(-half + inset, -half + inset);
+  ctx.lineTo(-half + inset + corner, -half + inset);
+  ctx.moveTo(half - inset - corner, -half + inset);
+  ctx.lineTo(half - inset, -half + inset);
+  ctx.lineTo(half - inset, -half + inset + corner);
+  ctx.moveTo(half - inset, half - inset - corner);
+  ctx.lineTo(half - inset, half - inset);
+  ctx.lineTo(half - inset - corner, half - inset);
+  ctx.moveTo(-half + inset + corner, half - inset);
+  ctx.lineTo(-half + inset, half - inset);
+  ctx.lineTo(-half + inset, half - inset - corner);
+  ctx.stroke();
+
+  if (mode === 'center') {
+    ctx.beginPath();
+    ctx.arc(0, 0, iconSize * 0.27, 0, Math.PI * 2);
+    ctx.stroke();
+    dotAt(0, 0, iconSize * 0.085);
+    return;
+  }
+
+  if (mode === 'evaluative') {
+    const step = iconSize * 0.2;
+    const radius = iconSize * 0.07;
+    for (let row = -1; row <= 1; row += 1) {
+      for (let column = -1; column <= 1; column += 1) {
+        dotAt(column * step, row * step, radius);
+      }
+    }
+    return;
+  }
+
+  if (mode === 'partial') {
+    const radius = iconSize * 0.27;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, Math.PI * 0.58, Math.PI * 1.42);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, -Math.PI * 0.42, Math.PI * 0.42);
+    ctx.stroke();
+    return;
+  }
+
+  if (mode === 'highlight') {
+    dotAt(0, 0, iconSize * 0.085);
+    ctx.beginPath();
+    for (let index = 0; index < 8; index += 1) {
+      const angle = (index * Math.PI) / 4;
+      ctx.moveTo(
+        Math.cos(angle) * iconSize * 0.19,
+        Math.sin(angle) * iconSize * 0.19,
+      );
+      ctx.lineTo(
+        Math.cos(angle) * iconSize * 0.31,
+        Math.sin(angle) * iconSize * 0.31,
+      );
+    }
+    ctx.stroke();
+    return;
+  }
+
+  // Spot: a single small meter point inside the brackets.
+  dotAt(0, 0, iconSize * 0.13);
 }
 
 export function splitAccentVariants(colors) {
@@ -3337,6 +3460,9 @@ function paintViewfinderDecorations(ctx, comp, config, meta, logo) {
   };
 
   const green = normalizeHex(config.inkColor, VIEWFINDER_GREEN);
+  const metering = VIEWFINDER_METERING_IDS.includes(config.viewfinder?.metering)
+    ? config.viewfinder.metering
+    : 'evaluative';
   const pads = getPads(comp, config);
   const leftLimit = Math.max(4, pads.u * 0.2);
   const rightLimit = comp.localW - Math.max(4, pads.u * 0.2);
@@ -3365,29 +3491,7 @@ function paintViewfinderDecorations(ctx, comp, config, meta, logo) {
     ctx.save();
     ctx.translate(iconX + iconSize / 2, centerY);
     ctx.lineWidth = Math.max(1, iconSize * 0.075);
-    const half = iconSize / 2;
-    const corner = iconSize * 0.34;
-    const inset = iconSize * 0.12;
-    ctx.beginPath();
-    ctx.moveTo(-half + inset, -half + inset + corner);
-    ctx.lineTo(-half + inset, -half + inset);
-    ctx.lineTo(-half + inset + corner, -half + inset);
-    ctx.moveTo(half - inset - corner, -half + inset);
-    ctx.lineTo(half - inset, -half + inset);
-    ctx.lineTo(half - inset, -half + inset + corner);
-    ctx.moveTo(half - inset, half - inset - corner);
-    ctx.lineTo(half - inset, half - inset);
-    ctx.lineTo(half - inset - corner, half - inset);
-    ctx.moveTo(-half + inset + corner, half - inset);
-    ctx.lineTo(-half + inset, half - inset);
-    ctx.lineTo(-half + inset, half - inset - corner);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, iconSize * 0.27, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, iconSize * 0.085, 0, Math.PI * 2);
-    ctx.fill();
+    drawViewfinderMeteringIcon(ctx, iconSize, metering);
     ctx.restore();
   }
 

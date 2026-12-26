@@ -12,6 +12,7 @@ import {
   readableInk,
   VIEWFINDER_BUFFER_MAX,
   VIEWFINDER_COUNTER_MAX,
+  VIEWFINDER_METERING_IDS,
 } from './renderer.js';
 import { boardEqualAllowed, normalizeBoardZone } from './board.js';
 import { FIXED_STYLE_IDS, fixedStylePolicy } from './fixed-styles.js';
@@ -71,6 +72,7 @@ export const DEFAULT_CONFIG = {
   },
   viewfinder: {
     aspect: 'auto',
+    metering: 'evaluative',
     counterMode: 'remaining',
     counter: 100,
     buffer: 11,
@@ -541,6 +543,11 @@ export function mergeConfig(raw) {
   }
 
   if (raw.viewfinder && typeof raw.viewfinder === 'object') {
+    base.viewfinder.metering = pick(
+      raw.viewfinder.metering,
+      VIEWFINDER_METERING_IDS,
+      base.viewfinder.metering,
+    );
     base.viewfinder.aspect = pick(
       raw.viewfinder.aspect,
       ['auto', '3:2', '4:3'],
