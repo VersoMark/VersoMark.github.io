@@ -1596,8 +1596,9 @@ function openLowAnimationPreferencePrompt() {
 
 function maybeAskLowAnimationPreference() {
   if (lowAnimationPromptAskedThisLoad || lowAnimationPromptPending) return;
+  if (refreshWebviewRuntimeClass()) return;
   if (readLowAnimationPreference() !== null) return;
-  if (!isSyncModeEnabled()) return;
+  if (!readSyncEncodePreference()) return;
   lowAnimationPromptPending = true;
   const open = async () => {
     if (state.exporting || state.modalStack.length > 0) {
@@ -1605,7 +1606,8 @@ function maybeAskLowAnimationPreference() {
       return;
     }
     lowAnimationPromptPending = false;
-    if (readLowAnimationPreference() !== null || !isSyncModeEnabled()) return;
+    if (refreshWebviewRuntimeClass()) return;
+    if (readLowAnimationPreference() !== null || !readSyncEncodePreference()) return;
     lowAnimationPromptAskedThisLoad = true;
     const answer = await openLowAnimationPreferencePrompt();
     if (answer === null) return;
@@ -13150,8 +13152,8 @@ function handleCanvasTouchTapCancel(event) {
 
 function canUseLightDesktopMotion() {
   return (
-    readLowAnimationPreference() === true &&
-    window.matchMedia('(min-width: 1141px)').matches
+    window.matchMedia('(min-width: 1141px)').matches &&
+    (readLowAnimationPreference() === true || refreshWebviewRuntimeClass())
   );
 }
 
@@ -13975,6 +13977,7 @@ function refreshWebviewRuntimeClass() {
   if (active) writeStoredBoolean(WEBVIEW_SYNC_MARKER_KEY, true);
   else active = readStoredBoolean(WEBVIEW_SYNC_MARKER_KEY);
   document.documentElement.classList.toggle('webview-runtime', active);
+  syncLowAnimationPreferenceClass();
   return active;
 }
 
@@ -14004,14 +14007,11 @@ function writeLowAnimationPreference(value) {
 
 function syncLowAnimationPreferenceClass() {
   if (typeof document === 'undefined') return;
+  const webviewRuntime = document.documentElement.classList.contains('webview-runtime');
   document.documentElement.classList.toggle(
     'low-animation',
-    readLowAnimationPreference() === true,
+    webviewRuntime || readLowAnimationPreference() === true,
   );
-}
-
-function isSyncModeEnabled() {
-  return refreshWebviewRuntimeClass() || readSyncEncodePreference();
 }
 
 function init() {
