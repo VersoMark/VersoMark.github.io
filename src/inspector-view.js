@@ -59,6 +59,7 @@ import {
   FIXED_STYLES,
   fixedFilmColorId,
   fixedStyleById,
+  fixedStyleName,
   fixedStylePolicy,
 } from './fixed-styles.js';
 
@@ -3682,7 +3683,9 @@ function presetSummary(config) {
   const isOverlay = config.style === 'overlay';
   const isBoard = config.style === 'board';
   let styleText;
-  if (isOverlay) {
+  if (config.fixed?.enabled === true) {
+    styleText = `固定式 · ${fixedStyleName(config.fixed.styleId)}`;
+  } else if (isOverlay) {
     styleText = '直接叠加';
   } else if (isBoard) {
     const modeText =
