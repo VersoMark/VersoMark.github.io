@@ -454,6 +454,7 @@ const exportKeepAlive = {
 };
 let dragDepth = 0;
 let stageScaleRaf = 0;
+let stageScaleReflowRaf = 0;
 let layoutTransitionTimer = 0;
 let railModeTransitionTimer = 0;
 let entryCanvasRevealAnimation = null;
@@ -2928,7 +2929,11 @@ function renderStageChrome() {
   applyStageScale();
 }
 
-function applyStageScale() {
+function applyStageScale({ verifyScrollbars = false } = {}) {
+  if (stageScaleReflowRaf) {
+    cancelAnimationFrame(stageScaleReflowRaf);
+    stageScaleReflowRaf = 0;
+  }
   const preview = state.preview;
   if (!preview) {
     dom.stageViewport.classList.remove('is-pannable', 'is-pan-active');
@@ -2939,23 +2944,53 @@ function applyStageScale() {
     return;
   }
   const viewport = dom.stageViewport;
-  if (!viewport.clientWidth || !viewport.clientHeight) return;
+  const measuredWidth = viewport.clientWidth;
+  const measuredHeight = viewport.clientHeight;
+  if (!measuredWidth || !measuredHeight) return;
   const styles = getComputedStyle(viewport);
   const padX = parseFloat(styles.paddingLeft) + parseFloat(styles.paddingRight);
   const padY = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
+  const borderY =
+    parseFloat(styles.borderTopWidth) + parseFloat(styles.borderBottomWidth);
   // Leave a tiny rounding margin; an exact pixel fit can make a fractional
-  // canvas repeatedly show/hide scrollbars in WebView.
-  const availableW = Math.max(40, viewport.clientWidth - padX - 1);
-  const availableH = Math.max(40, viewport.clientHeight - padY - 1);
+  // canvas repeatedly show/hide scrollbars in WebView. Height uses the
+  // border box so a horizontal scrollbar left from a zoomed view does not
+  // shrink the next fitted size; width keeps honoring the stable gutter.
+  const availableW = Math.max(40, measuredWidth - padX - 1);
+  const availableH = Math.max(40, viewport.offsetHeight - borderY - padY - 1);
   const fit = Math.min(availableW / preview.canvasW, availableH / preview.canvasH);
   const scale = Math.max(0.01, fit) * state.zoom;
   dom.previewCanvas.style.width = `${Math.max(1, preview.canvasW * scale)}px`;
   dom.previewCanvas.style.height = `${Math.max(1, preview.canvasH * scale)}px`;
   dom.zoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
-  dom.zoomReset.title = state.zoom === 1 ? '适应画布' : '恢复适应画布';
+  dom.zoomReset.title = state.zoom === 1 ? '放大到 300%' : '恢复适应画布';
   dom.zoomOut.disabled = state.zoom <= 1;
   dom.zoomIn.disabled = state.zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1];
   syncStagePanState();
+  // WebView can update scrollbar layout only after the new canvas size lands.
+  // At 100%, fit once more against the settled viewport.
+  if (!verifyScrollbars && state.zoom <= 1.001) {
+    if (
+      viewport.clientWidth !== measuredWidth ||
+      viewport.clientHeight !== measuredHeight
+    ) {
+      applyStageScale({ verifyScrollbars: true });
+      return;
+    }
+    scheduleStageScaleReflowCheck(measuredWidth, measuredHeight);
+  }
+}
+
+function scheduleStageScaleReflowCheck(width, height) {
+  if (stageScaleReflowRaf) cancelAnimationFrame(stageScaleReflowRaf);
+  stageScaleReflowRaf = requestAnimationFrame(() => {
+    stageScaleReflowRaf = 0;
+    const viewport = dom.stageViewport;
+    if (!viewport || !state.preview || state.zoom > 1.001) return;
+    if (viewport.clientWidth !== width || viewport.clientHeight !== height) {
+      applyStageScale({ verifyScrollbars: true });
+    }
+  });
 }
 
 function stageCanPan() {
@@ -13455,6 +13490,16 @@ function resetZoom() {
   applyStageScale();
 }
 
+function toggleZoomPercentButton() {
+  if (Math.abs(state.zoom - 1) < 0.001) {
+    const rect = dom.previewCanvas.getBoundingClientRect();
+    if (!state.preview || !rect.width || !rect.height) return;
+    zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return;
+  }
+  resetZoom();
+}
+
 function zoomAtPoint(clientX, clientY) {
   if (state.exporting) return false;
   const canvas = dom.previewCanvas;
@@ -13973,7 +14018,7 @@ function bindEvents() {
   dom.sidebarsToggle?.addEventListener('click', toggleSidebars);
   dom.zoomIn.addEventListener('click', () => changeZoom(1));
   dom.zoomOut.addEventListener('click', () => changeZoom(-1));
-  dom.zoomReset.addEventListener('click', resetZoom);
+  dom.zoomReset.addEventListener('click', toggleZoomPercentButton);
 
   attachPreviewCanvasEvents(dom.previewCanvas);
   window.addEventListener('pointermove', handleDragMove, { passive: false });
