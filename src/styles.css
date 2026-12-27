@@ -2168,7 +2168,9 @@ html.android-app .sidebars-toggle {
   }
 
   .workspace.is-sidebars-hidden .rail,
-  .workspace.is-sidebars-hidden .inspector {
+  .workspace.is-sidebars-hidden .inspector,
+  .workspace.is-view-sidebars-collapsed .rail,
+  .workspace.is-view-sidebars-collapsed .inspector {
     width: 0;
     border-color: transparent;
     opacity: 0;
@@ -11394,5 +11396,62 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     padding-bottom: calc(
       var(--desktop-stage-foot-height) + var(--desktop-stage-viewport-pad)
     );
+  }
+}
+
+/* ==========================================================================
+   Landing <-> workspace transition
+   The canvas fades first, then the visible sides fold away, and the page
+   itself cross-fades only after those pieces are out of the way. The compact
+   low-animation path keeps just the canvas and page fades.
+   ========================================================================== */
+
+#app.is-view-transitioning {
+  pointer-events: none;
+}
+
+.workspace.is-view-canvas-pending .preview-frame {
+  opacity: 0 !important;
+}
+
+@media (min-width: 861px) and (max-width: 1140px) {
+  .rail {
+    transition:
+      transform var(--motion-slow) var(--motion-ease),
+      opacity var(--motion-base) ease;
+  }
+
+  .workspace.is-view-sidebars-collapsed .rail {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-100%);
+  }
+
+  .workspace.is-view-sidebars-collapsed .inspector {
+    pointer-events: none;
+    transform: translateX(103%);
+  }
+
+  .workspace.is-view-sidebars-collapsed .drawer-scrim {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .workspace.is-view-sidebars-collapsed .rail {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(calc(-1 * var(--mobile-rail-height)));
+  }
+
+  .workspace.is-view-sidebars-collapsed .inspector {
+    pointer-events: none;
+    transform: translateY(100%);
+  }
+
+  .workspace.is-view-sidebars-collapsed .drawer-scrim {
+    opacity: 0;
+    pointer-events: none;
   }
 }

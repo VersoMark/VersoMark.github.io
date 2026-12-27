@@ -222,6 +222,11 @@ const LOW_ANIMATION_PREFERENCE_KEY = 'versomark-low-animation-preference';
 const SLOW_SINGLE_IMAGE_EXPORT_MS = 10000;
 const MIN_SYNC_IMPROVEMENT_MS = 500;
 const MIN_SYNC_IMPROVEMENT_RATIO = 0.2;
+// Low-performance mode keeps only the canvas and page opacity fades.
+const VIEW_TRANSITION_TIMING = {
+  full: { canvasOut: 150, canvasIn: 160, sidebars: 280, pageOut: 160, pageIn: 200 },
+  low: { canvasOut: 80, canvasIn: 80, sidebars: 0, pageOut: 90, pageIn: 110 },
+};
 const WEB_BUILD_VERSION =
   typeof __WEB_BUILD_VERSION__ === 'string' ? __WEB_BUILD_VERSION__ : '';
 const SUPPORTED_EXT = /\.(jpe?g|png|webp|avif|heic|heif|mp4|m4v|mov)$/i;
@@ -270,6 +275,8 @@ const $ = (selector, root = document) => root.querySelector(selector);
 
 const dom = {
   app: $('#app'),
+  main: $('#main'),
+  header: $('.site-header'),
   landing: $('#landing'),
   workspace: $('#workspace'),
   stage: $('#stage'),
@@ -371,6 +378,9 @@ const state = {
   imageBulkSelection: new Set(),
   preview: null,
   previewErrorId: null,
+  viewTransition: null,
+  entryCanvasPending: false,
+  entryCanvasArmed: false,
   tauriImportLoading: false,
   shutterSoundPreference: null,
   exportFallback: {
@@ -446,6 +456,7 @@ let dragDepth = 0;
 let stageScaleRaf = 0;
 let layoutTransitionTimer = 0;
 let railModeTransitionTimer = 0;
+let entryCanvasRevealAnimation = null;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -1603,7 +1614,7 @@ function maybeAskLowAnimationPreference() {
   if (!readSyncEncodePreference()) return;
   lowAnimationPromptPending = true;
   const open = async () => {
-    if (state.exporting || state.modalStack.length > 0) {
+    if (state.exporting || state.modalStack.length > 0 || state.viewTransition) {
       window.setTimeout(open, 300);
       return;
     }
@@ -2405,13 +2416,276 @@ function updateView() {
     state.compare = false;
     state.zoom = 1;
     state.drag = null;
+    state.entryCanvasPending = false;
+    state.entryCanvasArmed = false;
     dom.stageViewport.classList.remove('is-dragging-mode', 'is-drag-active');
-    closeInspectorDrawer();
+    dom.workspace.classList.remove('is-view-canvas-pending');
+    resetPreviewFrameViewTransitionStyle();
+    closeInspectorDrawerNow();
+    if (state.sidebarsHidden) setSidebarsHidden(false);
     if (changed) void renderLandingSpecimens();
   } else if (changed) {
     dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
   }
   scheduleHeaderFolderLayout();
+}
+
+/* ------------------------------------------------------------------ */
+/* Landing <-> workspace transitions                                  */
+/* ------------------------------------------------------------------ */
+
+function viewTransitionMotionIsLow() {
+  return document.documentElement.classList.contains('low-animation');
+}
+
+function canAnimateViewTransition() {
+  return !prefersReducedMotion();
+}
+
+function viewTransitionDurations() {
+  return viewTransitionMotionIsLow()
+    ? VIEW_TRANSITION_TIMING.low
+    : VIEW_TRANSITION_TIMING.full;
+}
+
+function viewTransitionWait(duration) {
+  const ms = Math.max(0, Number(duration) || 0);
+  return ms > 0
+    ? new Promise((resolve) => window.setTimeout(resolve, ms + 20))
+    : Promise.resolve();
+}
+
+function waitForViewTransitionIdle() {
+  if (!state.viewTransition) return Promise.resolve();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!state.viewTransition) resolve();
+      else window.setTimeout(check, 40);
+    };
+    check();
+  });
+}
+
+function setPageViewTransitionOpacity(opacity, duration) {
+  const elements =
+    window.innerWidth <= 1520 ? [dom.main, dom.header] : [dom.main];
+  for (const element of elements) {
+    if (!element) continue;
+    const style = element.style;
+    if (duration > 0) {
+      style.transition = `opacity ${duration}ms cubic-bezier(0.4, 0, 0.2, 1)`;
+      style.opacity = String(opacity);
+    } else {
+      style.transition = 'none';
+      style.opacity = String(opacity);
+    }
+  }
+  return viewTransitionWait(duration);
+}
+
+function resetPageViewTransitionStyles() {
+  for (const element of [dom.main, dom.header]) {
+    if (!element) continue;
+    element.style.transition = '';
+    element.style.opacity = '';
+  }
+}
+
+function cancelEntryCanvasReveal() {
+  const animation = entryCanvasRevealAnimation;
+  entryCanvasRevealAnimation = null;
+  if (!animation) return;
+  try {
+    animation.cancel();
+  } catch {
+    /* The animation may already have finished. */
+  }
+}
+
+function resetPreviewFrameViewTransitionStyle() {
+  cancelEntryCanvasReveal();
+  if (!dom.previewFrame) return;
+  dom.previewFrame.style.transition = '';
+  dom.previewFrame.style.opacity = '';
+}
+
+function fadeWorkspacePreviewOutForTransition(duration) {
+  cancelEntryCanvasReveal();
+  const frame = dom.previewFrame;
+  if (!frame || frame.hidden) return Promise.resolve();
+  if (duration > 0) {
+    frame.style.transition = `opacity ${duration}ms ease`;
+    frame.style.opacity = '0';
+  } else {
+    frame.style.transition = 'none';
+    frame.style.opacity = '0';
+  }
+  return viewTransitionWait(duration);
+}
+
+function revealEntryCanvasIfReady() {
+  if (!state.entryCanvasPending || !state.entryCanvasArmed) return false;
+  const item = getSelected();
+  if (!item || !state.preview || state.preview.itemId !== item.id) return false;
+  const frame = dom.previewFrame;
+  state.entryCanvasPending = false;
+  state.entryCanvasArmed = false;
+  dom.workspace?.classList.remove('is-view-canvas-pending');
+  if (!frame || frame.hidden) {
+    syncStageVisibility();
+  }
+  if (!frame || frame.hidden) return false;
+  const duration = viewTransitionDurations().canvasIn;
+  if (!prefersReducedMotion() && duration > 0 && typeof frame.animate === 'function') {
+    const animation = frame.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+    );
+    entryCanvasRevealAnimation = animation;
+    animation.finished
+      .then(() => {
+        if (entryCanvasRevealAnimation === animation) {
+          entryCanvasRevealAnimation = null;
+        }
+      })
+      .catch(() => {});
+  }
+  return true;
+}
+
+async function enterWorkspaceWithTransition(showWorkspace) {
+  if (!canAnimateViewTransition() || state.viewTransition) {
+    showWorkspace();
+    return false;
+  }
+  const low = viewTransitionMotionIsLow();
+  const timing = viewTransitionDurations();
+  state.viewTransition = 'entering';
+  dom.app.classList.add('is-view-transitioning');
+  dom.app.setAttribute('aria-busy', 'true');
+  resetPreviewFrameViewTransitionStyle();
+  resetPageViewTransitionStyles();
+  let switched = false;
+  try {
+    await setPageViewTransitionOpacity(0, timing.pageOut);
+    dom.workspace.classList.toggle('is-view-sidebars-collapsed', !low);
+    dom.workspace.classList.add('is-view-canvas-pending');
+    state.entryCanvasPending = true;
+    state.entryCanvasArmed = false;
+    showWorkspace();
+    switched = true;
+    await setPageViewTransitionOpacity(1, timing.pageIn);
+    if (!low) {
+      dom.workspace.classList.remove('is-view-sidebars-collapsed');
+      await viewTransitionWait(timing.sidebars);
+      applyStageScale();
+    }
+    state.entryCanvasArmed = true;
+    revealEntryCanvasIfReady();
+  } catch (error) {
+    console.error('无法播放进入工作台动画', error);
+    if (!switched) {
+      try {
+        showWorkspace();
+        switched = true;
+      } catch (fallbackError) {
+        console.error('无法切换到工作台', fallbackError);
+      }
+    }
+    state.entryCanvasArmed = true;
+    revealEntryCanvasIfReady();
+  } finally {
+    state.viewTransition = null;
+    dom.app.classList.remove('is-view-transitioning');
+    dom.app.removeAttribute('aria-busy');
+    dom.workspace.classList.remove('is-view-sidebars-collapsed');
+    resetPageViewTransitionStyles();
+    if (dom.app.dataset.view !== 'workspace') {
+      state.entryCanvasPending = false;
+      state.entryCanvasArmed = false;
+      dom.workspace.classList.remove('is-view-canvas-pending');
+    }
+  }
+  return true;
+}
+
+async function leaveWorkspaceWithTransition(finalize) {
+  if (!canAnimateViewTransition() || state.viewTransition) {
+    finalize();
+    return false;
+  }
+  const low = viewTransitionMotionIsLow();
+  const timing = viewTransitionDurations();
+  const canvasPending = state.entryCanvasPending;
+  state.viewTransition = 'leaving';
+  dom.app.classList.add('is-view-transitioning');
+  dom.app.setAttribute('aria-busy', 'true');
+  state.entryCanvasArmed = false;
+  invalidatePreview();
+  let committed = false;
+  try {
+    if (!canvasPending) {
+      await fadeWorkspacePreviewOutForTransition(timing.canvasOut);
+    }
+    if (!low) {
+      dom.workspace.classList.add('is-view-sidebars-collapsed');
+      await viewTransitionWait(timing.sidebars);
+    }
+    await setPageViewTransitionOpacity(0, timing.pageOut);
+    state.entryCanvasPending = false;
+    finalize();
+    committed = true;
+    await setPageViewTransitionOpacity(1, timing.pageIn);
+  } catch (error) {
+    console.error('无法播放离开工作台动画', error);
+    state.entryCanvasPending = false;
+    if (!committed) {
+      try {
+        finalize();
+        committed = true;
+      } catch (fallbackError) {
+        console.error('无法关闭工作台素材', fallbackError);
+      }
+    }
+  } finally {
+    state.viewTransition = null;
+    state.entryCanvasArmed = false;
+    dom.app.classList.remove('is-view-transitioning');
+    dom.app.removeAttribute('aria-busy');
+    dom.workspace.classList.remove(
+      'is-view-sidebars-collapsed',
+      'is-view-canvas-pending',
+    );
+    resetPageViewTransitionStyles();
+    resetPreviewFrameViewTransitionStyle();
+  }
+}
+
+async function fadeSelectedPreviewBeforeRemoval(finish) {
+  if (!canAnimateViewTransition() || state.viewTransition) {
+    finish();
+    return;
+  }
+  state.viewTransition = 'switching-image';
+  dom.app.classList.add('is-view-transitioning');
+  const timing = viewTransitionDurations();
+  let applied = false;
+  try {
+    await fadeWorkspacePreviewOutForTransition(timing.canvasOut);
+    resetPreviewFrameViewTransitionStyle();
+    // Reuse the pending-reveal canvas state so the next preview fades in.
+    state.entryCanvasPending = true;
+    state.entryCanvasArmed = true;
+    dom.workspace.classList.add('is-view-canvas-pending');
+    applied = true;
+    finish();
+  } catch (error) {
+    console.error('无法播放切换图片动画', error);
+    if (!applied) finish();
+  } finally {
+    state.viewTransition = null;
+    dom.app.classList.remove('is-view-transitioning');
+  }
 }
 
 function renderExportControls() {
@@ -2563,10 +2837,12 @@ function syncStageVisibility() {
   }
 
   if (state.preview && state.preview.itemId === item.id) {
-    dom.previewFrame.hidden = false;
-    dom.stageLoading.hidden = true;
-    dom.stageError.hidden = true;
-    return;
+    if (!(state.entryCanvasPending && !state.entryCanvasArmed)) {
+      dom.previewFrame.hidden = false;
+      dom.stageLoading.hidden = true;
+      dom.stageError.hidden = true;
+      return;
+    }
   }
 
   if (item.status === 'error') {
@@ -3168,6 +3444,7 @@ function closeInspectorDrawer() {
 /* ------------------------------------------------------------------ */
 
 function schedulePreviewIfReady() {
+  if (state.viewTransition === 'leaving') return;
   const item = getSelected();
   if (!item || item.status !== 'ready') return;
   if (state.previewRaf) cancelAnimationFrame(state.previewRaf);
@@ -3381,6 +3658,7 @@ async function renderPreviewNow() {
     syncStageVisibility();
     applyStageScale();
     syncDragUi();
+    revealEntryCanvasIfReady();
     // Auto tone / auto accent may resolve after the inspector was first painted
     // (before the bitmap was decoded). Refresh only when something visible changed.
     const needsInspectorRefresh =
@@ -3453,6 +3731,10 @@ function addFiles(files, options = {}) {
   }
   const incoming = Array.from(files || []);
   if (!incoming.length) return;
+  if (state.viewTransition) {
+    void waitForViewTransitionIdle().then(() => addFiles(incoming, options));
+    return;
+  }
   const accepted = [];
   let rejected = 0;
   for (const file of incoming) {
@@ -3482,10 +3764,17 @@ function addFiles(files, options = {}) {
   }
 
   state.queue.push(...items);
-  updateView();
-  if (wasEmpty) dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
-  refreshWorkspaceUi({ inspector: true });
-  processQueue();
+  const showWorkspace = () => {
+    updateView();
+    if (wasEmpty) dom.stageViewport.scrollTo?.({ top: 0, left: 0 });
+    refreshWorkspaceUi({ inspector: true });
+    processQueue();
+  };
+  if (wasEmpty && canAnimateViewTransition()) {
+    void enterWorkspaceWithTransition(showWorkspace);
+  } else {
+    showWorkspace();
+  }
 }
 
 /** Stores a newly uploaded photo; a quota failure never blocks editing. */
@@ -3559,6 +3848,8 @@ async function restoreUserPhotos() {
     return;
   }
   if (!Array.isArray(records) || !records.length) return;
+  await waitForViewTransitionIdle();
+  const wasEmpty = state.images.length === 0;
   const items = records.map(createStoredImageItem);
   state.images.push(...items);
   const current = getSelected();
@@ -3574,12 +3865,19 @@ async function restoreUserPhotos() {
     closeDecoded();
   }
   state.queue.push(...items);
-  updateView();
-  renderRail();
-  renderStageChrome();
-  renderInspector();
-  renderExportControls();
-  processQueue();
+  const showRestoredWorkspace = () => {
+    updateView();
+    renderRail();
+    renderStageChrome();
+    renderInspector();
+    renderExportControls();
+    processQueue();
+  };
+  if (wasEmpty && canAnimateViewTransition()) {
+    void enterWorkspaceWithTransition(showRestoredWorkspace);
+  } else {
+    showRestoredWorkspace();
+  }
 }
 
 async function prepareItem(item) {
@@ -3619,7 +3917,9 @@ async function prepareItem(item) {
     item.error = '';
     // Keep the original upload in IndexedDB for the next visit. Samples and
     // photos restored from IndexedDB never need to be written again.
-    if (!item.isSample && !item.persisted) void persistUserPhoto(item);
+    if (!item.isSample && !item.persisted && state.viewTransition !== 'leaving') {
+      void persistUserPhoto(item);
+    }
   } catch (error) {
     if (!state.images.includes(item)) return;
     console.error('无法读取素材', error);
@@ -3628,6 +3928,7 @@ async function prepareItem(item) {
     showToast(`${item.error}：${item.name}`, 'error', 4600);
   }
   if (!state.images.includes(item)) return;
+  if (state.viewTransition === 'leaving') return;
 
   let selectorChanged = false;
   if (state.selectedId === item.id && item.status === 'error') {
@@ -3663,11 +3964,13 @@ async function processQueue() {
     }
   } finally {
     state.processing = false;
-    renderExportControls();
-    const selected = getSelected();
-    if (selected) {
-      renderStageChrome();
-      if (selected.status === 'ready') schedulePreviewIfReady();
+    if (state.viewTransition !== 'leaving') {
+      renderExportControls();
+      const selected = getSelected();
+      if (selected) {
+        renderStageChrome();
+        if (selected.status === 'ready') schedulePreviewIfReady();
+      }
     }
   }
 }
@@ -3858,7 +4161,7 @@ function toggleSelectAllImages() {
 }
 
 function requestRemoveImages(ids) {
-  if (state.exporting) return;
+  if (state.exporting || state.viewTransition) return;
   const wanted = new Set(Array.isArray(ids) ? ids : [ids]);
   const items = state.images.filter((item) => wanted.has(item.id));
   if (!items.length) return;
@@ -3880,7 +4183,7 @@ function requestRemoveImages(ids) {
 }
 
 function removeImages(ids) {
-  if (state.exporting) return;
+  if (state.exporting || state.viewTransition) return;
   const idSet = new Set(Array.isArray(ids) ? ids : [ids]);
   if (!idSet.size) return;
   const removed = state.images.filter((item) => idSet.has(item.id));
@@ -3890,63 +4193,94 @@ function removeImages(ids) {
   );
   const remaining = state.images.filter((item) => !idSet.has(item.id));
   const selectedRemoved = idSet.has(state.selectedId);
-  const animateRemoval =
-    removed.length === 1 && remaining.length > 0 && !prefersReducedMotion();
-  const positions = animateRemoval ? captureRailPositions() : null;
-  const ghosted = animateRemoval
-    ? animateRemovedImageRow(imageRowById(removed[0].id))
-    : false;
   const revokeItemUrls = () => {
     for (const item of removed) {
       safeRevokeUrl(item.url);
       safeRevokeUrl(item.previewUrl);
     }
   };
-  if (ghosted) window.setTimeout(revokeItemUrls, 220);
-  else revokeItemUrls();
 
-  state.queue = state.queue.filter((queued) => !idSet.has(queued.id));
-  state.images = remaining;
-  for (const item of removed) {
-    if (!item.isSample) void deleteUserPhoto(item.id);
-    state.imageBulkSelection.delete(item.id);
-  }
-
-  if (!state.images.length) {
-    state.imageMultiSelect = false;
-    state.imageBulkSelection.clear();
-    invalidatePreview();
-    closeDecoded();
-    state.selectedId = null;
-    state.preview = null;
-    state.previewErrorId = null;
-    state.compare = false;
-    state.zoom = 1;
-    state.drag = null;
-    updateView();
-    renderRail();
-    renderStageChrome();
-    renderInspector();
-    renderExportControls();
+  if (!remaining.length) {
+    state.queue = [];
+    const finalizeRemoveAll = () => {
+      if (!state.images.some((item) => idSet.has(item.id))) return;
+      revokeItemUrls();
+      state.queue = state.queue.filter((queued) => !idSet.has(queued.id));
+      state.images = [];
+      for (const item of removed) {
+        if (!item.isSample) void deleteUserPhoto(item.id);
+        state.imageBulkSelection.delete(item.id);
+      }
+      state.imageMultiSelect = false;
+      state.imageBulkSelection.clear();
+      invalidatePreview();
+      closeDecoded();
+      state.selectedId = null;
+      state.preview = null;
+      state.previewErrorId = null;
+      state.compare = false;
+      state.zoom = 1;
+      state.drag = null;
+      updateView();
+      renderRail();
+      renderStageChrome();
+      renderInspector();
+      renderExportControls();
+    };
+    if (canAnimateViewTransition()) {
+      void leaveWorkspaceWithTransition(finalizeRemoveAll);
+    } else {
+      finalizeRemoveAll();
+    }
     return;
   }
 
-  let selectionChanged = false;
-  if (selectedRemoved) {
-    const nextIndex = Math.max(0, Math.min(firstRemovedIndex, state.images.length - 1));
-    const next = state.images[nextIndex] || state.images[0] || null;
-    if (next) {
-      setSelectionState(next.id);
-      selectionChanged = true;
-    }
-  }
+  const applyRemoval = () => {
+    const animateRemoval =
+      removed.length === 1 && !prefersReducedMotion();
+    const positions = animateRemoval ? captureRailPositions() : null;
+    const ghosted = animateRemoval
+      ? animateRemovedImageRow(imageRowById(removed[0].id))
+      : false;
+    if (ghosted) window.setTimeout(revokeItemUrls, 220);
+    else revokeItemUrls();
 
-  renderRail();
-  if (positions) animateRailReorder(positions);
-  renderStageChrome();
-  if (selectionChanged) renderInspector();
-  renderExportControls();
-  if (selectionChanged && getSelected()?.status === 'ready') schedulePreviewIfReady();
+    state.queue = state.queue.filter((queued) => !idSet.has(queued.id));
+    state.images = remaining;
+    for (const item of removed) {
+      if (!item.isSample) void deleteUserPhoto(item.id);
+      state.imageBulkSelection.delete(item.id);
+    }
+
+    let selectionChanged = false;
+    if (selectedRemoved) {
+      const nextIndex = Math.max(0, Math.min(firstRemovedIndex, state.images.length - 1));
+      const next = state.images[nextIndex] || state.images[0] || null;
+      if (next) {
+        setSelectionState(next.id);
+        selectionChanged = true;
+      }
+    }
+
+    renderRail();
+    if (positions) animateRailReorder(positions);
+    renderStageChrome();
+    if (selectionChanged) renderInspector();
+    renderExportControls();
+    if (selectionChanged && getSelected()?.status === 'ready') schedulePreviewIfReady();
+  };
+
+  const fadeSelectedPreview =
+    selectedRemoved &&
+    !prefersReducedMotion() &&
+    !state.entryCanvasPending &&
+    Boolean(state.preview && state.preview.itemId === state.selectedId) &&
+    Boolean(dom.previewFrame && !dom.previewFrame.hidden);
+  if (fadeSelectedPreview) {
+    void fadeSelectedPreviewBeforeRemoval(applyRemoval);
+  } else {
+    applyRemoval();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -13247,8 +13581,8 @@ async function animateLightSidebars() {
   }
 }
 
-function toggleSidebarsNow() {
-  state.sidebarsHidden = !state.sidebarsHidden;
+function setSidebarsHidden(hidden) {
+  state.sidebarsHidden = hidden === true;
   dom.workspace.classList.toggle('is-sidebars-hidden', state.sidebarsHidden);
   scheduleStageScale();
   const button = dom.sidebarsToggle;
@@ -13257,6 +13591,10 @@ function toggleSidebarsNow() {
     button.title = state.sidebarsHidden ? '显示两侧菜单' : '隐藏两侧菜单';
     button.setAttribute('aria-label', button.title);
   }
+}
+
+function toggleSidebarsNow() {
+  setSidebarsHidden(!state.sidebarsHidden);
 }
 
 function toggleSidebars() {
@@ -13672,7 +14010,7 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
-    if (state.exporting) return;
+    if (state.exporting || state.viewTransition) return;
     if (state.modal) {
       if (event.key === 'Escape' && state.canvasColorPick) {
         event.preventDefault();
@@ -13700,13 +14038,14 @@ function bindEvents() {
   });
 
   window.addEventListener('dragenter', (event) => {
-    if (state.exporting || !hasFiles(event)) return;
+    if (state.exporting || state.viewTransition || !hasFiles(event)) return;
     event.preventDefault();
     dragDepth += 1;
     dom.dropOverlay.hidden = false;
   });
   window.addEventListener('dragover', (event) => {
     if (!hasFiles(event)) return;
+    if (state.viewTransition) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     if (!state.exporting) dom.dropOverlay.hidden = false;
@@ -13718,6 +14057,7 @@ function bindEvents() {
   });
   window.addEventListener('drop', (event) => {
     if (!hasFiles(event)) return;
+    if (state.viewTransition) return;
     event.preventDefault();
     dragDepth = 0;
     dom.dropOverlay.hidden = true;
