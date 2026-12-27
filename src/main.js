@@ -2436,6 +2436,11 @@ function updateView() {
 /* ------------------------------------------------------------------ */
 
 function viewTransitionMotionIsLow() {
+  // The Android app has its own compact home, but it should keep the same
+  // landing <-> workspace motion as the web build. The low-animation shortcut
+  // is for WebViews in browsers and the desktop opt-in only: it skips the
+  // rail fold, which made the Android app look like it had no transition.
+  if (ANDROID_APP) return false;
   return document.documentElement.classList.contains('low-animation');
 }
 
