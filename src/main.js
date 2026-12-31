@@ -14275,6 +14275,7 @@ function setupZoomGuards() {
 
 function setupContentProtection() {
   document.addEventListener('contextmenu', (event) => {
+    if (isEditableTarget(event.target)) return;
     event.preventDefault();
   });
 

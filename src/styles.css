@@ -155,6 +155,7 @@ textarea,
 [contenteditable="true"] {
   -webkit-user-select: text;
   user-select: text;
+  -webkit-touch-callout: default;
 }
 
 [hidden] {
