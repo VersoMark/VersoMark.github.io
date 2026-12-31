@@ -130,7 +130,7 @@ export const DEFAULT_CONFIG = {
   gps: {
     displayMode: 'coordinates',
     provider: 'bigdatacloud',
-    region: [],
+    levels: ['province', 'city', 'district'],
   },
   elementGroupsVersion: 2,
   elementGroups: [
@@ -186,6 +186,24 @@ export const DEFAULT_CONFIG = {
 };
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
+
+/**
+ * A GPS field added to a styled template should look like the existing detail
+ * fields. Use the date field's per-field style as the closest baseline when
+ * GPS has no explicit style of its own.
+ */
+export function inheritGpsFieldStyle(config) {
+  if (!config || typeof config !== 'object') return false;
+  if (config.elements?.gps !== true) return false;
+  if (!config.fieldStyles || typeof config.fieldStyles !== 'object') {
+    config.fieldStyles = {};
+  }
+  if (config.fieldStyles.gps) return false;
+  const donor = config.fieldStyles.date;
+  if (!donor || typeof donor !== 'object') return false;
+  config.fieldStyles.gps = clone(donor);
+  return true;
+}
 const HEX = /^#[0-9a-f]{6}$/i;
 const LOGO_MODES = new Set(['auto', 'library', 'upload', 'text', 'none']);
 const BOARD_RATIOS = ['original', '1:1', '4:5', '3:4', '2:3', '3:2', '16:9', '9:16'];
@@ -773,6 +791,7 @@ export function mergeConfig(raw) {
     }
     base.fieldStyles = sanitizeFieldStyles(rawStyles);
   }
+  inheritGpsFieldStyle(base);
 
   if (raw.fieldAffixes && typeof raw.fieldAffixes === 'object') {
     base.fieldAffixes = sanitizeFieldAffixes(raw.fieldAffixes);

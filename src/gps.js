@@ -13,6 +13,13 @@ export const GPS_DISPLAY_MODES = [
   { id: 'detailed', label: '细致位置' },
 ];
 
+export const GPS_COARSE_LEVELS = [
+  { id: 'province', label: '省' },
+  { id: 'city', label: '市' },
+  { id: 'district', label: '区县' },
+  { id: 'street', label: '街道 / 乡镇' },
+];
+
 export const GPS_UNKNOWN_ADDRESS = '未知地址';
 
 export const GPS_PROVIDERS = [
@@ -111,14 +118,14 @@ export function normalizeGpsSettings(raw) {
   const displayMode = GPS_DISPLAY_MODES.some((mode) => mode.id === source.displayMode)
     ? source.displayMode
     : 'coordinates';
-  const region = Array.isArray(source.region)
-    ? source.region
-        .filter((entry) => typeof entry === 'string')
-        .map((entry) => entry.trim())
-        .filter(Boolean)
-        .slice(0, 4)
-    : [];
-  return { displayMode, provider, region };
+  const allowedLevels = new Set(GPS_COARSE_LEVELS.map((level) => level.id));
+  const rawLevels = Array.isArray(source.levels)
+    ? source.levels
+    : ['province', 'city', 'district'];
+  const levels = GPS_COARSE_LEVELS.map((level) => level.id).filter(
+    (id) => allowedLevels.has(id) && rawLevels.includes(id),
+  );
+  return { displayMode, provider, levels };
 }
 
 export function getGpsApiKey(providerId) {
@@ -145,10 +152,6 @@ export function setGpsApiKey(providerId, value) {
 
 export function providerRequiresKey(provider) {
   return Boolean(provider?.requiresKey);
-}
-
-export function providerReadyWithoutKey(provider) {
-  return Boolean(provider && !provider.requiresKey);
 }
 
 export function setGpsLocationChangeHandler(handler) {
@@ -271,23 +274,20 @@ function joinPlaceParts(parts) {
   return values.join(hasLatin ? ', ' : '');
 }
 
-export function formatRegionPath(region) {
-  return joinPlaceParts(Array.isArray(region) ? region : []);
-}
-
 function withoutChinaCountry(location) {
   if (!location) return [];
   return isChinaCountry(location.country) ? [] : [location.country];
 }
 
-function coarseParts(location) {
+function coarseParts(location, levels) {
   if (!location) return [];
-  return distinctParts([
-    ...withoutChinaCountry(location),
-    location.province,
-    location.city,
-    location.district,
-  ]);
+  const selected = new Set(Array.isArray(levels) ? levels : []);
+  const parts = [];
+  if (selected.has('province')) parts.push(location.province);
+  if (selected.has('city')) parts.push(location.city);
+  if (selected.has('district')) parts.push(location.district);
+  if (selected.has('street')) parts.push(location.street);
+  return distinctParts(parts);
 }
 
 function detailedParts(location) {
@@ -302,19 +302,18 @@ function detailedParts(location) {
   ]);
 }
 
-export function formatGpsLocation(location, displayMode) {
+export function formatGpsLocation(location, displayMode, levels = []) {
   if (!location) return '';
   if (displayMode === 'detailed') {
     return joinPlaceParts(detailedParts(location)) || '';
   }
-  return joinPlaceParts(coarseParts(location)) || '';
+  return joinPlaceParts(coarseParts(location, levels)) || '';
 }
 
 export function gpsLocationForMode(meta, settings) {
-  if (settings?.region?.length) return formatRegionPath(settings.region);
   const cached = getCachedLocation(meta, settings);
   if (!cached) return '';
-  return formatGpsLocation(cached, settings.displayMode);
+  return formatGpsLocation(cached, settings.displayMode, settings.levels);
 }
 
 function cacheFor(meta) {
@@ -352,13 +351,10 @@ function getCachedLocation(meta, settings) {
 export function gpsFieldValue(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return formatGpsCoordinates(meta);
-  if (settings.displayMode === 'coarse' && settings.region.length) {
-    return formatRegionPath(settings.region) || GPS_UNKNOWN_ADDRESS;
-  }
   if (!getGpsCoordinates(meta)) return GPS_UNKNOWN_ADDRESS;
   const cached = getCachedLocation(meta, settings);
   if (cached) {
-    const value = formatGpsLocation(cached, settings.displayMode);
+    const value = formatGpsLocation(cached, settings.displayMode, settings.levels);
     if (value) return value;
   }
   // Kick off a lookup when the field is painted; the render pipeline also
@@ -370,7 +366,7 @@ export function gpsFieldValue(meta, config) {
 export async function ensureGpsLocation(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return null;
-  if (settings.displayMode === 'coarse' && settings.region.length) return null;
+  if (settings.displayMode === 'coarse' && !settings.levels.length) return null;
   const coordinates = getGpsCoordinates(meta);
   if (!coordinates) return null;
   const provider = providerByIdInternal(settings.provider);
@@ -402,7 +398,6 @@ export async function ensureGpsLocation(meta, config) {
 export function gpsFieldStatus(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return 'coordinates';
-  if (settings.displayMode === 'coarse' && settings.region.length) return 'manual';
   if (!getGpsCoordinates(meta)) return 'no-gps';
   const provider = providerByIdInternal(settings.provider);
   if (provider?.requiresKey && !getGpsApiKey(provider.id)) return 'no-key';
@@ -646,22 +641,16 @@ async function reverseGeocode(provider, apiKey, coordinates) {
   throw new Error('未知的地图接口');
 }
 
-/** Narrow helper used by the inspector's region picker. */
-export function regionLevels(region) {
-  const path = Array.isArray(region) ? region.filter(Boolean) : [];
-  return path;
-}
-
 /** Exposed for the field-settings modal to render status text. */
 export function gpsModalStatusText(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return '当前按照片 GPS 显示经纬度坐标。';
+  if (settings.displayMode === 'coarse' && !settings.levels.length) {
+    return '未勾选显示层级，将显示“未知地址”。';
+  }
   const provider = providerByIdInternal(settings.provider);
   if (provider?.requiresKey && !getGpsApiKey(provider.id)) {
-    return '未设置 API KEY，未勾选固定位置时显示“未知地址”。';
-  }
-  if (settings.displayMode === 'coarse' && settings.region.length) {
-    return '当前使用手动勾选的固定位置。';
+    return '未设置 API KEY，将显示“未知地址”。';
   }
   if (!getGpsCoordinates(meta)) return '当前素材没有 GPS 坐标，将显示“未知地址”。';
   const status = gpsFieldStatus(meta, config);

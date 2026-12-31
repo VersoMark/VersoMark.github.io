@@ -11,6 +11,7 @@ import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
 import {
+  GPS_COARSE_LEVELS,
   GPS_DISPLAY_MODES,
   GPS_PROVIDERS,
   gpsProviderById,
@@ -3309,59 +3310,36 @@ function verticalPositionControl({ id, action, label, value, enabled }) {
     </div>`;
 }
 
-const GPS_REGION_LEVEL_LABELS = ['省 / 自治区 / 直辖市', '市 / 州', '区县', '街道 / 乡镇'];
-
-function gpsRegionPickerHtml(gps) {
+function gpsLevelPickerHtml(gps) {
   if (!gps) return '';
-  if (!gps.regionTree) {
-    return `<p class="help gps-region-loading">${gps.regionTreeLoading ? '正在加载行政区划…' : '暂无行政区划数据。'}</p>`;
-  }
   const settings = gps.settings || {};
-  const path = Array.isArray(settings.region) ? settings.region : [];
-  let current = gps.regionTree;
-  const levels = [];
-  for (let level = 0; level < 4; level += 1) {
-    if (!current) break;
-    const names = Array.isArray(current) ? current : Object.keys(current);
-    if (!names.length) break;
-    const selected = path[level] || '';
-    const options = names
-      .map(
-        (name) => `
-          <label class="meta-check gps-region-check">
-            <input type="checkbox" data-gps-region-level="${level}" data-gps-region-name="${esc(name)}"${selected === name ? ' checked' : ''}>
-            <span class="meta-check-box">${icon('check', 11)}</span>
-            <span class="meta-check-text"><b>${esc(name)}</b></span>
-          </label>`,
-      )
-      .join('');
-    levels.push(`
-      <div class="gps-region-level" data-gps-region-level="${level}">
-        <div class="gps-region-level-head">${GPS_REGION_LEVEL_LABELS[level]}</div>
-        <div class="gps-region-options">${options}</div>
-      </div>`);
-    if (!selected) break;
-    current = Array.isArray(current) ? null : current[selected];
-  }
-  const selectedText = path.length
-    ? `<div class="gps-region-current"><span>固定位置：${esc(path.join(' / '))}</span><button type="button" class="link-button" data-action="gps-region-clear">清除</button></div>`
-    : '<p class="help">可选：勾选一个固定行政区划，覆盖照片 GPS 的自动解析结果；不勾选则自动解析。</p>';
-  return `<div class="gps-region-picker">${selectedText}${levels.join('')}</div>`;
+  const selected = new Set(Array.isArray(settings.levels) ? settings.levels : []);
+  const options = GPS_COARSE_LEVELS.map(
+    (level) => `
+      <label class="meta-check gps-level-check">
+        <input type="checkbox" data-gps-level="${level.id}"${selected.has(level.id) ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text"><b>${esc(level.label)}</b></span>
+      </label>`,
+  ).join('');
+  return `
+    <div class="gps-level-picker">
+      <div class="field-style-label">
+        <span>显示层级</span>
+        <span class="value">随预设保存</span>
+      </div>
+      <div class="gps-level-options">${options}</div>
+      <p class="help">只显示勾选的行政区划层级；例如只勾选“省”就只显示省份。</p>
+    </div>`;
 }
 
 function gpsProviderSettingsHtml(gps) {
   if (!gps) return '';
   const settings = gps.settings || {};
   const provider = gpsProviderById(settings.provider) || GPS_PROVIDERS[0];
-  const providerOptions = GPS_PROVIDERS.map(
-    (entry) =>
-      `<option value="${entry.id}"${entry.id === provider.id ? ' selected' : ''}>${esc(entry.name)}${entry.requiresKey ? '' : '（无需 API KEY）'}</option>`,
-  ).join('');
-  const keyLabel = provider.requiresKey
-    ? gps.keySet
-      ? '已设置 API KEY'
-      : '设置 API KEY'
-    : '无需 API KEY';
+  const keyButton = provider.requiresKey
+    ? `<button type="button" class="btn btn-quiet gps-key-button${gps.keySet ? ' is-configured' : ''}" data-action="open-gps-api-key">${gps.keySet ? '已设置 API KEY' : '设置 API KEY'}</button>`
+    : '';
   const links = [];
   if (provider.officialUrl) {
     links.push(
@@ -3377,15 +3355,88 @@ function gpsProviderSettingsHtml(gps) {
     <div class="field-style-block gps-provider-block" id="gpsProviderBlock">
       <div class="field-style-label">
         <span>地图接口</span>
-        <span class="value">${provider.requiresKey ? (gps.keySet ? 'KEY 已配置' : '需要 KEY') : '无需 KEY'}</span>
+        <span class="value">${provider.requiresKey ? (gps.keySet ? 'KEY 已配置' : '需要 KEY') : esc(provider.scope)}</span>
       </div>
       <div class="gps-provider-row">
-        <select id="gpsProviderSelect" class="field-select" aria-label="地图接口">${providerOptions}</select>
-        <button type="button" class="btn btn-quiet gps-key-button${gps.keySet ? ' is-configured' : ''}" data-action="open-gps-api-key">${keyLabel}</button>
+        <button type="button" class="btn btn-quiet gps-provider-button" data-action="open-gps-provider" aria-haspopup="dialog">
+          <span class="gps-provider-button-label">${esc(provider.name)}</span>
+          <span class="gps-provider-chevron">${icon('chevronDown', 15)}</span>
+        </button>
+        ${keyButton}
       </div>
       <p class="help">${esc(provider.note || '')}</p>
       <div class="gps-provider-links">${links.join('')}</div>
       <p class="help gps-provider-status" data-gps-status>${esc(gps.statusText || '')}</p>
+    </div>`;
+}
+
+export function buildGpsProviderModalHtml({ current = '' } = {}) {
+  const rows = GPS_PROVIDERS.map(
+    (provider) => `
+      <button type="button" class="add-field-row${provider.id === current ? ' is-added' : ''}" data-action="pick-gps-provider" data-value="${provider.id}" aria-pressed="${provider.id === current}">
+        <span class="add-field-check">${provider.id === current ? icon('check', 11) : icon('chevronRight', 13)}</span>
+        <span class="add-field-text">
+          <b>${esc(provider.name)}</b>
+          <em>${esc(provider.scope)} · ${provider.requiresKey ? '需要 API KEY' : '无需 API KEY'}</em>
+        </span>
+        <span class="add-field-source">${provider.requiresKey ? 'KEY' : 'FREE'}</span>
+      </button>`,
+  ).join('');
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="gpsProviderTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">MAP PROVIDER</div>
+            <h2 id="gpsProviderTitle">选择地图接口</h2>
+            <p>选择用于解析照片位置的逆地理编码服务。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body">
+          <div class="gps-provider-list">${rows}</div>
+        </div>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-quiet" data-action="close-modal">完成</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function buildMediaSourceModalHtml() {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="mediaSourceTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">IMPORT SOURCE</div>
+            <h2 id="mediaSourceTitle">选择打开方式</h2>
+            <p>部分手机相册会移除照片的位置信息；需要保留 GPS 时请使用文件管理器。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body">
+          <div class="media-source-options">
+            <button type="button" class="media-source-option" data-action="pick-media-source" data-value="gallery">
+              <span class="media-source-icon">${icon('images', 22)}</span>
+              <span class="media-source-text">
+                <b>相册图库</b>
+                <em>用系统相册选择图片，部分系统可能移除位置信息。</em>
+              </span>
+            </button>
+            <button type="button" class="media-source-option" data-action="pick-media-source" data-value="files">
+              <span class="media-source-icon">${icon('folder', 22)}</span>
+              <span class="media-source-text">
+                <b>文件管理器</b>
+                <em>打开原始文件，尽量保留照片中的位置信息。</em>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -3404,8 +3455,8 @@ function gpsSettingsBlockHtml(gps) {
         <span class="value">随预设保存</span>
       </div>
       ${seg('three gps-display-mode-seg', modeButtons)}
-      <p class="help">默认显示经纬度坐标；粗略位置可手动勾选省、市、区县、街道，也可由地图接口自动解析。细致位置解析更完整的地址。</p>
-      ${mode === 'coarse' ? gpsRegionPickerHtml(gps) : ''}
+      <p class="help">默认显示经纬度坐标；粗略位置可勾选省、市、区县、街道等显示层级，由地图接口自动解析；细致位置解析更完整的地址。</p>
+      ${mode === 'coarse' ? gpsLevelPickerHtml(gps) : ''}
       ${nonCoordinate ? gpsProviderSettingsHtml(gps) : ''}
     </div>`;
 }

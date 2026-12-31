@@ -12,6 +12,7 @@ import android.content.res.Configuration;
 import android.content.UriPermission;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -58,6 +59,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
+    private volatile String mediaPickerMode = "";
     private final Map<String, Uri> folderFiles = new ConcurrentHashMap<>();
     private volatile Uri exportTreeUri;
     private File exportStreamTemp;
@@ -199,15 +201,51 @@ public class MainActivity extends Activity {
                 }
                 fileChooserCallback = callback;
 
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                intent.setType("*/*");
-
                 boolean multiple = params != null
                         && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
-                if (multiple) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                String requestedMode = mediaPickerMode;
+                mediaPickerMode = "";
+                Intent intent;
+                if ("gallery".equals(requestedMode)) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                        if (multiple) {
+                            int limit = 100;
+                            try {
+                                limit = Math.min(limit, MediaStore.getPickImagesMaxLimit());
+                            } catch (Exception ignored) {
+                                /* Use the default selection limit. */
+                            }
+                            if (limit > 1) {
+                                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit);
+                            }
+                        }
+                    } else {
+                        intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        intent.putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                new String[] { "image/*", "video/*" }
+                        );
+                        if (multiple) {
+                            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        }
+                    }
+                } else {
+                    intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    intent.setType("*/*");
+                    if ("files".equals(requestedMode)) {
+                        intent.putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                new String[] { "image/*", "video/*" }
+                        );
+                    }
+                    if (multiple) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
                 }
 
                 try {
@@ -1129,6 +1167,11 @@ public class MainActivity extends Activity {
                     ).show();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void setMediaPickerMode(String mode) {
+            mediaPickerMode = "gallery".equals(mode) || "files".equals(mode) ? mode : "";
         }
 
         @JavascriptInterface
