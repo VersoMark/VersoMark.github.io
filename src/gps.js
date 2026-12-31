@@ -171,7 +171,8 @@ export function normalizeGpsSettings(raw) {
   const separator = GPS_SEPARATORS.some((entry) => entry.id === source.separator)
     ? source.separator
     : 'space';
-  return { displayMode, provider, levels, separator };
+  const showCountry = source.showCountry === true;
+  return { displayMode, provider, levels, separator, showCountry };
 }
 
 export function getGpsApiKey(providerId) {
@@ -295,6 +296,8 @@ function compactLocation(parts) {
     province: cleanPart(parts.province),
     city: cleanPart(parts.city),
     district: cleanPart(parts.district),
+    township: cleanPart(parts.township),
+    road: cleanPart(parts.road),
     street: cleanPart(parts.street),
     formatted: cleanFormattedAddress(parts.formatted),
   };
@@ -321,26 +324,31 @@ function joinPlaceParts(parts, separatorId = 'space') {
   return values.join(separator);
 }
 
-function withoutChinaCountry(location) {
-  if (!location) return [];
-  return isChinaCountry(location.country) ? [] : [location.country];
+function countryParts(location, showCountry) {
+  if (!showCountry || !location) return [];
+  const country = cleanPart(location.country);
+  if (!country) return [];
+  return [isChinaCountry(country) ? '中国' : country];
 }
 
-function coarseParts(location, levels) {
+function coarseParts(location, levels, showCountry) {
   if (!location) return [];
   const selected = new Set(Array.isArray(levels) ? levels : []);
   const parts = [];
+  if (showCountry) parts.push(...countryParts(location, true));
   if (selected.has('province')) parts.push(location.province);
   if (selected.has('city')) parts.push(location.city);
   if (selected.has('district')) parts.push(location.district);
-  if (selected.has('street')) parts.push(location.street);
+  if (selected.has('street')) {
+    parts.push(location.township || location.road || location.street);
+  }
   return distinctParts(parts);
 }
 
-function detailedParts(location) {
+function detailedParts(location, showCountry) {
   if (!location) return [];
   const parts = distinctParts([
-    ...withoutChinaCountry(location),
+    ...countryParts(location, showCountry),
     location.province,
     location.city,
     location.district,
@@ -350,12 +358,18 @@ function detailedParts(location) {
   return location.formatted ? [location.formatted] : [];
 }
 
-export function formatGpsLocation(location, displayMode, levels = [], separatorId = 'space') {
+export function formatGpsLocation(
+  location,
+  displayMode,
+  levels = [],
+  separatorId = 'space',
+  showCountry = false,
+) {
   if (!location) return '';
   if (displayMode === 'detailed') {
-    return joinPlaceParts(detailedParts(location), separatorId) || '';
+    return joinPlaceParts(detailedParts(location, showCountry), separatorId) || '';
   }
-  return joinPlaceParts(coarseParts(location, levels), separatorId) || '';
+  return joinPlaceParts(coarseParts(location, levels, showCountry), separatorId) || '';
 }
 
 export function gpsLocationForMode(meta, settings) {
@@ -366,6 +380,7 @@ export function gpsLocationForMode(meta, settings) {
     settings.displayMode,
     settings.levels,
     settings.separator,
+    settings.showCountry,
   );
 }
 
@@ -412,6 +427,7 @@ export function gpsFieldValue(meta, config) {
       settings.displayMode,
       settings.levels,
       settings.separator,
+      settings.showCountry,
     );
     if (value) return value;
   }
@@ -424,7 +440,9 @@ export function gpsFieldValue(meta, config) {
 export async function ensureGpsLocation(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return null;
-  if (settings.displayMode === 'coarse' && !settings.levels.length) return null;
+  if (settings.displayMode === 'coarse' && !settings.levels.length && !settings.showCountry) {
+    return null;
+  }
   const coordinates = getGpsCoordinates(meta);
   if (!coordinates) return null;
   const provider = providerByIdInternal(settings.provider);
@@ -581,6 +599,8 @@ function parseBaidu(payload) {
     province: component.province,
     city: component.city || component.province,
     district: component.district,
+    township: component.town,
+    road: component.street,
     street: [component.street, component.street_number].filter(Boolean).join(' '),
     formatted: result.formatted_address,
   });
@@ -605,6 +625,8 @@ function parseAmap(payload) {
     province: component.province,
     city: Array.isArray(component.city) ? component.province : component.city || component.province,
     district: component.district,
+    township: component.township,
+    road: street.street,
     street: [component.township, street.street, street.number].filter(Boolean).join(' '),
     formatted: regeocode.formatted_address,
   });
@@ -629,11 +651,14 @@ function parseTencent(payload) {
   const reference = result.address_reference || {};
   const area = reference.area || {};
   const street = reference.street || {};
+  const township = reference.town?.title || component.township || component.town;
   return compactLocation({
     country: component.nation,
     province: component.province,
     city: component.city || component.province,
     district: component.district,
+    township,
+    road: component.street || street.title,
     street: [component.street, component.street_number, street.title, street.number].filter(Boolean).join(' '),
     formatted: result.address,
   });
@@ -655,15 +680,18 @@ function parseMapbox(payload) {
     byType('district') ||
     byType('locality') ||
     (featureType === 'district' || featureType === 'locality' ? feature.text : '');
+  const neighborhood = byType('neighborhood') || byType('block');
   const street =
     featureType === 'address'
       ? [feature.text, feature.address].filter(Boolean).join(' ')
-      : byType('neighborhood') || byType('block');
+      : neighborhood;
   return compactLocation({
     country: byType('country'),
     province: byType('region'),
     city,
     district,
+    township: neighborhood,
+    road: featureType === 'address' ? feature.text : '',
     street,
     formatted: feature.place_name || feature.text,
   });
@@ -689,6 +717,11 @@ function parseOpenCage(payload) {
       component.district ||
       component.county ||
       component.suburb,
+    township:
+      component.suburb ||
+      component.neighbourhood ||
+      component.quarter,
+    road: component.road,
     street: [component.road, component.house_number, component.suburb].filter(Boolean).join(' '),
     formatted: result.formatted,
   });
@@ -711,6 +744,7 @@ function parseBigDataCloud(payload) {
     province: payload.principalSubdivision,
     city: payload.city || payload.principalSubdivision,
     district: payload.locality,
+    township: streetEntry?.name || '',
     street: streetEntry?.name || '',
   });
 }
@@ -724,6 +758,8 @@ function parseNominatim(payload) {
     province: address.state || address.province,
     city: address.city || address.town || address.village || address.municipality,
     district: address.city_district || address.district || address.county || address.suburb,
+    township: address.suburb || address.neighbourhood || address.quarter,
+    road: address.road,
     street: [address.road, address.house_number].filter(Boolean).join(' '),
     formatted: payload.display_name,
   });
@@ -776,8 +812,8 @@ async function reverseGeocode(provider, apiKey, coordinates) {
 export function gpsModalStatusText(meta, config) {
   const settings = normalizeGpsSettings(config?.gps);
   if (settings.displayMode === 'coordinates') return '当前按照片 GPS 显示经纬度坐标。';
-  if (settings.displayMode === 'coarse' && !settings.levels.length) {
-    return '未勾选显示层级，将显示“未知地址”。';
+  if (settings.displayMode === 'coarse' && !settings.levels.length && !settings.showCountry) {
+    return '未勾选国家或显示层级，将显示“未知地址”。';
   }
   const provider = providerByIdInternal(settings.provider);
   if (provider?.requiresKey && !getGpsApiKey(provider.id)) {

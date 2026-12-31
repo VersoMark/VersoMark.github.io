@@ -8308,6 +8308,12 @@ function handleModalChange(event) {
     }
   }
   if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
+    if (input instanceof HTMLInputElement && input.dataset.gpsCountry !== undefined) {
+      updateGpsSettings({ showCountry: input.checked });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      return;
+    }
     if (input instanceof HTMLInputElement && input.dataset.gpsLevel !== undefined) {
       const level = input.dataset.gpsLevel;
       const current = normalizeGpsSettings(state.config.gps).levels;

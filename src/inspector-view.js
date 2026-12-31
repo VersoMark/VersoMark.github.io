@@ -3333,7 +3333,7 @@ function gpsLevelPickerHtml(gps) {
         <span class="value">随预设保存</span>
       </div>
       <div class="gps-level-options">${options.join('')}</div>
-      <p class="help">按“省 → 市 → 区县 → 街道”依次勾选，勾选上一级才会显示下一级；取消上一级会同时取消后面的层级。</p>
+      <p class="help">国家在上方单独勾选；省、市、区县、街道按顺序勾选，勾选上一级才会显示下一级，取消上一级会同时取消后面的层级。</p>
     </div>`;
 }
 
@@ -3464,7 +3464,7 @@ function gpsSettingsBlockHtml(gps) {
         <span class="value">随预设保存</span>
       </div>
       ${seg('three gps-display-mode-seg', modeButtons)}
-      <p class="help">默认显示经纬度坐标；粗略位置可勾选省、市、区县、街道等显示层级，由地图接口自动解析；细致位置解析更完整的地址。</p>
+      <p class="help">默认显示经纬度坐标；粗略位置可勾选省、市、区县、街道等显示层级，由地图接口自动解析；细致位置解析更完整的地址。两种地址模式都可选择是否显示国家。</p>
       ${
         showSeparator
           ? `<div class="gps-separator-picker">
@@ -3473,8 +3473,17 @@ function gpsSettingsBlockHtml(gps) {
           <span class="value">随预设保存</span>
         </div>
         ${seg('three gps-separator-seg', separatorButtons)}
-        <p class="help">作用于省、市、区县、街道等地址片段之间；默认使用空格。</p>
+        <p class="help">作用于国家、省、市、区县、街道等地址片段之间；默认使用空格。</p>
       </div>`
+          : ''
+      }
+      ${
+        nonCoordinate
+          ? `<label class="meta-check gps-country-check">
+        <input type="checkbox" data-gps-country="1"${settings.showCountry === true ? ' checked' : ''}>
+        <span class="meta-check-box">${icon('check', 11)}</span>
+        <span class="meta-check-text"><b>显示国家</b><em>在地址最前面加入国家名称</em></span>
+      </label>`
           : ''
       }
       ${mode === 'coarse' ? gpsLevelPickerHtml(gps) : ''}

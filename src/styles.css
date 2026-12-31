@@ -11491,6 +11491,10 @@ html.android-app[data-theme="dark"] #landing > .android-home {
   margin-top: 10px;
 }
 
+.gps-country-check {
+  margin-top: 10px;
+}
+
 .gps-level-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(78px, 1fr));

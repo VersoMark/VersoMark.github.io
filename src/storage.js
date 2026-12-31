@@ -132,6 +132,7 @@ export const DEFAULT_CONFIG = {
     provider: 'bigdatacloud',
     levels: ['province', 'city', 'district'],
     separator: 'space',
+    showCountry: false,
   },
   elementGroupsVersion: 2,
   elementGroups: [
