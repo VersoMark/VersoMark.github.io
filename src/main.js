@@ -8119,6 +8119,11 @@ function handleModalInput(event) {
   if (state.exporting) return;
   const input = event.target;
   if (!(input instanceof HTMLInputElement)) return;
+  if (state.modal?.type === 'presets' && input.id === 'presetNameInput') {
+    input.dataset.presetNameEdited = '1';
+    lastPresetItemClick = { id: '', time: 0 };
+    return;
+  }
 
   if (state.modal?.type === 'affix-style' && input.id === 'affixSizeInput') {
     const target = affixStyleTargetFromModal();
@@ -8963,7 +8968,34 @@ function handleDragEnd(event) {
 /* Saved watermark presets                                             */
 /* ------------------------------------------------------------------ */
 
+let lastPresetItemClick = { id: '', time: 0 };
+
+function fillPresetNameFromRow(presetItem) {
+  if (state.modal?.type !== 'presets') return;
+  const input = dom.modalRoot.querySelector('#presetNameInput');
+  if (!input) return;
+  const id = presetItem.dataset.presetId || '';
+  const name = presetItem.dataset.presetName || '';
+  if (!id || !name) return;
+  const now = Date.now();
+  const isDoubleClick =
+    lastPresetItemClick.id === id && now - lastPresetItemClick.time <= 400;
+  lastPresetItemClick = { id, time: now };
+  if (!isDoubleClick && input.dataset.presetNameEdited === '1') return;
+  input.value = name;
+}
+
+function forceFillPresetNameFromRow(presetItem) {
+  if (state.modal?.type !== 'presets') return;
+  const input = dom.modalRoot.querySelector('#presetNameInput');
+  const name = presetItem.dataset.presetName || '';
+  if (!input || !name) return;
+  lastPresetItemClick = { id: '', time: 0 };
+  input.value = name;
+}
+
 function renderPresetModal() {
+  lastPresetItemClick = { id: '', time: 0 };
   const html = buildPresetsModalHtml({ presets: state.userPresets });
   if (state.modal?.type === 'presets') {
     replaceTopModal(html, { type: 'presets' });
@@ -10470,7 +10502,16 @@ function handleModalClick(event) {
     closeModal();
     return;
   }
-  if (!actionEl) return;
+  if (!actionEl) {
+    const presetItem = event.target.closest('.preset-item');
+    if (presetItem && !event.target.closest('button')) {
+      fillPresetNameFromRow(presetItem);
+    } else {
+      lastPresetItemClick = { id: '', time: 0 };
+    }
+    return;
+  }
+  lastPresetItemClick = { id: '', time: 0 };
   const value = actionEl.dataset.value;
   switch (actionEl.dataset.action) {
     case 'close-modal':
@@ -10863,6 +10904,14 @@ function handleModalClick(event) {
     default:
       break;
   }
+}
+
+function handleModalDoubleClick(event) {
+  if (state.modal?.type !== 'presets') return;
+  if (!event.target.closest('.modal')) return;
+  const presetItem = event.target.closest('.preset-item');
+  if (!presetItem || event.target.closest('button')) return;
+  forceFillPresetNameFromRow(presetItem);
 }
 
 function trapModalFocus(event) {
@@ -14392,6 +14441,7 @@ function bindEvents() {
   window.addEventListener('pointercancel', finishGroupScaleDrag);
 
   dom.modalRoot.addEventListener('click', handleModalClick);
+  dom.modalRoot.addEventListener('dblclick', handleModalDoubleClick);
   dom.modalRoot.addEventListener('input', handleModalInput);
   dom.modalRoot.addEventListener('change', handleModalChange);
   dom.modalRoot.addEventListener('focusin', handleModalFocusIn);

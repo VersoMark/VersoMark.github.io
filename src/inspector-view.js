@@ -4058,7 +4058,7 @@ export function buildPresetsModalHtml({ presets }) {
         }
       }
       return `
-        <div class="preset-item">
+        <div class="preset-item" data-preset-id="${esc(preset.id)}" data-preset-name="${esc(preset.name)}">
           <div class="preset-item-main">
             <b>${esc(preset.name)}</b>
             <em>${esc(presetSummary(preset.config))}${stamp ? ` · ${esc(stamp)}` : ''}</em>
