@@ -3415,7 +3415,7 @@ export function buildMediaSourceModalHtml() {
           <div>
             <div class="eyebrow">IMPORT SOURCE</div>
             <h2 id="mediaSourceTitle">选择打开方式</h2>
-            <p>部分手机相册会移除照片的部分元数据，如需保留这些元数据，可尝试使用文件管理器进行上传。</p>
+            <p>部分手机相册会移除照片的部分元数据，如需保留这些元数据，可尝试使用文件管理器进行上传，或改用APP。</p>
           </div>
           ${modalCloseButton()}
         </div>

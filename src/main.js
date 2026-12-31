@@ -9374,6 +9374,9 @@ function closeModal() {
   if (element) {
     element.inert = true;
     element.setAttribute('aria-hidden', 'true');
+    // A replaced modal keeps is-replacing to suppress its entrance animation.
+    // Drop it before closing so the close transition can run.
+    element.classList.remove('is-replacing');
     element.classList.add('is-closing');
     let removed = false;
     const remove = () => {
