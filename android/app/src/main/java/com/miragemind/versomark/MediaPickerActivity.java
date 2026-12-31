@@ -1,0 +1,1335 @@
+package com.miragemind.versomark;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.Log;
+import android.util.LruCache;
+import android.util.Size;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * VersoMark's own media picker. It deliberately does not hand off to the
+ * system photo picker or SAF picker for photos/videos: those paths can strip
+ * metadata on some ROMs. Gallery mode reads MediaStore URIs directly; file
+ * manager mode walks the primary external storage and returns FileProvider
+ * URIs for the original files.
+ */
+public class MediaPickerActivity extends Activity {
+    public static final String EXTRA_MODE = "mode";
+    public static final String EXTRA_ALLOW_MULTIPLE = "allow_multiple";
+    public static final String EXTRA_DARK = "dark";
+
+    private static final String PREFS_NAME = "versomark-media-picker";
+    private static final String PREF_LAST_DIR = "last_dir";
+    private static final int REQUEST_GALLERY_PERMISSION = 4101;
+    private static final int REQUEST_FILES_PERMISSION = 4102;
+    private static final int REQUEST_ALL_FILES_SETTINGS = 4103;
+    private static final String IMAGE_MODE = "gallery";
+    private static final String FILE_MODE = "files";
+
+    private static final String[] SUPPORTED_EXTENSIONS = {
+            "jpg", "jpeg", "png", "webp", "avif", "heic", "heif", "mp4", "m4v", "mov"
+    };
+    private static final String[] SUPPORTED_MIME_TYPES = {
+            "image/jpeg", "image/png", "image/webp", "image/avif",
+            "image/heic", "image/heif", "video/mp4", "video/quicktime",
+            "video/x-m4v"
+    };
+
+    private boolean dark;
+    private boolean allowMultiple;
+    private String mode = IMAGE_MODE;
+    private boolean galleryPermissionAutoRequested = false;
+    private boolean filesPermissionAutoRequested = false;
+
+    private File storageRoot;
+    private File currentDir;
+    private int galleryGeneration = 0;
+    private int directoryGeneration = 0;
+    private String selectedAlbumId = null;
+    private String selectedAlbumName = null;
+
+    private final List<MediaEntry> galleryEntries = new ArrayList<>();
+    private final List<AlbumEntry> albums = new ArrayList<>();
+    private final List<PickerItem> items = new ArrayList<>();
+    private final LinkedHashMap<String, PickerItem> selected = new LinkedHashMap<>();
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ExecutorService queryExecutor;
+    private ExecutorService thumbnailExecutor;
+    private LruCache<String, Bitmap> thumbnailCache;
+
+    private int colorBg;
+    private int colorSurface;
+    private int colorText;
+    private int colorMuted;
+    private int colorLine;
+    private int colorAccent;
+    private int colorOnAccent;
+
+    private GridView gridView;
+    private PickerAdapter adapter;
+    private TextView titleView;
+    private TextView subtitleView;
+    private TextView emptyView;
+    private TextView selectionCount;
+    private ImageButton backButton;
+    private Button modeToggleButton;
+    private Button doneButton;
+    private HorizontalScrollView albumBar;
+    private LinearLayout albumChips;
+    private LinearLayout permissionPanel;
+    private TextView permissionText;
+    private Button permissionButton;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        dark = getIntent().getBooleanExtra(EXTRA_DARK, false);
+        allowMultiple = getIntent().getBooleanExtra(EXTRA_ALLOW_MULTIPLE, true);
+        String requestedMode = getIntent().getStringExtra(EXTRA_MODE);
+        mode = FILE_MODE.equals(requestedMode) ? FILE_MODE : IMAGE_MODE;
+
+        setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme);
+        super.onCreate(savedInstanceState);
+        initColors();
+        initStorage();
+        initCaches();
+        setContentView(buildUi());
+        applySystemBars();
+        updateHeader();
+        if (FILE_MODE.equals(mode)) {
+            ensureFilesAccess();
+        } else {
+            ensureGalleryAccess();
+        }
+    }
+
+    private void initColors() {
+        colorBg = Color.parseColor(dark ? "#0E1410" : "#F0F2E7");
+        colorSurface = Color.parseColor(dark ? "#151D18" : "#FBFDF8");
+        colorText = Color.parseColor(dark ? "#E8EFE3" : "#1F2820");
+        colorMuted = Color.parseColor(dark ? "#8D9A8B" : "#6F7A6E");
+        colorLine = Color.parseColor(dark ? "#29342B" : "#D8DED2");
+        colorAccent = Color.parseColor(dark ? "#92C29F" : "#2F5B42");
+        colorOnAccent = Color.parseColor(dark ? "#07110B" : "#F7FAF2");
+    }
+
+    private void initStorage() {
+        File external = Environment.getExternalStorageDirectory();
+        try {
+            storageRoot = new File(external.getCanonicalPath());
+        } catch (Exception error) {
+            storageRoot = external;
+        }
+        currentDir = lastDirectory();
+    }
+
+    private void initCaches() {
+        int maxMemoryKb = (int) (Runtime.getRuntime().maxMemory() / 1024);
+        int cacheKb = Math.max(8 * 1024, maxMemoryKb / 8);
+        thumbnailCache = new LruCache<String, Bitmap>(cacheKb) {
+            @Override
+            protected int sizeOf(String key, Bitmap bitmap) {
+                return Math.max(1, bitmap.getByteCount() / 1024);
+            }
+        };
+        queryExecutor = Executors.newSingleThreadExecutor();
+        thumbnailExecutor = Executors.newFixedThreadPool(4);
+    }
+
+    private void applySystemBars() {
+        Window window = getWindow();
+        if (window == null) return;
+        window.setStatusBarColor(colorBg);
+        window.setNavigationBarColor(colorBg);
+        View decor = window.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (dark) {
+            flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        } else {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int fillColor, int strokeColor, float radiusDp) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fillColor);
+        if (strokeColor != 0) {
+            drawable.setStroke(dp(1), strokeColor);
+        }
+        drawable.setCornerRadius(dp(radiusDp));
+        return drawable;
+    }
+
+    private View buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(colorBg);
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        column.addView(buildTopBar());
+        column.addView(buildAlbumBar());
+
+        FrameLayout content = new FrameLayout(this);
+        content.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+        ));
+
+        gridView = new GridView(this);
+        gridView.setNumColumns(3);
+        gridView.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        gridView.setHorizontalSpacing(dp(2));
+        gridView.setVerticalSpacing(dp(2));
+        gridView.setPadding(dp(4), dp(2), dp(4), dp(2));
+        gridView.setClipToPadding(false);
+        gridView.setBackgroundColor(colorBg);
+        gridView.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        adapter = new PickerAdapter();
+        gridView.setAdapter(adapter);
+        gridView.setOnItemClickListener((parent, view, position, id) -> handleItemClick(position));
+        content.addView(gridView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        emptyView = new TextView(this);
+        emptyView.setTextColor(colorMuted);
+        emptyView.setTextSize(13);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setPadding(dp(26), dp(26), dp(26), dp(26));
+        emptyView.setVisibility(View.GONE);
+        content.addView(emptyView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        content.addView(buildPermissionPanel(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        column.addView(content);
+        column.addView(buildBottomBar());
+        root.addView(column);
+        return root;
+    }
+
+    private View buildTopBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), dp(6), dp(10), dp(6));
+        bar.setBackgroundColor(colorBg);
+
+        backButton = new ImageButton(this);
+        backButton.setImageResource(R.drawable.ic_picker_back);
+        backButton.setColorFilter(colorText);
+        backButton.setBackgroundColor(Color.TRANSPARENT);
+        backButton.setContentDescription("返回");
+        backButton.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
+        backButton.setOnClickListener(view -> handleBack());
+        bar.addView(backButton);
+
+        LinearLayout titleGroup = new LinearLayout(this);
+        titleGroup.setOrientation(LinearLayout.VERTICAL);
+        titleGroup.setLayoutParams(new LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+        ));
+        titleGroup.setPadding(dp(4), 0, dp(10), 0);
+
+        titleView = new TextView(this);
+        titleView.setTextColor(colorText);
+        titleView.setTextSize(17);
+        titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleGroup.addView(titleView);
+
+        subtitleView = new TextView(this);
+        subtitleView.setTextColor(colorMuted);
+        subtitleView.setTextSize(10.5f);
+        subtitleView.setSingleLine(true);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titleGroup.addView(subtitleView);
+        bar.addView(titleGroup);
+
+        modeToggleButton = new Button(this);
+        modeToggleButton.setAllCaps(false);
+        modeToggleButton.setTextSize(11.5f);
+        modeToggleButton.setTextColor(colorText);
+        modeToggleButton.setBackground(rounded(colorSurface, colorLine, 9f));
+        modeToggleButton.setPadding(dp(10), 0, dp(10), 0);
+        modeToggleButton.setMinWidth(0);
+        modeToggleButton.setMinimumWidth(0);
+        modeToggleButton.setMinHeight(0);
+        modeToggleButton.setMinimumHeight(0);
+        modeToggleButton.setSingleLine(true);
+        modeToggleButton.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+        ));
+        modeToggleButton.setOnClickListener(view -> switchMode());
+        bar.addView(modeToggleButton);
+
+        return bar;
+    }
+
+    private View buildAlbumBar() {
+        albumBar = new HorizontalScrollView(this);
+        albumBar.setHorizontalScrollBarEnabled(false);
+        albumBar.setFillViewport(false);
+        albumBar.setBackgroundColor(colorBg);
+        albumBar.setVisibility(View.GONE);
+
+        albumChips = new LinearLayout(this);
+        albumChips.setOrientation(LinearLayout.HORIZONTAL);
+        albumChips.setPadding(dp(10), 0, dp(10), dp(7));
+        albumBar.addView(albumChips, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        return albumBar;
+    }
+
+    private void addAlbumChip(String label, String albumId) {
+        boolean active = albumId == null
+                ? selectedAlbumId == null
+                : albumId.equals(selectedAlbumId);
+        TextView chip = new TextView(this);
+        chip.setText(label);
+        chip.setTextSize(11.5f);
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.END);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(12), dp(0), dp(12), dp(0));
+        chip.setMaxWidth(dp(190));
+        chip.setBackground(rounded(
+                active ? colorAccent : colorSurface,
+                active ? 0 : colorLine,
+                18f
+        ));
+        chip.setTextColor(active ? colorOnAccent : colorText);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(32)
+        );
+        params.setMargins(0, 0, dp(6), 0);
+        chip.setLayoutParams(params);
+        chip.setOnClickListener(view -> {
+            selectedAlbumId = albumId;
+            selectedAlbumName = albumId == null ? null : findAlbumName(albumId);
+            rebuildAlbumChips();
+            applyGalleryFilter();
+            updateHeader();
+        });
+        albumChips.addView(chip);
+    }
+
+    private void rebuildAlbumChips() {
+        albumChips.removeAllViews();
+        addAlbumChip("全部", null);
+        for (AlbumEntry album : albums) {
+            addAlbumChip(album.name + "  " + album.count, album.id);
+        }
+    }
+
+    private String findAlbumName(String albumId) {
+        for (AlbumEntry album : albums) {
+            if (album.id.equals(albumId)) return album.name;
+        }
+        return null;
+    }
+
+    private View buildBottomBar() {
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setBackgroundColor(colorSurface);
+        bottom.setPadding(dp(14), dp(9), dp(14), dp(9));
+
+        selectionCount = new TextView(this);
+        selectionCount.setTextColor(colorText);
+        selectionCount.setTextSize(12);
+        bottom.addView(selectionCount, new LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+        ));
+
+        doneButton = new Button(this);
+        doneButton.setAllCaps(false);
+        doneButton.setText("完成");
+        doneButton.setTextSize(12.5f);
+        doneButton.setMinWidth(0);
+        doneButton.setMinimumWidth(0);
+        doneButton.setMinHeight(0);
+        doneButton.setMinimumHeight(0);
+        doneButton.setPadding(dp(20), 0, dp(20), 0);
+        doneButton.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+        ));
+        doneButton.setOnClickListener(view -> finishWithSelection());
+        bottom.addView(doneButton);
+        updateSelectionUi();
+        return bottom;
+    }
+
+    private View buildPermissionPanel() {
+        permissionPanel = new LinearLayout(this);
+        permissionPanel.setOrientation(LinearLayout.VERTICAL);
+        permissionPanel.setGravity(Gravity.CENTER);
+        permissionPanel.setBackgroundColor(colorBg);
+        permissionPanel.setPadding(dp(28), dp(28), dp(28), dp(28));
+        permissionPanel.setVisibility(View.GONE);
+
+        permissionText = new TextView(this);
+        permissionText.setTextColor(colorMuted);
+        permissionText.setTextSize(13);
+        permissionText.setGravity(Gravity.CENTER);
+        permissionText.setLineSpacing(dp(2), 1f);
+        permissionPanel.addView(permissionText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        permissionButton = new Button(this);
+        permissionButton.setAllCaps(false);
+        permissionButton.setTextSize(12.5f);
+        permissionButton.setTextColor(colorOnAccent);
+        permissionButton.setBackground(rounded(colorAccent, 0, 10f));
+        permissionButton.setMinWidth(0);
+        permissionButton.setMinimumWidth(0);
+        permissionButton.setMinHeight(0);
+        permissionButton.setMinimumHeight(0);
+        permissionButton.setPadding(dp(18), 0, dp(18), 0);
+        permissionButton.setOnClickListener(view -> {
+            if (FILE_MODE.equals(mode)) requestAllFilesAccess();
+            else requestGalleryPermission();
+        });
+        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+        );
+        buttonParams.topMargin = dp(12);
+        permissionPanel.addView(permissionButton, buttonParams);
+
+        return permissionPanel;
+    }
+
+    private void showMessage(String message) {
+        hidePermissionPanel();
+        gridView.setVisibility(View.GONE);
+        albumBar.setVisibility(View.GONE);
+        emptyView.setText(message);
+        emptyView.setVisibility(View.VISIBLE);
+    }
+
+    private void showPermissionPanel(String message, String buttonLabel) {
+        gridView.setVisibility(View.GONE);
+        emptyView.setVisibility(View.GONE);
+        albumBar.setVisibility(View.GONE);
+        permissionText.setText(message);
+        permissionButton.setText(buttonLabel);
+        permissionPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void hidePermissionPanel() {
+        permissionPanel.setVisibility(View.GONE);
+    }
+
+    private void updateHeader() {
+        if (IMAGE_MODE.equals(mode)) {
+            titleView.setText(selectedAlbumId == null || selectedAlbumName == null
+                    ? "全部图片"
+                    : selectedAlbumName);
+            subtitleView.setText("相册");
+            modeToggleButton.setText("文件管理器");
+            backButton.setContentDescription("关闭");
+            if (permissionPanel.getVisibility() != View.VISIBLE) {
+                albumBar.setVisibility(View.VISIBLE);
+            }
+        } else {
+            if (currentDir == null) currentDir = storageRoot;
+            String rootPath = storageRoot == null ? "" : storageRoot.getAbsolutePath();
+            String currentPath = currentDir == null ? rootPath : currentDir.getAbsolutePath();
+            boolean atRoot = currentDir != null
+                    && currentDir.getAbsolutePath().equals(rootPath);
+            titleView.setText(atRoot ? "内部存储" : currentDir.getName());
+            subtitleView.setText(currentPath);
+            modeToggleButton.setText("相册");
+            backButton.setContentDescription(atRoot ? "关闭" : "上一级");
+            albumBar.setVisibility(View.GONE);
+        }
+    }
+
+    private void updateSelectionUi() {
+        if (selectionCount == null || doneButton == null) return;
+        int count = selected.size();
+        selectionCount.setText(count == 0 ? "未选择" : "已选 " + count + " 项");
+        doneButton.setEnabled(count > 0);
+        doneButton.setTextColor(count > 0 ? colorOnAccent : colorMuted);
+        doneButton.setBackground(count > 0
+                ? rounded(colorAccent, 0, 10f)
+                : rounded(colorSurface, colorLine, 10f));
+    }
+
+    private void switchMode() {
+        if (IMAGE_MODE.equals(mode)) {
+            mode = FILE_MODE;
+            currentDir = lastDirectory();
+            updateHeader();
+            ensureFilesAccess();
+        } else {
+            mode = IMAGE_MODE;
+            updateHeader();
+            ensureGalleryAccess();
+        }
+    }
+
+    private void handleBack() {
+        if (FILE_MODE.equals(mode) && canGoUp()) {
+            loadDirectory(currentDir.getParentFile());
+            return;
+        }
+        finish();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (FILE_MODE.equals(mode) && canGoUp()) {
+            loadDirectory(currentDir.getParentFile());
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private boolean canGoUp() {
+        if (currentDir == null) return false;
+        File parent = currentDir.getParentFile();
+        return parent != null && isWithinRoot(parent);
+    }
+
+    private boolean isWithinRoot(File dir) {
+        if (dir == null || storageRoot == null) return false;
+        try {
+            String root = storageRoot.getCanonicalPath();
+            String path = dir.getCanonicalPath();
+            return path.equals(root) || path.startsWith(root + File.separator);
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private File lastDirectory() {
+        String saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(PREF_LAST_DIR, null);
+        if (saved != null && !saved.isEmpty()) {
+            File savedDir = new File(saved);
+            if (savedDir.isDirectory() && isWithinRoot(savedDir)) {
+                return savedDir;
+            }
+        }
+        return storageRoot;
+    }
+
+    private void rememberDirectory(File dir) {
+        if (dir == null) return;
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_LAST_DIR, dir.getAbsolutePath())
+                .apply();
+    }
+
+    private boolean canReadImages() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission("android.permission.READ_MEDIA_IMAGES")
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean canReadVideos() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission("android.permission.READ_MEDIA_VIDEO")
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasGalleryAccess() {
+        return canReadImages() || canReadVideos();
+    }
+
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestGalleryPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[] {
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VIDEO"
+            }, REQUEST_GALLERY_PERMISSION);
+        } else {
+            requestPermissions(new String[] {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+            }, REQUEST_GALLERY_PERMISSION);
+        }
+    }
+
+    private void requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())
+                );
+                startActivityForResult(intent, REQUEST_ALL_FILES_SETTINGS);
+            } catch (Exception error) {
+                try {
+                    startActivityForResult(
+                            new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                            REQUEST_ALL_FILES_SETTINGS
+                    );
+                } catch (Exception ignored) {
+                    Toast.makeText(this, "无法打开文件访问权限设置", Toast.LENGTH_SHORT).show();
+                }
+            }
+        } else {
+            requestPermissions(
+                    new String[] { Manifest.permission.READ_EXTERNAL_STORAGE },
+                    REQUEST_FILES_PERMISSION
+            );
+        }
+    }
+
+    private void ensureGalleryAccess() {
+        if (hasGalleryAccess()) {
+            hidePermissionPanel();
+            loadGallery();
+            return;
+        }
+        showPermissionPanel(
+                "需要允许访问照片和视频，才能列出系统图库。允许后即可在 VersoMark 内选择图片，不再经过系统文件选择器。",
+                "授予照片访问权限"
+        );
+        if (!galleryPermissionAutoRequested) {
+            galleryPermissionAutoRequested = true;
+            requestGalleryPermission();
+        }
+    }
+
+    private void ensureFilesAccess() {
+        if (hasAllFilesAccess()) {
+            hidePermissionPanel();
+            loadDirectory(currentDir);
+            return;
+        }
+        showPermissionPanel(
+                "文件管理器视图需要访问内部存储，才能列出 " + (storageRoot == null ? "内部存储" : storageRoot.getAbsolutePath()) + " 中的目录和受支持的图片、视频。",
+                "授予文件访问权限"
+        );
+        if (!filesPermissionAutoRequested) {
+            filesPermissionAutoRequested = true;
+            requestAllFilesAccess();
+        }
+    }
+
+    private void loadGallery() {
+        if (!hasGalleryAccess()) {
+            ensureGalleryAccess();
+            return;
+        }
+        hidePermissionPanel();
+        final int generation = ++galleryGeneration;
+        showMessage("正在读取图库…");
+        queryExecutor.execute(() -> {
+            List<MediaEntry> entries = new ArrayList<>();
+            Map<String, AlbumEntry> albumMap = new HashMap<>();
+            try {
+                if (canReadImages()) {
+                    queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, entries, albumMap);
+                }
+                if (canReadVideos()) {
+                    queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, entries, albumMap);
+                }
+                Collections.sort(entries, (left, right) ->
+                        Long.compare(right.dateAdded, left.dateAdded));
+            } catch (Exception error) {
+                Log.w("VersoMarkPicker", "读取图库失败", error);
+                mainHandler.post(() -> {
+                    if (generation != galleryGeneration || !IMAGE_MODE.equals(mode)) return;
+                    showPermissionPanel(
+                            "读取图库失败，请确认已允许访问照片和视频。",
+                            "重新授权"
+                    );
+                });
+                return;
+            }
+            List<AlbumEntry> albumList = new ArrayList<>(albumMap.values());
+            Collections.sort(albumList, (left, right) ->
+                    left.name.compareToIgnoreCase(right.name));
+            mainHandler.post(() -> {
+                if (generation != galleryGeneration || !IMAGE_MODE.equals(mode)) return;
+                galleryEntries.clear();
+                galleryEntries.addAll(entries);
+                albums.clear();
+                albums.addAll(albumList);
+                if (selectedAlbumId != null && findAlbumName(selectedAlbumId) == null) {
+                    selectedAlbumId = null;
+                    selectedAlbumName = null;
+                }
+                rebuildAlbumChips();
+                applyGalleryFilter();
+                updateHeader();
+            });
+        });
+    }
+
+    private void queryMedia(
+            Uri collection,
+            boolean video,
+            List<MediaEntry> entries,
+            Map<String, AlbumEntry> albumMap
+    ) {
+        String[] projection = {
+                "_id",
+                "display_name",
+                "mime_type",
+                "date_added",
+                "bucket_id",
+                "bucket_display_name",
+                "size"
+        };
+        ContentResolver resolver = getContentResolver();
+        try (Cursor cursor = resolver.query(
+                collection,
+                projection,
+                null,
+                null,
+                "date_added DESC"
+        )) {
+            if (cursor == null) return;
+            int idIndex = cursor.getColumnIndexOrThrow("_id");
+            int nameIndex = cursor.getColumnIndexOrThrow("display_name");
+            int mimeIndex = cursor.getColumnIndexOrThrow("mime_type");
+            int dateIndex = cursor.getColumnIndexOrThrow("date_added");
+            int bucketIdIndex = cursor.getColumnIndexOrThrow("bucket_id");
+            int bucketNameIndex = cursor.getColumnIndexOrThrow("bucket_display_name");
+            while (cursor.moveToNext()) {
+                long id = cursor.getLong(idIndex);
+                String name = cursor.getString(nameIndex);
+                String mime = cursor.getString(mimeIndex);
+                if (!isSupportedFile(name, mime)) continue;
+                String bucketId = cursor.getString(bucketIdIndex);
+                String bucketName = cursor.getString(bucketNameIndex);
+                if (bucketId == null || bucketId.isEmpty()) {
+                    bucketId = "bucket:" + (bucketName == null ? "unknown" : bucketName);
+                }
+                if (bucketName == null || bucketName.trim().isEmpty()) {
+                    bucketName = "未分类";
+                }
+                MediaEntry entry = new MediaEntry();
+                entry.uri = ContentUris.withAppendedId(collection, id);
+                entry.name = name == null ? "" : name;
+                entry.video = video;
+                entry.albumId = bucketId;
+                entry.albumName = bucketName;
+                entry.dateAdded = cursor.getLong(dateIndex);
+                entries.add(entry);
+
+                AlbumEntry album = albumMap.get(bucketId);
+                if (album == null) {
+                    album = new AlbumEntry();
+                    album.id = bucketId;
+                    album.name = bucketName;
+                    albumMap.put(bucketId, album);
+                }
+                album.count++;
+            }
+        }
+    }
+
+    private void applyGalleryFilter() {
+        List<PickerItem> filtered = new ArrayList<>();
+        for (MediaEntry entry : galleryEntries) {
+            if (selectedAlbumId == null || selectedAlbumId.equals(entry.albumId)) {
+                filtered.add(PickerItem.fromMedia(entry));
+            }
+        }
+        setItems(filtered);
+    }
+
+    private void setItems(List<PickerItem> nextItems) {
+        items.clear();
+        items.addAll(nextItems);
+        adapter.notifyDataSetChanged();
+        gridView.setSelection(0);
+        if (items.isEmpty()) {
+            gridView.setVisibility(View.GONE);
+            emptyView.setText(IMAGE_MODE.equals(mode)
+                    ? "没有找到支持的图片或视频"
+                    : "当前目录没有支持的图片或视频");
+            emptyView.setVisibility(View.VISIBLE);
+        } else {
+            emptyView.setVisibility(View.GONE);
+            gridView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void loadDirectory(File directory) {
+        if (!isWithinRoot(directory)) return;
+        currentDir = directory;
+        rememberDirectory(directory);
+        updateHeader();
+        final int generation = ++directoryGeneration;
+        showMessage("正在读取文件夹…");
+        queryExecutor.execute(() -> {
+            List<PickerItem> result = readDirectory(directory);
+            mainHandler.post(() -> {
+                if (generation != directoryGeneration || !FILE_MODE.equals(mode)) return;
+                setItems(result);
+                updateHeader();
+            });
+        });
+    }
+
+    private List<PickerItem> readDirectory(File directory) {
+        List<PickerItem> dirs = new ArrayList<>();
+        List<PickerItem> files = new ArrayList<>();
+        File[] children = directory.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                String name = child.getName();
+                if (name == null || name.startsWith(".")) continue;
+                if (child.isDirectory()) {
+                    if (isWithinRoot(child) && child.canRead()) {
+                        dirs.add(PickerItem.directory(child));
+                    }
+                } else if (child.isFile() && child.canRead() && isSupportedFile(name, null)) {
+                    try {
+                        Uri uri = FileProvider.getUriForFile(
+                                this,
+                                getPackageName() + ".fileprovider",
+                                child
+                        );
+                        files.add(PickerItem.file(child, uri));
+                    } catch (Exception error) {
+                        Log.w("VersoMarkPicker", "无法创建文件 URI: " + name, error);
+                    }
+                }
+            }
+        }
+        Comparator<PickerItem> byName = (left, right) ->
+                left.name.compareToIgnoreCase(right.name);
+        Collections.sort(dirs, byName);
+        Collections.sort(files, byName);
+        List<PickerItem> result = new ArrayList<>(dirs.size() + files.size());
+        result.addAll(dirs);
+        result.addAll(files);
+        return result;
+    }
+
+    private boolean isSupportedFile(String name, String mime) {
+        if (name != null) {
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0) {
+                String extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+                for (String supported : SUPPORTED_EXTENSIONS) {
+                    if (supported.equals(extension)) return true;
+                }
+            }
+        }
+        if (mime != null) {
+            String lower = mime.toLowerCase(Locale.ROOT);
+            for (String supported : SUPPORTED_MIME_TYPES) {
+                if (supported.equals(lower)) return true;
+            }
+        }
+        return false;
+    }
+
+    private void handleItemClick(int position) {
+        if (position < 0 || position >= items.size()) return;
+        PickerItem item = items.get(position);
+        if (item.directory) {
+            loadDirectory(item.file);
+            return;
+        }
+        if (selected.containsKey(item.key)) {
+            selected.remove(item.key);
+        } else {
+            if (!allowMultiple) {
+                selected.clear();
+                selected.put(item.key, item);
+                updateSelectionUi();
+                finishWithSelection();
+                return;
+            }
+            selected.put(item.key, item);
+        }
+        updateSelectionUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void finishWithSelection() {
+        if (selected.isEmpty()) return;
+        if (FILE_MODE.equals(mode)) {
+            rememberDirectory(currentDir);
+        }
+        List<Uri> uris = new ArrayList<>();
+        for (PickerItem item : selected.values()) {
+            if (item.uri != null) uris.add(item.uri);
+        }
+        if (uris.isEmpty()) return;
+        ClipData clip = null;
+        for (Uri uri : uris) {
+            try {
+                grantUriPermission(
+                        getPackageName(),
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                );
+            } catch (Exception ignored) {
+                /* MediaStore URIs use the app's read permission. */
+            }
+            if (clip == null) {
+                clip = ClipData.newUri(getContentResolver(), "VersoMark", uri);
+            } else {
+                clip.addItem(new ClipData.Item(uri));
+            }
+        }
+        Intent result = new Intent();
+        result.setData(uris.get(0));
+        result.setClipData(clip);
+        result.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        setResult(RESULT_OK, result);
+        finish();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_ALL_FILES_SETTINGS) {
+            if (FILE_MODE.equals(mode)) {
+                if (hasAllFilesAccess()) {
+                    hidePermissionPanel();
+                    loadDirectory(currentDir);
+                } else {
+                    ensureFilesAccess();
+                }
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            String[] permissions,
+            int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_GALLERY_PERMISSION) {
+            if (IMAGE_MODE.equals(mode)) {
+                if (hasGalleryAccess()) loadGallery();
+                else ensureGalleryAccess();
+            }
+        } else if (requestCode == REQUEST_FILES_PERMISSION) {
+            if (FILE_MODE.equals(mode)) {
+                if (hasAllFilesAccess()) loadDirectory(currentDir);
+                else ensureFilesAccess();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (queryExecutor != null) queryExecutor.shutdownNow();
+        if (thumbnailExecutor != null) thumbnailExecutor.shutdownNow();
+    }
+
+    private Bitmap loadThumbnail(PickerItem item) {
+        if (item.uri == null) return null;
+        try {
+            Bitmap bitmap = getContentResolver().loadThumbnail(
+                    item.uri,
+                    new Size(320, 320),
+                    null
+            );
+            if (bitmap != null) return bitmap;
+        } catch (Exception ignored) {
+            /* FileProvider URIs need the stream fallback below. */
+        }
+        if (item.video) {
+            return loadVideoFrame(item.uri);
+        }
+        return decodeBitmap(item.uri, 320);
+    }
+
+    private Bitmap loadVideoFrame(Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(this, uri);
+            Bitmap frame = retriever.getFrameAtTime(
+                    -1,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            );
+            if (frame != null) return frame;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+                /* Nothing else to release. */
+            }
+        }
+        return null;
+    }
+
+    private Bitmap decodeBitmap(Uri uri, int targetSize) {
+        try (InputStream boundsStream = getContentResolver().openInputStream(uri)) {
+            if (boundsStream == null) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(boundsStream, null, bounds);
+            int sample = 1;
+            while (
+                    bounds.outWidth / sample > targetSize * 2
+                            || bounds.outHeight / sample > targetSize * 2
+            ) {
+                sample *= 2;
+            }
+            try (InputStream dataStream = getContentResolver().openInputStream(uri)) {
+                if (dataStream == null) return null;
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = sample;
+                return BitmapFactory.decodeStream(dataStream, null, options);
+            }
+        } catch (Exception error) {
+            Log.w("VersoMarkPicker", "读取缩略图失败", error);
+            return null;
+        }
+    }
+
+    private class PickerAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return items.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return items.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Cell cell;
+            if (convertView instanceof LinearLayout && convertView.getTag() instanceof Cell) {
+                cell = (Cell) convertView.getTag();
+            } else {
+                cell = createCell();
+            }
+            bindCell(cell, items.get(position));
+            return cell.root;
+        }
+    }
+
+    private Cell createCell() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(2), dp(2), dp(2), dp(3));
+        root.setLayoutParams(new AbsListView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        SquareImageView image = new SquareImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setBackground(rounded(colorSurface, 0, 8f));
+        image.setClipToOutline(true);
+        image.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        FrameLayout.LayoutParams checkParams = new FrameLayout.LayoutParams(
+                dp(24),
+                dp(24),
+                Gravity.TOP | Gravity.END
+        );
+        checkParams.setMargins(0, dp(5), dp(5), 0);
+        TextView check = new TextView(this);
+        check.setGravity(Gravity.CENTER);
+        check.setText("✓");
+        check.setTextSize(13);
+        check.setTextColor(colorOnAccent);
+        check.setBackground(createCircleBackground(colorAccent, 0));
+        check.setVisibility(View.GONE);
+        check.setLayoutParams(checkParams);
+
+        FrameLayout.LayoutParams videoParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(20),
+                Gravity.BOTTOM | Gravity.START
+        );
+        videoParams.setMargins(dp(6), 0, 0, dp(6));
+        TextView video = new TextView(this);
+        video.setText("▶");
+        video.setTextSize(10);
+        video.setTextColor(Color.WHITE);
+        video.setGravity(Gravity.CENTER);
+        video.setPadding(dp(5), 0, dp(5), 0);
+        video.setBackground(rounded(Color.parseColor("#99000000"), 0, 10f));
+        video.setVisibility(View.GONE);
+        video.setLayoutParams(videoParams);
+
+        frame.addView(image);
+        frame.addView(check);
+        frame.addView(video);
+
+        TextView label = new TextView(this);
+        label.setTextColor(colorText);
+        label.setTextSize(10.5f);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setPadding(0, dp(4), 0, 0);
+        label.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        root.addView(frame);
+        root.addView(label);
+        Cell cell = new Cell();
+        cell.root = root;
+        cell.image = image;
+        cell.check = check;
+        cell.video = video;
+        cell.label = label;
+        root.setTag(cell);
+        return cell;
+    }
+
+    private GradientDrawable createCircleBackground(int fillColor, int strokeColor) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setColor(fillColor);
+        if (strokeColor != 0) drawable.setStroke(dp(1), strokeColor);
+        return drawable;
+    }
+
+    private void bindCell(Cell cell, PickerItem item) {
+        cell.label.setText(item.name);
+        cell.video.setVisibility(item.video ? View.VISIBLE : View.GONE);
+        cell.image.clearColorFilter();
+        cell.image.setPadding(0, 0, 0, 0);
+        cell.image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cell.image.setBackground(rounded(colorSurface, 0, 8f));
+        if (item.directory) {
+            cell.check.setVisibility(View.GONE);
+            cell.image.setImageResource(R.drawable.ic_picker_folder);
+            cell.image.setColorFilter(colorAccent);
+            cell.image.setScaleType(ImageView.ScaleType.CENTER);
+            cell.image.setPadding(dp(26), dp(26), dp(26), dp(26));
+            cell.image.setTag(null);
+            return;
+        }
+        boolean isSelected = selected.containsKey(item.key);
+        cell.check.setVisibility(View.VISIBLE);
+        cell.check.setText(isSelected ? "✓" : "");
+        cell.check.setTextColor(isSelected ? colorOnAccent : Color.WHITE);
+        cell.check.setBackground(isSelected
+                ? createCircleBackground(colorAccent, 0)
+                : createCircleBackground(Color.parseColor("#66000000"), Color.WHITE));
+        String key = item.key;
+        Bitmap cached = thumbnailCache.get(key);
+        if (cached != null) {
+            cell.image.setImageBitmap(cached);
+            cell.image.setTag(key);
+            return;
+        }
+        cell.image.setImageResource(item.video
+                ? R.drawable.ic_picker_video
+                : R.drawable.ic_picker_image);
+        cell.image.setColorFilter(colorMuted);
+        cell.image.setScaleType(ImageView.ScaleType.CENTER);
+        cell.image.setPadding(dp(28), dp(28), dp(28), dp(28));
+        cell.image.setTag(key);
+        thumbnailExecutor.execute(() -> {
+            Bitmap bitmap = loadThumbnail(item);
+            mainHandler.post(() -> {
+                if (bitmap != null) {
+                    thumbnailCache.put(key, bitmap);
+                }
+                if (!key.equals(cell.image.getTag())) return;
+                if (bitmap != null) {
+                    cell.image.clearColorFilter();
+                    cell.image.setPadding(0, 0, 0, 0);
+                    cell.image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    cell.image.setImageBitmap(bitmap);
+                }
+            });
+        });
+    }
+
+    private static class Cell {
+        LinearLayout root;
+        SquareImageView image;
+        TextView check;
+        TextView video;
+        TextView label;
+    }
+
+    private static class SquareImageView extends ImageView {
+        SquareImageView(android.content.Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            int width = getMeasuredWidth();
+            setMeasuredDimension(width, width);
+        }
+    }
+
+    private static class MediaEntry {
+        Uri uri;
+        String name;
+        boolean video;
+        String albumId;
+        String albumName;
+        long dateAdded;
+    }
+
+    private static class AlbumEntry {
+        String id;
+        String name;
+        int count;
+    }
+
+    private static class PickerItem {
+        String key;
+        String name;
+        Uri uri;
+        File file;
+        boolean directory;
+        boolean video;
+
+        static PickerItem fromMedia(MediaEntry entry) {
+            PickerItem item = new PickerItem();
+            item.key = entry.uri.toString();
+            item.name = entry.name;
+            item.uri = entry.uri;
+            item.video = entry.video;
+            return item;
+        }
+
+        static PickerItem file(File file, Uri uri) {
+            PickerItem item = new PickerItem();
+            item.key = uri.toString();
+            item.name = file.getName();
+            item.file = file;
+            item.uri = uri;
+            String lower = file.getName().toLowerCase(Locale.ROOT);
+            item.video = lower.endsWith(".mp4")
+                    || lower.endsWith(".m4v")
+                    || lower.endsWith(".mov");
+            return item;
+        }
+
+        static PickerItem directory(File directory) {
+            PickerItem item = new PickerItem();
+            item.key = "dir:" + directory.getAbsolutePath();
+            item.name = directory.getName();
+            item.file = directory;
+            item.directory = true;
+            return item;
+        }
+    }
+}

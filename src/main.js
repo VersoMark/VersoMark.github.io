@@ -14111,26 +14111,28 @@ function isMobileWebPlatform() {
   );
 }
 
+function setAndroidMediaPickerMode(mode) {
+  if (!ANDROID_APP) return false;
+  const bridge = window.VersoMarkAndroid;
+  if (!bridge || typeof bridge.setMediaPickerMode !== 'function') return false;
+  try {
+    bridge.setMediaPickerMode(mode);
+  } catch {
+    return false;
+  }
+  window.setTimeout(() => {
+    try {
+      bridge.setMediaPickerMode?.('');
+    } catch {
+      /* The picker has already consumed the mode. */
+    }
+  }, 3000);
+  return true;
+}
+
 function openMediaPickerWithSource(source) {
   const mode = source === 'files' ? 'files' : 'gallery';
-  if (
-    ANDROID_APP &&
-    window.VersoMarkAndroid &&
-    typeof window.VersoMarkAndroid.setMediaPickerMode === 'function'
-  ) {
-    try {
-      window.VersoMarkAndroid.setMediaPickerMode(mode);
-    } catch {
-      /* Fall back to the normal WebView picker. */
-    }
-    window.setTimeout(() => {
-      try {
-        window.VersoMarkAndroid?.setMediaPickerMode?.('');
-      } catch {
-        /* The picker has already consumed the mode. */
-      }
-    }, 1500);
-  }
+  setAndroidMediaPickerMode(mode);
   const input = mode === 'files' ? dom.mediaFileInput : dom.fileInput;
   input?.click();
 }
@@ -14142,6 +14144,10 @@ function openMediaPicker() {
   }
   if (isTauriDesktopApp()) {
     void openTauriFilePicker();
+    return;
+  }
+  if (setAndroidMediaPickerMode('auto')) {
+    dom.fileInput.click();
     return;
   }
   if (isMobileWebPlatform()) {

@@ -12,7 +12,6 @@ import android.content.res.Configuration;
 import android.content.UriPermission;
 import android.graphics.Color;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -206,43 +205,20 @@ public class MainActivity extends Activity {
                 String requestedMode = mediaPickerMode;
                 mediaPickerMode = "";
                 Intent intent;
-                if ("gallery".equals(requestedMode)) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
-                        if (multiple) {
-                            int limit = 100;
-                            try {
-                                limit = Math.min(limit, MediaStore.getPickImagesMaxLimit());
-                            } catch (Exception ignored) {
-                                /* Use the default selection limit. */
-                            }
-                            if (limit > 1) {
-                                intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit);
-                            }
-                        }
-                    } else {
-                        intent = new Intent(Intent.ACTION_GET_CONTENT);
-                        intent.addCategory(Intent.CATEGORY_OPENABLE);
-                        intent.setType("*/*");
-                        intent.putExtra(
-                                Intent.EXTRA_MIME_TYPES,
-                                new String[] { "image/*", "video/*" }
-                        );
-                        if (multiple) {
-                            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                        }
-                    }
+                boolean customMediaPicker =
+                        "gallery".equals(requestedMode)
+                                || "files".equals(requestedMode)
+                                || "auto".equals(requestedMode);
+                if (customMediaPicker) {
+                    intent = new Intent(MainActivity.this, MediaPickerActivity.class);
+                    intent.putExtra(MediaPickerActivity.EXTRA_MODE, requestedMode);
+                    intent.putExtra(MediaPickerActivity.EXTRA_ALLOW_MULTIPLE, multiple);
+                    intent.putExtra(MediaPickerActivity.EXTRA_DARK, initialUiDark());
                 } else {
                     intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     intent.setType("*/*");
-                    if ("files".equals(requestedMode)) {
-                        intent.putExtra(
-                                Intent.EXTRA_MIME_TYPES,
-                                new String[] { "image/*", "video/*" }
-                        );
-                    }
                     if (multiple) {
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
@@ -1171,7 +1147,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setMediaPickerMode(String mode) {
-            mediaPickerMode = "gallery".equals(mode) || "files".equals(mode) ? mode : "";
+            mediaPickerMode = "gallery".equals(mode) || "files".equals(mode) || "auto".equals(mode)
+                    ? mode
+                    : "";
         }
 
         @JavascriptInterface
