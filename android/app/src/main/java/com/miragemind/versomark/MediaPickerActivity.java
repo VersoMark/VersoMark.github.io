@@ -130,7 +130,6 @@ public class MediaPickerActivity extends Activity {
     private PickerAdapter adapter;
     private FrameLayout topBar;
     private LinearLayout titleGroup;
-    private LinearLayout titleRow;
     private TextView titleView;
     private TextView subtitleView;
     private ImageView albumArrow;
@@ -486,6 +485,7 @@ public class MediaPickerActivity extends Activity {
         topBar = new FrameLayout(this);
         topBar.setBackgroundColor(colorBg);
         topBar.setPadding(0, dp(6), 0, dp(6));
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
 
         titleGroup = new LinearLayout(this);
         titleGroup.setOrientation(LinearLayout.VERTICAL);
@@ -498,50 +498,40 @@ public class MediaPickerActivity extends Activity {
         titleGroup.setClickable(true);
         titleGroup.setFocusable(true);
         titleGroup.setContentDescription("选择图库相册");
-        titleGroup.setOnClickListener(view -> {
-            if (titleTransitioning || !IMAGE_MODE.equals(mode)) return;
-            if (albumOverlay != null && albumOverlay.getVisibility() == View.VISIBLE) {
-                hideAlbumMenu();
-            } else {
-                showAlbumMenu();
-            }
-        });
-
-        titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleGroup.setOnClickListener(view -> toggleAlbumMenu());
 
         titleView = new TextView(this);
         titleView.setTextColor(colorText);
         titleView.setTextSize(17);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleView.setMaxWidth(dp(150));
-        titleRow.addView(titleView);
-
-        albumArrow = new ImageView(this);
-        albumArrow.setImageResource(R.drawable.ic_picker_arrow_down);
-        albumArrow.setColorFilter(colorMuted);
-        albumArrow.setAlpha(IMAGE_MODE.equals(mode) ? 1f : 0f);
-        LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-        arrowParams.setMargins(dp(3), 0, 0, 0);
-        albumArrow.setLayoutParams(arrowParams);
-        titleRow.addView(albumArrow);
-
-        titleGroup.addView(titleRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        titleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titleView.setMaxWidth(Math.max(dp(60), screenWidth - dp(230)));
+        titleGroup.addView(titleView);
 
         subtitleView = new TextView(this);
         subtitleView.setTextColor(colorMuted);
         subtitleView.setTextSize(10.5f);
         subtitleView.setSingleLine(true);
         subtitleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        subtitleView.setMaxWidth(dp(180));
+        subtitleView.setMaxWidth(Math.max(dp(80), screenWidth - dp(190)));
+        subtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
         titleGroup.addView(subtitleView);
         topBar.addView(titleGroup);
+
+        albumArrow = new ImageView(this);
+        albumArrow.setImageResource(R.drawable.ic_picker_arrow_down);
+        albumArrow.setColorFilter(colorMuted);
+        albumArrow.setAlpha(IMAGE_MODE.equals(mode) ? 1f : 0f);
+        albumArrow.setContentDescription("选择图库");
+        FrameLayout.LayoutParams arrowParams = new FrameLayout.LayoutParams(
+                dp(18),
+                dp(18),
+                Gravity.START | Gravity.TOP
+        );
+        albumArrow.setLayoutParams(arrowParams);
+        albumArrow.setOnClickListener(view -> toggleAlbumMenu());
+        topBar.addView(albumArrow);
 
         backButton = new ImageButton(this);
         backButton.setImageResource(R.drawable.ic_picker_back);
@@ -595,6 +585,7 @@ public class MediaPickerActivity extends Activity {
         ) -> {
             updateTitleWidthLimits();
             if (!titleTransitioning) positionTitleImmediate();
+            positionAlbumArrow();
         });
         titleGroup.addOnLayoutChangeListener((
                 view,
@@ -608,8 +599,9 @@ public class MediaPickerActivity extends Activity {
                 oldBottom
         ) -> {
             if (!titleTransitioning) positionTitleImmediate();
+            positionAlbumArrow();
         });
-        titleRow.addOnLayoutChangeListener((
+        titleView.addOnLayoutChangeListener((
                 view,
                 left,
                 top,
@@ -619,7 +611,18 @@ public class MediaPickerActivity extends Activity {
                 oldTop,
                 oldRight,
                 oldBottom
-        ) -> updateSubtitleAlignment());
+        ) -> positionAlbumArrow());
+        albumArrow.addOnLayoutChangeListener((
+                view,
+                left,
+                top,
+                right,
+                bottom,
+                oldLeft,
+                oldTop,
+                oldRight,
+                oldBottom
+        ) -> positionAlbumArrow());
 
         return topBar;
     }
@@ -628,10 +631,12 @@ public class MediaPickerActivity extends Activity {
         if (topBar == null || titleView == null || subtitleView == null) return;
         int barWidth = topBar.getWidth();
         if (barWidth <= 0) return;
-        int available = Math.max(dp(100), barWidth - dp(188));
-        int titleMax = Math.max(dp(60), available - dp(21));
+        int titleMax = Math.max(dp(60), barWidth - dp(230));
+        int subtitleMax = Math.max(dp(80), barWidth - dp(190));
         if (titleView.getMaxWidth() != titleMax) titleView.setMaxWidth(titleMax);
-        if (subtitleView.getMaxWidth() != available) subtitleView.setMaxWidth(available);
+        if (subtitleView.getMaxWidth() != subtitleMax) {
+            subtitleView.setMaxWidth(subtitleMax);
+        }
     }
 
     private float titleCenterX() {
@@ -645,27 +650,34 @@ public class MediaPickerActivity extends Activity {
     private void positionTitleImmediate() {
         if (titleGroup == null) return;
         titleGroup.setTranslationX(IMAGE_MODE.equals(mode) ? titleCenterX() : dp(54));
+        positionAlbumArrow();
     }
 
-    private void updateSubtitleAlignment() {
-        if (titleRow == null || subtitleView == null) return;
-        if (titleTransitioning && !mode.equals(titleContentMode)) return;
-        LinearLayout.LayoutParams params =
-                (LinearLayout.LayoutParams) subtitleView.getLayoutParams();
-        if (params == null) return;
-        if (IMAGE_MODE.equals(mode)) {
-            subtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
-            int width = titleRow.getWidth();
-            if (width > 0 && params.width != width) {
-                params.width = width;
-                subtitleView.setLayoutParams(params);
-            }
+    private void positionAlbumArrow() {
+        if (
+                topBar == null
+                        || titleGroup == null
+                        || titleView == null
+                        || albumArrow == null
+        ) return;
+        float textRight = titleGroup.getLeft()
+                + titleGroup.getTranslationX()
+                + titleView.getLeft()
+                + titleView.getWidth();
+        float targetX = textRight + dp(3);
+        float targetY = titleGroup.getTop()
+                + titleView.getTop()
+                + (titleView.getHeight() - albumArrow.getHeight()) / 2f;
+        albumArrow.setTranslationX(targetX - albumArrow.getLeft());
+        albumArrow.setTranslationY(targetY - albumArrow.getTop());
+    }
+
+    private void toggleAlbumMenu() {
+        if (titleTransitioning || !IMAGE_MODE.equals(mode)) return;
+        if (albumOverlay != null && albumOverlay.getVisibility() == View.VISIBLE) {
+            hideAlbumMenu();
         } else {
-            subtitleView.setGravity(Gravity.START);
-            if (params.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-                subtitleView.setLayoutParams(params);
-            }
+            showAlbumMenu();
         }
     }
 
@@ -679,7 +691,7 @@ public class MediaPickerActivity extends Activity {
         }
         if (titleView != null) titleView.setAlpha(1f);
         if (subtitleView != null) subtitleView.setAlpha(1f);
-        updateSubtitleAlignment();
+        positionAlbumArrow();
     }
 
     private View buildAlbumOverlay() {
@@ -989,6 +1001,9 @@ public class MediaPickerActivity extends Activity {
         sortButton.setVisibility(View.VISIBLE);
         backButton.setContentDescription("关闭");
         updateModeToggleButton();
+        titleGroup.setGravity(IMAGE_MODE.equals(mode)
+                ? Gravity.CENTER_HORIZONTAL
+                : Gravity.START);
         if (pickFolder) {
             if (currentDir == null) currentDir = storageRoot;
             String rootPath = storageRoot == null ? "" : storageRoot.getAbsolutePath();
@@ -1017,7 +1032,7 @@ public class MediaPickerActivity extends Activity {
             titleGroup.setContentDescription(null);
         }
         titleContentMode = mode;
-        updateSubtitleAlignment();
+        positionAlbumArrow();
     }
 
     private void updateSelectionUi() {
@@ -1079,6 +1094,7 @@ public class MediaPickerActivity extends Activity {
                 .translationX(targetX)
                 .setDuration(280)
                 .setInterpolator(new DecelerateInterpolator())
+                .setUpdateListener(animation -> positionAlbumArrow())
                 .start();
 
         if (needsTextSwap) {
@@ -1114,14 +1130,17 @@ public class MediaPickerActivity extends Activity {
     }
 
     private float galleryTitleTargetX() {
-        if (topBar == null || titleView == null) return dp(54);
-        float textWidth = titleView.getPaint().measureText(galleryTitleText());
-        int maxWidth = titleView.getMaxWidth();
-        if (maxWidth > 0) textWidth = Math.min(textWidth, maxWidth);
-        int rowWidth = (int) Math.ceil(textWidth) + dp(18) + dp(3);
+        if (topBar == null || titleView == null || subtitleView == null) return dp(54);
+        float titleWidth = titleView.getPaint().measureText(galleryTitleText());
+        int titleMax = titleView.getMaxWidth();
+        if (titleMax > 0) titleWidth = Math.min(titleWidth, titleMax);
+        float subtitleWidth = subtitleView.getPaint().measureText("相册");
+        int subtitleMax = subtitleView.getMaxWidth();
+        if (subtitleMax > 0) subtitleWidth = Math.min(subtitleWidth, subtitleMax);
+        int groupWidth = (int) Math.ceil(Math.max(titleWidth, subtitleWidth));
         int barWidth = topBar.getWidth();
         if (barWidth <= 0) return dp(54);
-        return Math.max(dp(54), (barWidth - rowWidth) / 2f);
+        return Math.max(dp(54), (barWidth - groupWidth) / 2f);
     }
 
     private void handleBack() {
