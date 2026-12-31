@@ -9311,6 +9311,9 @@ function replaceTopModal(html, options = {}) {
     return;
   }
   const entry = state.modal;
+  const scrollTops = Array.from(entry.element.querySelectorAll('.modal-body')).map(
+    (node) => node.scrollTop,
+  );
   const element = createModalElement(html);
   if (!element) return;
   // Replacing an open modal's content must not replay its entrance
@@ -9322,6 +9325,14 @@ function replaceTopModal(html, options = {}) {
   entry.type = options.type || entry.type || null;
   entry.key = options.key || null;
   syncModalStackState();
+  const restoreScroll = () => {
+    Array.from(element.querySelectorAll('.modal-body')).forEach((node, index) => {
+      const scrollTop = scrollTops[index];
+      if (scrollTop) node.scrollTop = scrollTop;
+    });
+  };
+  restoreScroll();
+  if (scrollTops.some(Boolean)) requestAnimationFrame(restoreScroll);
   focusModalLayer(entry);
 }
 
