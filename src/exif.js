@@ -23,7 +23,7 @@ const EXIF_OPTIONS = {
   tiff: true,
   ifd0: true,
   exif: true,
-  gps: false,
+  gps: true,
   interop: false,
   makerNote: false,
   userComment: false,
@@ -251,6 +251,23 @@ export function formatLabelFromMime(mime, fileName = '') {
   return extension && extension.length <= 5 ? extension.toUpperCase() : 'IMAGE';
 }
 
+function normalizeGps(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const latitude = Number(raw.latitude ?? raw.GPSLatitude);
+  const longitude = Number(raw.longitude ?? raw.GPSLongitude);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    return null;
+  }
+  return { latitude, longitude };
+}
+
 /**
  * Turn raw EXIF into the normalized metadata consumed by the watermark
  * renderer and the EXIF inspector.
@@ -292,6 +309,7 @@ export function buildMetadata(
   const iso = getIso(raw);
   const dateValue = raw.DateTimeOriginal || raw.CreateDate || raw.ModifyDate || null;
   const dateObj = parseDate(dateValue);
+  const gps = normalizeGps(raw);
 
   const dateText = dateObj
     ? `${dateObj.getFullYear()}.${String(dateObj.getMonth() + 1).padStart(2, '0')}.${String(dateObj.getDate()).padStart(2, '0')}`
@@ -342,6 +360,7 @@ export function buildMetadata(
       focal ||
       dateText ||
       software ||
+      gps ||
       hasExtraGroups,
   );
 
@@ -377,6 +396,7 @@ export function buildMetadata(
     date: dateObj ? dateObj.toISOString() : '',
     dateText,
     dateTimeText,
+    gps,
     exposureBiasText,
     exposureProgram,
     meteringMode,
@@ -394,7 +414,7 @@ export function buildMetadata(
 }
 
 /**
- * Reads core EXIF without the GPS group, then normalizes it. Additional
+ * Reads core EXIF (including GPS coordinates), then normalizes it. Additional
  * vendor/private tags and any GPS tags ExifReader exposes are read in parallel
  * for the optional extra-field list. Any parsing failure degrades
  * gracefully to a photo with fewer metadata fields.

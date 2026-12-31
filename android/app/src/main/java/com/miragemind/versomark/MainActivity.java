@@ -1133,14 +1133,21 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openExternalUrl(String url) {
-            if (url == null || (
-                    !"https://github.com/VersoMark/VersoMark.github.io".equals(url)
-                    && !url.startsWith("https://github.com/VersoMark/VersoMark.github.io/releases/"))) {
+            if (url == null) {
+                return;
+            }
+            Uri uri;
+            try {
+                uri = Uri.parse(url);
+            } catch (Exception error) {
+                return;
+            }
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
                 return;
             }
             runOnUiThread(() -> {
                 try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                     startActivity(intent);
                 } catch (Exception error) {
                     Toast.makeText(

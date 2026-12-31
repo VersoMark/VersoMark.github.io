@@ -29,6 +29,7 @@ export const LAYOUT_VISUAL_KEYS = [
   'dateShowDate',
   'dateShowTime',
   'modelBrandAuto',
+  'gps',
   'elementGroupsVersion',
   'elementGroups',
   'nestedShadow',
@@ -162,6 +163,7 @@ export function clearLayoutFields(layout) {
     shutter: false,
     iso: false,
     date: false,
+    gps: false,
   };
   layout.logo = { ...(layout.logo || {}), mode: 'none', prevMode: 'auto', brand: null };
   layout.customTexts = (Array.isArray(layout.customTexts) ? layout.customTexts : []).map(

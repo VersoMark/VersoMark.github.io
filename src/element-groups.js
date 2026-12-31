@@ -16,7 +16,7 @@ export const MAIN_GROUP_NAME = '主元素组';
 export const VERTICAL_FIELD_GLYPH = '│';
 export const SEPARATOR_GLYPHS = ['·', ' ', '/', '—', '•', '|', VERTICAL_FIELD_GLYPH];
 export const PART_SEPARATOR_GLYPHS = ['|'];
-export const BASE_ELEMENT_KEYS = ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date'];
+export const BASE_ELEMENT_KEYS = ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date', 'gps'];
 export const BASE_ELEMENT_LABELS = {
   logo: '品牌标识',
   model: '相机型号',
@@ -26,6 +26,7 @@ export const BASE_ELEMENT_LABELS = {
   shutter: '快门',
   iso: 'ISO',
   date: '拍摄日期',
+  gps: 'GPS 位置',
 };
 
 export const ELEMENT_GROUP_LIMIT = 12;
@@ -189,7 +190,7 @@ function naturalTextTokenOrder(config) {
   for (const entry of Array.isArray(config.customPatterns) ? config.customPatterns : []) {
     if (entry?.id) order.push(`pattern:${entry.id}`);
   }
-  order.push('lens', 'focal', 'aperture', 'shutter', 'iso', 'date');
+  order.push('lens', 'focal', 'aperture', 'shutter', 'iso', 'date', 'gps');
   for (const field of Array.isArray(config.extraFields) ? config.extraFields : []) {
     if (field?.id) order.push(`exif:${field.id}`);
   }

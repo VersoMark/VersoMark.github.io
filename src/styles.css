@@ -11455,3 +11455,178 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     pointer-events: none;
   }
 }
+
+/* ==========================================================================
+   GPS field settings
+   ========================================================================== */
+.gps-settings-block .seg {
+  margin-top: 6px;
+}
+
+.gps-region-picker {
+  margin-top: 10px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field-bg, #fcfefa);
+  max-height: 300px;
+  overflow: auto;
+}
+
+.gps-region-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.gps-region-level {
+  margin-top: 10px;
+}
+
+.gps-region-level:first-of-type {
+  margin-top: 6px;
+}
+
+.gps-region-level-head {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+}
+
+.gps-region-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.gps-region-check {
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-color: transparent;
+  border-radius: 5px;
+  background: transparent;
+}
+
+.gps-region-check:hover {
+  border-color: var(--line);
+  background: var(--hover-tint-strong, #fbfdf8);
+}
+
+.gps-region-check .meta-check-box {
+  width: 15px;
+  height: 15px;
+  margin-top: 0;
+  border-radius: 3px;
+}
+
+.gps-region-check .meta-check-text b {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.gps-provider-block {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.gps-provider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.field-select {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--field-bg, #fcfefa);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 11px;
+}
+
+.field-select:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(31, 40, 32, 0.06);
+}
+
+.gps-key-button {
+  flex: none;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 10.5px;
+}
+
+.gps-key-button.is-configured {
+  color: var(--green);
+}
+
+.gps-provider-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10.5px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-button:hover,
+.link-button:focus-visible {
+  color: var(--accent-deep);
+}
+
+.gps-provider-status {
+  margin-top: 8px;
+}
+
+.gps-region-loading {
+  margin-top: 8px;
+}
+
+html[data-theme="dark"] .field-select {
+  background: var(--field-bg);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .gps-region-check:hover {
+  background: var(--hover-tint-strong);
+}
+
+@media (max-width: 420px) {
+  .gps-region-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gps-provider-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .gps-key-button {
+    width: 100%;
+  }
+}

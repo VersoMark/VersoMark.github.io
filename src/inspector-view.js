@@ -11,6 +11,11 @@ import { resolveExtraFieldValue } from './exif-fields.js';
 import { formatKeyFromMime } from './exif.js';
 import { buildTextCatalog } from './text-items.js';
 import {
+  GPS_DISPLAY_MODES,
+  GPS_PROVIDERS,
+  gpsProviderById,
+} from './gps.js';
+import {
   BASE_ELEMENT_KEYS,
   PART_SEPARATOR_GLYPHS,
   VERTICAL_FIELD_GLYPH,
@@ -72,6 +77,7 @@ const FIELD_ICONS = {
   shutter: 'timer',
   iso: 'sun',
   date: 'calendar',
+  gps: 'pin',
 };
 const FIELD_NAMES = {
   model: '相机型号',
@@ -81,6 +87,7 @@ const FIELD_NAMES = {
   shutter: '快门',
   iso: 'ISO',
   date: '拍摄日期',
+  gps: 'GPS 位置',
 };
 
 function fieldStyleActive(config, key) {
@@ -1544,6 +1551,13 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
       active: config.elements.date,
       styleKey: 'date',
     },
+    {
+      key: 'gps',
+      label: 'GPS 位置',
+      icon: FIELD_ICONS.gps,
+      active: config.elements.gps,
+      styleKey: 'gps',
+    },
   ];
   const used = usage || layoutFieldUsage(config);
   const flexibleFields = new Set(
@@ -1663,7 +1677,8 @@ function elementsSection(config, meta, ready, customPatternAssets, usage = null)
     config.elements.aperture ||
     config.elements.shutter ||
     config.elements.iso ||
-    config.elements.date;
+    config.elements.date ||
+    config.elements.gps;
   const missingNote =
     ready && meta && !meta.hasExif && (wantsExif || extraFields.length)
       ? `<div class="inline-note">当前素材没有可用的 EXIF，缺失字段会自动留空。</div>`
@@ -3294,6 +3309,166 @@ function verticalPositionControl({ id, action, label, value, enabled }) {
     </div>`;
 }
 
+const GPS_REGION_LEVEL_LABELS = ['省 / 自治区 / 直辖市', '市 / 州', '区县', '街道 / 乡镇'];
+
+function gpsRegionPickerHtml(gps) {
+  if (!gps) return '';
+  if (!gps.regionTree) {
+    return `<p class="help gps-region-loading">${gps.regionTreeLoading ? '正在加载行政区划…' : '暂无行政区划数据。'}</p>`;
+  }
+  const settings = gps.settings || {};
+  const path = Array.isArray(settings.region) ? settings.region : [];
+  let current = gps.regionTree;
+  const levels = [];
+  for (let level = 0; level < 4; level += 1) {
+    if (!current) break;
+    const names = Array.isArray(current) ? current : Object.keys(current);
+    if (!names.length) break;
+    const selected = path[level] || '';
+    const options = names
+      .map(
+        (name) => `
+          <label class="meta-check gps-region-check">
+            <input type="checkbox" data-gps-region-level="${level}" data-gps-region-name="${esc(name)}"${selected === name ? ' checked' : ''}>
+            <span class="meta-check-box">${icon('check', 11)}</span>
+            <span class="meta-check-text"><b>${esc(name)}</b></span>
+          </label>`,
+      )
+      .join('');
+    levels.push(`
+      <div class="gps-region-level" data-gps-region-level="${level}">
+        <div class="gps-region-level-head">${GPS_REGION_LEVEL_LABELS[level]}</div>
+        <div class="gps-region-options">${options}</div>
+      </div>`);
+    if (!selected) break;
+    current = Array.isArray(current) ? null : current[selected];
+  }
+  const selectedText = path.length
+    ? `<div class="gps-region-current"><span>固定位置：${esc(path.join(' / '))}</span><button type="button" class="link-button" data-action="gps-region-clear">清除</button></div>`
+    : '<p class="help">可选：勾选一个固定行政区划，覆盖照片 GPS 的自动解析结果；不勾选则自动解析。</p>';
+  return `<div class="gps-region-picker">${selectedText}${levels.join('')}</div>`;
+}
+
+function gpsProviderSettingsHtml(gps) {
+  if (!gps) return '';
+  const settings = gps.settings || {};
+  const provider = gpsProviderById(settings.provider) || GPS_PROVIDERS[0];
+  const providerOptions = GPS_PROVIDERS.map(
+    (entry) =>
+      `<option value="${entry.id}"${entry.id === provider.id ? ' selected' : ''}>${esc(entry.name)}${entry.requiresKey ? '' : '（无需 API KEY）'}</option>`,
+  ).join('');
+  const keyLabel = provider.requiresKey
+    ? gps.keySet
+      ? '已设置 API KEY'
+      : '设置 API KEY'
+    : '无需 API KEY';
+  const links = [];
+  if (provider.officialUrl) {
+    links.push(
+      `<button type="button" class="link-button" data-action="open-gps-url" data-url="${esc(provider.officialUrl)}">官方地址</button>`,
+    );
+  }
+  if (provider.docsUrl && provider.docsUrl !== provider.officialUrl) {
+    links.push(
+      `<button type="button" class="link-button" data-action="open-gps-url" data-url="${esc(provider.docsUrl)}">接口文档</button>`,
+    );
+  }
+  return `
+    <div class="field-style-block gps-provider-block" id="gpsProviderBlock">
+      <div class="field-style-label">
+        <span>地图接口</span>
+        <span class="value">${provider.requiresKey ? (gps.keySet ? 'KEY 已配置' : '需要 KEY') : '无需 KEY'}</span>
+      </div>
+      <div class="gps-provider-row">
+        <select id="gpsProviderSelect" class="field-select" aria-label="地图接口">${providerOptions}</select>
+        <button type="button" class="btn btn-quiet gps-key-button${gps.keySet ? ' is-configured' : ''}" data-action="open-gps-api-key">${keyLabel}</button>
+      </div>
+      <p class="help">${esc(provider.note || '')}</p>
+      <div class="gps-provider-links">${links.join('')}</div>
+      <p class="help gps-provider-status" data-gps-status>${esc(gps.statusText || '')}</p>
+    </div>`;
+}
+
+function gpsSettingsBlockHtml(gps) {
+  if (!gps) return '';
+  const settings = gps.settings || {};
+  const mode = settings.displayMode || 'coordinates';
+  const modeButtons = GPS_DISPLAY_MODES.map((entry) =>
+    segButton(entry.label, 'gps-display-mode', entry.id, mode === entry.id),
+  ).join('');
+  const nonCoordinate = mode !== 'coordinates';
+  return `
+    <div class="field-style-block gps-settings-block">
+      <div class="field-style-label">
+        <span>GPS 显示方式</span>
+        <span class="value">随预设保存</span>
+      </div>
+      ${seg('three gps-display-mode-seg', modeButtons)}
+      <p class="help">默认显示经纬度坐标；粗略位置可手动勾选省、市、区县、街道，也可由地图接口自动解析。细致位置解析更完整的地址。</p>
+      ${mode === 'coarse' ? gpsRegionPickerHtml(gps) : ''}
+      ${nonCoordinate ? gpsProviderSettingsHtml(gps) : ''}
+    </div>`;
+}
+
+export function buildGpsApiKeyModalHtml({ provider, apiKey = '' }) {
+  if (!provider) return '';
+  const links = [];
+  if (provider.officialUrl) {
+    links.push(
+      `<button type="button" class="link-button" data-action="open-gps-url" data-url="${esc(provider.officialUrl)}">官方网站</button>`,
+    );
+  }
+  if (provider.keyUrl) {
+    links.push(
+      `<button type="button" class="link-button" data-action="open-gps-url" data-url="${esc(provider.keyUrl)}">申请 / 管理 API KEY</button>`,
+    );
+  }
+  if (provider.docsUrl && provider.docsUrl !== provider.officialUrl) {
+    links.push(
+      `<button type="button" class="link-button" data-action="open-gps-url" data-url="${esc(provider.docsUrl)}">接口文档</button>`,
+    );
+  }
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="gpsApiKeyTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">MAP API KEY</div>
+            <h2 id="gpsApiKeyTitle">${esc(provider.name)} · API KEY</h2>
+            <p>${provider.requiresKey ? 'API KEY 只保存在本机浏览器中，不会写入预设或导出的图片。' : '这个接口不需要 API KEY，可以直接使用。'}</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body field-style-body">
+          <div class="field-style-block">
+            <div class="field-style-label">
+              <span>${provider.requiresKey ? 'API KEY' : '使用方式'}</span>
+              <span class="value">${provider.scope}</span>
+            </div>
+            ${
+              provider.requiresKey
+                ? `<div class="field-content-row">
+              <input id="gpsApiKeyInput" class="field-text-input" type="password" value="${esc(apiKey)}" placeholder="粘贴 API KEY" autocomplete="off" spellcheck="false" aria-label="${esc(provider.name)} API KEY">
+              <button type="button" class="btn btn-quiet field-content-reset" data-action="gps-api-key-clear"${apiKey ? '' : ' disabled'}>清除</button>
+            </div>`
+                : '<p class="help">无需 API KEY。请在字段设置里直接选择这个接口。</p>'
+            }
+            <p class="help">${esc(provider.note || '')}</p>
+            <div class="gps-provider-links">${links.join('')}</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-quiet" data-action="close-modal">取消</button>
+          ${
+            provider.requiresKey
+              ? '<button type="button" class="btn btn-primary" data-action="gps-api-key-save">保存</button>'
+              : '<button type="button" class="btn btn-primary" data-action="close-modal">知道了</button>'
+          }
+        </div>
+      </div>
+    </div>`;
+}
+
 export function buildFieldStyleModalHtml({
   title,
   style,
@@ -3308,6 +3483,7 @@ export function buildFieldStyleModalHtml({
   modelBrandAuto = null,
   dataOnly = false,
   shutterValueOnly = false,
+  gps = null,
 }) {
   const shutterRule = shutterValueOnly === true;
   const contentPlaceholder = shutterRule ? '1/200、0.2、2 或 2.5' : '仅当前照片';
@@ -3424,6 +3600,8 @@ export function buildFieldStyleModalHtml({
             ${contentError}
             <p class="help">这里只填写数据本身，不包含下面的前后缀。数据改写仅对当前照片生效，不会写入预设。</p>
           </div>
+
+          ${gpsSettingsBlockHtml(gps)}
 
           ${
             typeof modelBrandAuto === 'boolean'

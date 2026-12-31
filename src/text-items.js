@@ -11,6 +11,7 @@
  * deliberately kept out of config/presets.
  */
 import { resolveExtraFieldValue } from './exif-fields.js';
+import { gpsFieldValue } from './gps.js';
 import { BASE_ELEMENT_LABELS } from './element-groups.js';
 import { applyDateSeparator } from './util.js';
 
@@ -150,6 +151,8 @@ function baseFieldData(key, meta, config) {
       return String(meta?.isoText || '').replace(/^ISO\s+/i, '');
     case 'date':
       return dateFieldData(meta, config);
+    case 'gps':
+      return gpsFieldValue(meta, config);
     default:
       return '';
   }
@@ -338,6 +341,7 @@ export function buildTextCatalog(meta, config) {
   add('shutter', FIELD_LABELS.shutter, 'detail', elements.shutter === true);
   add('iso', FIELD_LABELS.iso, 'detail', elements.iso === true);
   add('date', FIELD_LABELS.date, 'detail', elements.date === true);
+  add('gps', FIELD_LABELS.gps, 'detail', elements.gps === true);
 
   for (const field of Array.isArray(config.extraFields) ? config.extraFields : []) {
     if (!field?.id) continue;

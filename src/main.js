@@ -54,6 +54,16 @@ import {
 } from './brand-mappings.js';
 import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
 import {
+  GPS_PROVIDERS,
+  ensureGpsLocation,
+  getGpsApiKey,
+  gpsModalStatusText,
+  gpsProviderById,
+  normalizeGpsSettings,
+  setGpsApiKey,
+  setGpsLocationChangeHandler,
+} from './gps.js';
+import {
   extraFieldId,
   labelForExtraField,
   listExtraFieldCandidates,
@@ -135,6 +145,7 @@ import {
   buildDeleteLayoutModalHtml,
   buildFieldStyleModalHtml,
   buildFontPickerModalHtml,
+  buildGpsApiKeyModalHtml,
   buildInspectorHtml,
   buildPresetsModalHtml,
   fieldFontName,
@@ -239,6 +250,7 @@ const FIELD_STYLE_TITLES = {
   shutter: '快门',
   iso: 'ISO',
   date: '拍摄日期',
+  gps: 'GPS 位置',
 };
 
 const SPECIMEN_MAIN_CONFIG = mergeConfig({
@@ -3606,6 +3618,12 @@ async function renderPreviewNow() {
   const isCurrent = () =>
     token === state.previewToken && state.selectedId === itemId && state.images.includes(item);
 
+  const gpsConfig = gpsSettingsConfigForImage(state.config);
+  if (gpsConfig) {
+    await ensureGpsLocation(item.meta, gpsConfig);
+    if (!isCurrent()) return;
+  }
+
   let decoded;
   try {
     decoded = await ensureDecoded(item);
@@ -4509,6 +4527,80 @@ function fieldStyleKeyIsValid(key) {
   return false;
 }
 
+let gpsRegionTree = null;
+let gpsRegionTreeLoading = false;
+
+function loadGpsRegionTree() {
+  if (gpsRegionTree) return Promise.resolve(gpsRegionTree);
+  if (gpsRegionTreeLoading) return Promise.resolve(null);
+  gpsRegionTreeLoading = true;
+  return import('./data/china-regions.json')
+    .then((module) => {
+      gpsRegionTree = module.default || module;
+      return gpsRegionTree;
+    })
+    .catch((error) => {
+      console.warn('无法加载中国行政区划数据', error);
+      return null;
+    })
+    .finally(() => {
+      gpsRegionTreeLoading = false;
+    });
+}
+
+function gpsModalState() {
+  const settings = normalizeGpsSettings(state.config.gps);
+  const provider = gpsProviderById(settings.provider) || GPS_PROVIDERS[0];
+  return {
+    settings,
+    regionTree: gpsRegionTree,
+    regionTreeLoading: gpsRegionTreeLoading,
+    keySet: Boolean(getGpsApiKey(provider.id)),
+    statusText: gpsModalStatusText(getSelected()?.meta || null, state.config),
+  };
+}
+
+function updateGpsSettings(patch) {
+  state.config.gps = normalizeGpsSettings({ ...state.config.gps, ...patch });
+  state.configVersion += 1;
+  saveConfigSoon();
+  schedulePreviewIfReady();
+}
+
+function refreshGpsFieldStyleModal() {
+  if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
+    openFieldStyleModal('gps', { replace: true });
+  }
+}
+
+function handleGpsLocationChange(meta) {
+  const selected = getSelected();
+  if (!selected || selected.meta !== meta) return;
+  if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
+    const status = dom.modalRoot.querySelector('[data-gps-status]');
+    if (status) status.textContent = gpsModalStatusText(meta, state.config);
+    const content = fieldContentSettings('gps', meta, state.config);
+    const input = dom.modalRoot.querySelector('#fieldContentInput');
+    if (input && !content.hasOverride) input.value = content.data;
+  } else if (!state.modal) {
+    if (isInspectorTextField()) state.inspectorTextRefreshDeferred = true;
+    else renderInspector();
+  }
+  schedulePreviewIfReady();
+}
+
+function gpsSettingsConfigForImage(config) {
+  if (!config || typeof config !== 'object') return null;
+  if (config.layoutMode === 'multi') {
+    const layer = effectiveLayoutStack(config).find(
+      (entry) => entry?.elements?.gps === true,
+    );
+    if (!layer) return null;
+    return { ...layer, gps: layer.gps || config.gps };
+  }
+  return config.elements?.gps === true ? config : null;
+}
+
 function styleValueForModal(key) {
   const current = state.config.fieldStyles?.[key] || {};
   const item = getSelected();
@@ -4543,6 +4635,19 @@ function openFieldStyleModal(key, { replace = false } = {}) {
   }
   const { style, content, globalInk, globalFontId } = styleValueForModal(key);
   const runs = fieldRunInfo(key);
+  if (
+    key === 'gps' &&
+    normalizeGpsSettings(state.config.gps).displayMode === 'coarse' &&
+    !gpsRegionTree &&
+    !gpsRegionTreeLoading
+  ) {
+    void loadGpsRegionTree().then((tree) => {
+      if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
+        openFieldStyleModal('gps', { replace: true });
+      }
+    });
+  }
+  const gps = key === 'gps' ? gpsModalState() : null;
   const html = buildFieldStyleModalHtml({
     title: fieldStyleTitle(key),
     style,
@@ -4557,6 +4662,7 @@ function openFieldStyleModal(key, { replace = false } = {}) {
     modelBrandAuto: key === 'model' ? state.config.modelBrandAuto === true : null,
     dataOnly: state.config.style === 'frame' && state.config.fixed?.enabled === true,
     shutterValueOnly: key === 'shutter',
+    gps,
   });
   if (replace && state.modal?.type === 'field-style') {
     replaceTopModal(html, { type: 'field-style', key });
@@ -5638,6 +5744,13 @@ function resetFieldStyle() {
   if (key === 'model' && state.config.modelBrandAuto === true) {
     state.config.modelBrandAuto = false;
     changed = true;
+  }
+  if (key === 'gps') {
+    const nextGps = normalizeGpsSettings(null);
+    if (JSON.stringify(nextGps) !== JSON.stringify(state.config.gps)) {
+      state.config.gps = nextGps;
+      changed = true;
+    }
   }
   const meta = getSelected()?.meta;
   const hadDataOverride = Boolean(
@@ -8210,6 +8323,25 @@ function handleModalChange(event) {
       return;
     }
   }
+  if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
+    if (input.id === 'gpsProviderSelect') {
+      updateGpsSettings({ provider: input.value });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      return;
+    }
+    if (input instanceof HTMLInputElement && input.dataset.gpsRegionLevel !== undefined) {
+      const level = Number(input.dataset.gpsRegionLevel);
+      const name = input.dataset.gpsRegionName || '';
+      const current = normalizeGpsSettings(state.config.gps).region;
+      const region = current.slice(0, Math.max(0, level));
+      if (input.checked && name) region.push(name);
+      updateGpsSettings({ region });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      return;
+    }
+  }
   if (state.modal?.type === 'field-style' && input.id === 'fieldContentInput') {
     if (state.config.modelBrandAuto === true && state.modal.key === 'model') {
       const content = fieldContentSettings('model', getSelected()?.meta || null, state.config);
@@ -10523,6 +10655,57 @@ function handleModalClick(event) {
       resolveBrandMappingPrompt(null);
       closeModal();
       break;
+    case 'gps-display-mode': {
+      if (state.modal?.type !== 'field-style' || state.modal.key !== 'gps') break;
+      updateGpsSettings({ displayMode: value });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      break;
+    }
+    case 'gps-region-clear': {
+      if (state.modal?.type !== 'field-style' || state.modal.key !== 'gps') break;
+      updateGpsSettings({ region: [] });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      break;
+    }
+    case 'open-gps-api-key': {
+      const provider = gpsProviderById(normalizeGpsSettings(state.config.gps).provider);
+      if (!provider) break;
+      openModal(buildGpsApiKeyModalHtml({ provider, apiKey: getGpsApiKey(provider.id) }), {
+        type: 'gps-api-key',
+        key: provider.id,
+      });
+      break;
+    }
+    case 'gps-api-key-save': {
+      if (state.modal?.type !== 'gps-api-key') break;
+      const providerId = state.modal.key;
+      const input = dom.modalRoot.querySelector('#gpsApiKeyInput');
+      if (!setGpsApiKey(providerId, input?.value || '')) {
+        showToast('无法保存 API KEY，请检查浏览器存储权限', 'error', 3600);
+        break;
+      }
+      closeModal();
+      refreshGpsFieldStyleModal();
+      renderInspector();
+      schedulePreviewIfReady();
+      showToast(input?.value ? 'API KEY 已保存到本机' : '已清除 API KEY', 'success', 2800);
+      break;
+    }
+    case 'gps-api-key-clear': {
+      if (state.modal?.type !== 'gps-api-key') break;
+      setGpsApiKey(state.modal.key, '');
+      closeModal();
+      refreshGpsFieldStyleModal();
+      renderInspector();
+      schedulePreviewIfReady();
+      showToast('已清除 API KEY', 'success', 2400);
+      break;
+    }
+    case 'open-gps-url':
+      openExternalUrl(actionEl.dataset.url);
+      break;
     case 'date-separator-quick':
       setDateSeparator(value);
       break;
@@ -11403,6 +11586,11 @@ async function exportImageItem(
   const exportStartedAt = performance.now();
   throwIfExportAborted(signal);
   normalizeElementGroups(state.config);
+  const gpsConfig = gpsSettingsConfigForImage(state.config);
+  if (gpsConfig) {
+    await ensureGpsLocation(item.meta, gpsConfig);
+    throwIfExportAborted(signal);
+  }
   const output = state.config.output;
   const format = maskOnly ? FORMATS.png : FORMATS[output.format] || FORMATS.jpeg;
   const quality = clampNumber(output.quality, 0.6, 1);
@@ -11506,6 +11694,11 @@ async function exportImageItem(
 
 async function exportVideoMaskItem(item, { signal = null } = {}) {
   throwIfExportAborted(signal);
+  const gpsConfig = gpsSettingsConfigForImage(state.config);
+  if (gpsConfig) {
+    await ensureGpsLocation(item.meta, gpsConfig);
+    throwIfExportAborted(signal);
+  }
   const handle = await decodeVideoPreview(item.file, {
     maxEdge: Number.POSITIVE_INFINITY,
     signal,
@@ -11942,19 +12135,34 @@ function versionDisplayLabel(version) {
   return text ? `v${text}` : '';
 }
 
-function versionCore(value) {
-  const match = String(value || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/i);
-  return match ? match.slice(1, 4).map(Number) : null;
+function versionParts(value) {
+  const text = String(value || '').trim().replace(/^v/i, '');
+  const match = text.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/);
+  if (!match) return null;
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] ? match[4].split('.') : [],
+  };
+}
+
+function isPrerelease(value) {
+  const parts = versionParts(value);
+  return Boolean(parts && parts.prerelease.length > 0);
 }
 
 function isNewerVersion(candidate, current) {
-  const next = versionCore(candidate);
-  const now = versionCore(current);
+  const next = versionParts(candidate);
+  const now = versionParts(current);
   if (!next || !now) return false;
+
   for (let index = 0; index < 3; index += 1) {
-    if (next[index] > now[index]) return true;
-    if (next[index] < now[index]) return false;
+    if (next.core[index] > now.core[index]) return true;
+    if (next.core[index] < now.core[index]) return false;
   }
+  
+  const nextPre = next.prerelease.length > 0;
+  const nowPre = now.prerelease.length > 0;
+  if (!nextPre && nowPre) return true;
   return false;
 }
 
@@ -12013,6 +12221,19 @@ function openReleasePage() {
     return;
   }
   window.open(RELEASES_URL, '_blank', 'noopener,noreferrer');
+}
+
+function openExternalUrl(url) {
+  const target = String(url || '').trim();
+  if (!/^https:\/\//i.test(target)) return;
+  if (
+    window.VersoMarkAndroid &&
+    typeof window.VersoMarkAndroid.openExternalUrl === 'function'
+  ) {
+    window.VersoMarkAndroid.openExternalUrl(target);
+    return;
+  }
+  window.open(target, '_blank', 'noopener,noreferrer');
 }
 
 function prefersReducedMotion() {
@@ -12169,7 +12390,11 @@ async function initAppVersion() {
       }
     }
   });
-  if (localVersion) void checkForAppUpdate(localVersion);
+  // The public web page must not poll GitHub releases. Only the installed
+  // Android / desktop shells perform update detection.
+  if (localVersion && (ANDROID_APP || isTauriDesktopApp())) {
+    void checkForAppUpdate(localVersion);
+  }
 }
 
 function setupWebRepoLink() {
@@ -14480,6 +14705,7 @@ function init() {
   bindEvents();
   setupAndroidFolderImport();
   setupAndroidExitConfirmation();
+  setGpsLocationChangeHandler(handleGpsLocationChange);
   updateView();
   renderExportControls();
   setupResizeObserver();

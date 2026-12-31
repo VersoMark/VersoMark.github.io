@@ -6,6 +6,7 @@ import {
 } from './layout-workspace.js';
 import { HARDWARE_FONTS } from './hardware-fonts.js';
 import { normalizeDateSeparator } from './util.js';
+import { normalizeGpsSettings } from './gps.js';
 import { normalizeModelMappingKey } from './brand-mappings.js';
 import {
   PALETTES,
@@ -115,6 +116,7 @@ export const DEFAULT_CONFIG = {
     shutter: true,
     iso: true,
     date: false,
+    gps: false,
   },
   customTexts: [{ id: 'custom-1', text: '© 2026 你的名字' }],
   customPatterns: [],
@@ -125,6 +127,11 @@ export const DEFAULT_CONFIG = {
   dateShowDate: true,
   dateShowTime: false,
   modelBrandAuto: false,
+  gps: {
+    displayMode: 'coordinates',
+    provider: 'bigdatacloud',
+    region: [],
+  },
   elementGroupsVersion: 2,
   elementGroups: [
     {
@@ -229,7 +236,7 @@ const CUSTOM_TEXT_LIMIT = 8;
 export const CUSTOM_PATTERN_LIMIT = 8;
 const EXTRA_FIELD_LIMIT = 24;
 const FIELD_WEIGHTS = [300, 400, 500, 600, 700];
-const FIELD_STYLE_KEY = /^(?:model|lens|focal|aperture|shutter|iso|date|custom:[A-Za-z0-9_-]{1,60}|exif:(?:exif|makerNotes|system):[^\u0000-\u001f]{1,200})$/;
+const FIELD_STYLE_KEY = /^(?:model|lens|focal|aperture|shutter|iso|date|gps|custom:[A-Za-z0-9_-]{1,60}|exif:(?:exif|makerNotes|system):[^\u0000-\u001f]{1,200})$/;
 const FIELD_FONT_VALUES = ['mixed', 'sans', 'serif', 'mono'];
 const FIELD_FONT_LOGO_IDS = LOGO_FONT_IDS;
 
@@ -414,7 +421,7 @@ function enforceLayoutFieldUniqueness(layers) {
   let usedLogo = false;
   for (const layer of Array.isArray(layers) ? layers : []) {
     if (!layer || typeof layer !== 'object') continue;
-    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date', 'gps']) {
       if (layer.elements?.[key] === true) {
         if (usedElements.has(key)) layer.elements[key] = false;
         else usedElements.add(key);
@@ -702,7 +709,7 @@ export function mergeConfig(raw) {
   }
 
   if (raw.elements && typeof raw.elements === 'object') {
-    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date', 'gps']) {
       base.elements[key] = typeof raw.elements[key] === 'boolean' ? raw.elements[key] : base.elements[key];
     }
     const hasGranular = ['focal', 'aperture', 'shutter', 'iso'].some(
@@ -718,7 +725,7 @@ export function mergeConfig(raw) {
     const policy = fixedStylePolicy(base.fixed.styleId);
     const flexible = new Set(policy.flexibleElements);
     const hidden = new Set(policy.hiddenElements);
-    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date']) {
+    for (const key of ['model', 'lens', 'focal', 'aperture', 'shutter', 'iso', 'date', 'gps']) {
       if (hidden.has(key)) {
         base.elements[key] = false;
       } else if (flexible.has(key)) {
@@ -774,6 +781,7 @@ export function mergeConfig(raw) {
   base.dateShowDate = raw.dateShowDate !== false;
   base.dateShowTime = raw.dateShowTime === true;
   base.modelBrandAuto = raw.modelBrandAuto === true;
+  base.gps = normalizeGpsSettings(raw.gps);
 
   if (raw.output && typeof raw.output === 'object') {
     base.output.format = pick(raw.output.format, ['jpeg', 'png', 'webp'], base.output.format);
