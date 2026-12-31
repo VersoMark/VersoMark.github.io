@@ -511,7 +511,7 @@ function parseBaidu(payload) {
 }
 
 function parseAmap(payload) {
-  if (!payload || String(payload.status) !== '0') throw new Error('高德地图未返回地址');
+  if (!payload || String(payload.status) !== '1') throw new Error('高德地图未返回地址');
   const regeocode = payload.regeocode || {};
   const component = regeocode.addressComponent || {};
   const street = component.streetNumber || {};
