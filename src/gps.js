@@ -107,6 +107,42 @@ const ERROR_RETRY_MS = 60000;
 let apiKeyEpoch = 0;
 let changeHandler = null;
 const locationCache = new WeakMap();
+const MAX_ERROR_LENGTH = 160;
+
+function normalizeErrorText(value) {
+  if (Array.isArray(value)) {
+    return normalizeErrorText(value.filter(Boolean).join(' '));
+  }
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function shortErrorText(value) {
+  return normalizeErrorText(value).slice(0, MAX_ERROR_LENGTH);
+}
+
+function providerFailure(providerName, detail, fallback = '请求失败') {
+  const message = shortErrorText(detail);
+  return new Error(`${providerName}：${message || fallback}`);
+}
+
+function payloadErrorText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const candidates = [
+    payload.message,
+    payload.msg,
+    payload.error,
+    payload.error_message,
+    payload.info,
+    payload.reason,
+    payload.status?.message,
+    payload.status?.error,
+  ];
+  for (const candidate of candidates) {
+    const text = shortErrorText(candidate);
+    if (text) return text;
+  }
+  return '';
+}
 
 function providerByIdInternal(id) {
   return GPS_PROVIDERS.find((provider) => provider.id === id) || null;
@@ -408,8 +444,12 @@ export async function ensureGpsLocation(meta, config) {
       notifyLocationChange(meta);
       return location;
     })
-    .catch(() => {
-      map.set(key, { status: 'error', retryAt: Date.now() + ERROR_RETRY_MS });
+    .catch((error) => {
+      map.set(key, {
+        status: 'error',
+        retryAt: Date.now() + ERROR_RETRY_MS,
+        error: shortErrorText(typeof error === 'string' ? error : error?.message) || '未知错误',
+      });
       notifyLocationChange(meta);
       return null;
     });
@@ -443,13 +483,37 @@ function timeoutSignal() {
 async function fetchJson(url) {
   const timeout = timeoutSignal();
   try {
-    const response = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      signal: timeout.signal,
-    });
-    if (!response.ok) throw new Error('地图接口请求失败');
-    return await response.json();
+    let response;
+    try {
+      response = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: timeout.signal,
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError') throw new Error('地图接口请求超时');
+      if (error instanceof TypeError) throw new Error('地图接口网络请求失败');
+      throw error;
+    }
+    const text = await response.text();
+    let payload = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+    }
+    if (!response.ok) {
+      const detail = payloadErrorText(payload);
+      throw new Error(
+        detail
+          ? `地图接口请求失败：${shortErrorText(detail)}`
+          : `地图接口请求失败（HTTP ${response.status}）`,
+      );
+    }
+    if (payload === null) throw new Error('地图接口返回内容无法解析');
+    return payload;
   } finally {
     timeout.clear?.();
   }
@@ -497,7 +561,19 @@ function jsonpRequest(url, callbackParam = 'callback') {
 }
 
 function parseBaidu(payload) {
-  if (!payload || Number(payload.status) !== 0) throw new Error('百度地图未返回地址');
+  if (!payload || Number(payload.status) !== 0) {
+    const detail = [
+      shortErrorText(payload?.message || payload?.msg),
+      shortErrorText(payload?.code),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const status = shortErrorText(payload?.status);
+    throw providerFailure(
+      '百度地图',
+      detail || (status ? `请求失败（状态 ${status}）` : ''),
+    );
+  }
   const result = payload.result || {};
   const component = result.address_component || {};
   return compactLocation({
@@ -511,7 +587,16 @@ function parseBaidu(payload) {
 }
 
 function parseAmap(payload) {
-  if (!payload || String(payload.status) !== '1') throw new Error('高德地图未返回地址');
+  if (!payload || String(payload.status) !== '1') {
+    const detail = [shortErrorText(payload?.info), shortErrorText(payload?.infocode)]
+      .filter(Boolean)
+      .join(' ');
+    const status = shortErrorText(payload?.status);
+    throw providerFailure(
+      '高德地图',
+      detail || (status ? `请求失败（状态 ${status}）` : ''),
+    );
+  }
   const regeocode = payload.regeocode || {};
   const component = regeocode.addressComponent || {};
   const street = component.streetNumber || {};
@@ -526,7 +611,19 @@ function parseAmap(payload) {
 }
 
 function parseTencent(payload) {
-  if (!payload || Number(payload.status) !== 0) throw new Error('腾讯位置服务未返回地址');
+  if (!payload || Number(payload.status) !== 0) {
+    const detail = [
+      shortErrorText(payload?.message || payload?.msg),
+      shortErrorText(payload?.code),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const status = shortErrorText(payload?.status);
+    throw providerFailure(
+      '腾讯位置服务',
+      detail || (status ? `请求失败（状态 ${status}）` : ''),
+    );
+  }
   const result = payload.result || {};
   const component = result.address_component || {};
   const reference = result.address_reference || {};
@@ -544,7 +641,9 @@ function parseTencent(payload) {
 
 function parseMapbox(payload) {
   const feature = payload?.features?.[0];
-  if (!feature) throw new Error('Mapbox 未返回地址');
+  if (!feature) {
+    throw providerFailure('Mapbox', payloadErrorText(payload) || '未找到该坐标的地址');
+  }
   const context = Array.isArray(feature.context) ? feature.context : [];
   const byType = (prefix) => {
     const entry = context.find((item) => String(item.id || '').startsWith(`${prefix}.`));
@@ -571,8 +670,15 @@ function parseMapbox(payload) {
 }
 
 function parseOpenCage(payload) {
+  const statusCode = Number(payload?.status?.code);
+  if (Number.isFinite(statusCode) && statusCode !== 200) {
+    throw providerFailure(
+      'OpenCage',
+      payload?.status?.message || `请求失败（状态 ${shortErrorText(statusCode)}）`,
+    );
+  }
   const result = payload?.results?.[0];
-  if (!result) throw new Error('OpenCage 未返回地址');
+  if (!result) throw providerFailure('OpenCage', '未找到该坐标的地址');
   const component = result.components || {};
   return compactLocation({
     country: component.country,
@@ -589,8 +695,10 @@ function parseOpenCage(payload) {
 }
 
 function parseBigDataCloud(payload) {
+  const errorText = payloadErrorText(payload);
+  if (errorText) throw providerFailure('BigDataCloud', errorText);
   if (!payload || (!payload.city && !payload.locality && !payload.principalSubdivision)) {
-    throw new Error('BigDataCloud 未返回地址');
+    throw providerFailure('BigDataCloud', '未找到该坐标的地址');
   }
   const administrative = Array.isArray(payload.localityInfo?.administrative)
     ? payload.localityInfo.administrative
@@ -608,8 +716,9 @@ function parseBigDataCloud(payload) {
 }
 
 function parseNominatim(payload) {
+  if (payload?.error) throw providerFailure('OpenStreetMap Nominatim', payload.error);
   const address = payload?.address;
-  if (!address) throw new Error('Nominatim 未返回地址');
+  if (!address) throw providerFailure('OpenStreetMap Nominatim', '未找到该坐标的地址');
   return compactLocation({
     country: address.country,
     province: address.state || address.province,
@@ -677,7 +786,10 @@ export function gpsModalStatusText(meta, config) {
   if (!getGpsCoordinates(meta)) return '当前素材没有 GPS 坐标，将显示“未知地址”。';
   const status = gpsFieldStatus(meta, config);
   if (status === 'loading') return '正在解析地址…';
-  if (status === 'error') return '地址解析失败，将显示“未知地址”。';
+  if (status === 'error') {
+    const detail = shortErrorText(getCacheEntry(meta, settings)?.error);
+    return detail ? `地址解析失败：${detail}` : '地址解析失败，将显示“未知地址”。';
+  }
   if (status === 'ready') return `当前地址：${gpsFieldValue(meta, config)}`;
   return `使用 ${provider?.name || '地图接口'} 解析地址。`;
 }

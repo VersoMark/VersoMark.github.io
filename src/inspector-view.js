@@ -3370,7 +3370,7 @@ function gpsProviderSettingsHtml(gps) {
       </div>
       <p class="help">${esc(provider.note || '')}</p>
       <div class="gps-provider-links">${links.join('')}</div>
-      <p class="help gps-provider-status" data-gps-status>${esc(gps.statusText || '')}</p>
+      <p class="help gps-provider-status${gps.statusIsError ? ' is-error' : ''}" data-gps-status>${esc(gps.statusText || '')}</p>
     </div>`;
 }
 
@@ -3521,6 +3521,7 @@ export function buildGpsApiKeyModalHtml({ provider, apiKey = '' }) {
               provider.requiresKey
                 ? `<div class="field-content-row">
               <input id="gpsApiKeyInput" class="field-text-input" type="password" value="${esc(apiKey)}" placeholder="粘贴 API KEY" autocomplete="off" spellcheck="false" aria-label="${esc(provider.name)} API KEY">
+              <button type="button" class="gps-key-visibility" data-action="gps-api-key-toggle" aria-label="显示 API KEY" aria-pressed="false" title="显示 API KEY">${icon('eye', 15)}</button>
               <button type="button" class="btn btn-quiet field-content-reset" data-action="gps-api-key-clear"${apiKey ? '' : ' disabled'}>清除</button>
             </div>`
                 : '<p class="help">无需 API KEY。请在字段设置里直接选择这个接口。</p>'

@@ -10352,6 +10352,29 @@ body.is-canvas-color-picking .modal-root {
   font-size: 11px;
 }
 
+.gps-key-visibility {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.gps-key-visibility:hover,
+.gps-key-visibility:focus-visible {
+  border-color: var(--line);
+  background: var(--hover-tint-strong);
+  color: var(--ink);
+}
+
+.gps-key-visibility[aria-pressed="true"] {
+  color: var(--accent);
+}
+
 .field-text-input {
   width: 100%;
   min-width: 0;
@@ -11546,6 +11569,10 @@ html.android-app[data-theme="dark"] #landing > .android-home {
 
 .gps-provider-status {
   margin-top: 8px;
+}
+
+.gps-provider-status.is-error {
+  color: var(--update-red);
 }
 
 .gps-provider-list {

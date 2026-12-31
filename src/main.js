@@ -58,6 +58,7 @@ import {
   ensureGpsLocation,
   formatGpsCoordinates,
   getGpsApiKey,
+  gpsFieldStatus,
   gpsModalStatusText,
   gpsProviderById,
   normalizeGpsSettings,
@@ -4535,10 +4536,12 @@ function fieldStyleKeyIsValid(key) {
 function gpsModalState() {
   const settings = normalizeGpsSettings(state.config.gps);
   const provider = gpsProviderById(settings.provider) || GPS_PROVIDERS[0];
+  const meta = getSelected()?.meta || null;
   return {
     settings,
     keySet: Boolean(getGpsApiKey(provider.id)),
-    statusText: gpsModalStatusText(getSelected()?.meta || null, state.config),
+    statusText: gpsModalStatusText(meta, state.config),
+    statusIsError: gpsFieldStatus(meta, state.config) === 'error',
   };
 }
 
@@ -4560,7 +4563,10 @@ function handleGpsLocationChange(meta) {
   if (!selected || selected.meta !== meta) return;
   if (state.modal?.type === 'field-style' && state.modal.key === 'gps') {
     const status = dom.modalRoot.querySelector('[data-gps-status]');
-    if (status) status.textContent = gpsModalStatusText(meta, state.config);
+    if (status) {
+      status.textContent = gpsModalStatusText(meta, state.config);
+      status.classList.toggle('is-error', gpsFieldStatus(meta, state.config) === 'error');
+    }
     const content = fieldContentSettings('gps', meta, state.config);
     const input = dom.modalRoot.querySelector('#fieldContentInput');
     if (input && !content.hasOverride) input.value = content.data;
@@ -10787,6 +10793,19 @@ function handleModalClick(event) {
         type: 'gps-api-key',
         key: provider.id,
       });
+      break;
+    }
+    case 'gps-api-key-toggle': {
+      if (state.modal?.type !== 'gps-api-key') break;
+      const input = dom.modalRoot.querySelector('#gpsApiKeyInput');
+      if (!(input instanceof HTMLInputElement)) break;
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      const label = reveal ? '隐藏 API KEY' : '显示 API KEY';
+      actionEl.innerHTML = icon(reveal ? 'eyeOff' : 'eye', 15);
+      actionEl.setAttribute('aria-label', label);
+      actionEl.setAttribute('title', label);
+      actionEl.setAttribute('aria-pressed', String(reveal));
       break;
     }
     case 'gps-api-key-save': {
