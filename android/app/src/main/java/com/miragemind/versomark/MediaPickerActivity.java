@@ -135,6 +135,8 @@ public class MediaPickerActivity extends Activity {
     private TextView subtitleView;
     private ImageView albumArrow;
     private boolean titleTransitioning = false;
+    private int titleTransitionGeneration = 0;
+    private String titleContentMode = null;
     private TextView emptyView;
     private TextView selectionCount;
     private ImageButton backButton;
@@ -647,6 +649,7 @@ public class MediaPickerActivity extends Activity {
 
     private void updateSubtitleAlignment() {
         if (titleRow == null || subtitleView == null) return;
+        if (titleTransitioning && !mode.equals(titleContentMode)) return;
         LinearLayout.LayoutParams params =
                 (LinearLayout.LayoutParams) subtitleView.getLayoutParams();
         if (params == null) return;
@@ -968,25 +971,36 @@ public class MediaPickerActivity extends Activity {
         settleTitleForMode();
     }
 
+    private void updateModeToggleButton() {
+        if (pickFolder) {
+            modeToggleButton.setVisibility(View.GONE);
+        } else if (IMAGE_MODE.equals(mode)) {
+            modeToggleButton.setVisibility(View.VISIBLE);
+            modeToggleButton.setImageResource(R.drawable.ic_picker_folder);
+            modeToggleButton.setContentDescription("文件管理器");
+        } else {
+            modeToggleButton.setVisibility(View.VISIBLE);
+            modeToggleButton.setImageResource(R.drawable.ic_picker_image);
+            modeToggleButton.setContentDescription("相册");
+        }
+    }
+
     private void applyHeaderContent() {
         sortButton.setVisibility(View.VISIBLE);
         backButton.setContentDescription("关闭");
+        updateModeToggleButton();
         if (pickFolder) {
             if (currentDir == null) currentDir = storageRoot;
             String rootPath = storageRoot == null ? "" : storageRoot.getAbsolutePath();
             String currentPath = currentDir == null ? rootPath : currentDir.getAbsolutePath();
             titleView.setText("选择文件夹");
             subtitleView.setText(currentPath);
-            modeToggleButton.setVisibility(View.GONE);
             titleGroup.setClickable(false);
             titleGroup.setFocusable(false);
             titleGroup.setContentDescription(null);
         } else if (IMAGE_MODE.equals(mode)) {
             titleView.setText(galleryTitleText());
             subtitleView.setText("相册");
-            modeToggleButton.setVisibility(View.VISIBLE);
-            modeToggleButton.setImageResource(R.drawable.ic_picker_folder);
-            modeToggleButton.setContentDescription("文件管理器");
             titleGroup.setClickable(true);
             titleGroup.setFocusable(true);
             titleGroup.setContentDescription("选择图库相册");
@@ -998,13 +1012,11 @@ public class MediaPickerActivity extends Activity {
                     && currentDir.getAbsolutePath().equals(rootPath);
             titleView.setText(atRoot ? "内部存储" : currentDir.getName());
             subtitleView.setText(currentPath);
-            modeToggleButton.setVisibility(View.VISIBLE);
-            modeToggleButton.setImageResource(R.drawable.ic_picker_image);
-            modeToggleButton.setContentDescription("相册");
             titleGroup.setClickable(false);
             titleGroup.setFocusable(false);
             titleGroup.setContentDescription(null);
         }
+        titleContentMode = mode;
         updateSubtitleAlignment();
     }
 
@@ -1028,120 +1040,71 @@ public class MediaPickerActivity extends Activity {
     }
 
     private void switchMode() {
-        if (titleTransitioning) return;
         if (IMAGE_MODE.equals(mode)) {
-            animateToFileMode();
+            beginModeTransition(FILE_MODE);
         } else {
-            animateToGalleryMode();
+            beginModeTransition(IMAGE_MODE);
         }
     }
 
-    private void animateToFileMode() {
+    private void beginModeTransition(String targetMode) {
         hideAlbumMenu();
+        final int generation = ++titleTransitionGeneration;
         titleTransitioning = true;
         sortButton.setEnabled(false);
-        modeToggleButton.setEnabled(false);
-        titleGroup.setClickable(false);
         titleGroup.animate().cancel();
         albumArrow.animate().cancel();
         titleView.animate().cancel();
         subtitleView.animate().cancel();
-        titleView.setAlpha(1f);
-        subtitleView.setAlpha(1f);
-        albumArrow.animate()
-                .alpha(0f)
-                .setDuration(280)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
-        titleGroup.animate()
-                .translationX(dp(54))
-                .setDuration(280)
-                .setInterpolator(new DecelerateInterpolator())
-                .withEndAction(() -> {
-                    if (isFinishing()) {
-                        titleTransitioning = false;
-                        return;
-                    }
-                    titleTransitioning = false;
-                    sortButton.setEnabled(true);
-                    modeToggleButton.setEnabled(true);
-                    titleView.setAlpha(1f);
-                    subtitleView.setAlpha(1f);
-                    updateHeader();
-                    ensureFilesAccess();
-                })
-                .start();
-        titleView.animate().alpha(0f).setDuration(110).start();
-        subtitleView.animate()
-                .alpha(0f)
-                .setDuration(110)
-                .withEndAction(() -> {
-                    if (isFinishing() || !titleTransitioning) return;
-                    mode = FILE_MODE;
-                    currentDir = lastDirectory();
-                    applyHeaderContent();
-                    titleView.setAlpha(0f);
-                    subtitleView.setAlpha(0f);
-                    titleView.animate().alpha(1f).setDuration(160).start();
-                    subtitleView.animate().alpha(1f).setDuration(160).start();
-                })
-                .start();
-    }
 
-    private void animateToGalleryMode() {
-        hideAlbumMenu();
-        titleTransitioning = true;
-        sortButton.setEnabled(false);
-        modeToggleButton.setEnabled(false);
-        titleGroup.setClickable(false);
-        titleGroup.animate().cancel();
-        albumArrow.animate().cancel();
-        titleView.animate().cancel();
-        subtitleView.animate().cancel();
-        titleView.setAlpha(1f);
-        subtitleView.setAlpha(1f);
-        albumArrow.setAlpha(0f);
-        titleGroup.setTranslationX(dp(54));
-        float target = galleryTitleTargetX();
+        mode = targetMode;
+        updateModeToggleButton();
+        if (FILE_MODE.equals(targetMode)) {
+            currentDir = lastDirectory();
+            ensureFilesAccess();
+        } else {
+            ensureGalleryAccess();
+        }
+
+        boolean targetIsGallery = IMAGE_MODE.equals(targetMode);
+        boolean needsTextSwap = titleContentMode == null
+                || !targetMode.equals(titleContentMode);
+        float targetX = targetIsGallery ? galleryTitleTargetX() : dp(54);
         albumArrow.animate()
-                .alpha(1f)
+                .alpha(targetIsGallery ? 1f : 0f)
                 .setDuration(280)
                 .setInterpolator(new DecelerateInterpolator())
                 .start();
         titleGroup.animate()
-                .translationX(target)
+                .translationX(targetX)
                 .setDuration(280)
                 .setInterpolator(new DecelerateInterpolator())
-                .withEndAction(() -> {
-                    if (isFinishing()) {
-                        titleTransitioning = false;
-                        return;
-                    }
-                    titleTransitioning = false;
-                    sortButton.setEnabled(true);
-                    modeToggleButton.setEnabled(true);
-                    titleView.setAlpha(1f);
-                    subtitleView.setAlpha(1f);
-                    updateHeader();
-                    ensureGalleryAccess();
-                })
                 .start();
-        titleView.animate().alpha(0f).setDuration(110).start();
-        subtitleView.animate()
-                .alpha(0f)
-                .setDuration(110)
-                .withEndAction(() -> {
-                    if (isFinishing() || !titleTransitioning) return;
-                    mode = IMAGE_MODE;
-                    applyHeaderContent();
-                    titleGroup.setClickable(false);
-                    updateSubtitleAlignment();
-                    titleView.setAlpha(0f);
-                    subtitleView.setAlpha(0f);
-                    titleView.animate().alpha(1f).setDuration(160).start();
-                    subtitleView.animate().alpha(1f).setDuration(160).start();
-                })
-                .start();
+
+        if (needsTextSwap) {
+            titleView.animate().alpha(0f).setDuration(110).start();
+            subtitleView.animate().alpha(0f).setDuration(110).start();
+            mainHandler.postDelayed(() -> {
+                if (generation != titleTransitionGeneration || isFinishing()) return;
+                applyHeaderContent();
+                titleView.setAlpha(0f);
+                subtitleView.setAlpha(0f);
+                titleView.animate().alpha(1f).setDuration(160).start();
+                subtitleView.animate().alpha(1f).setDuration(160).start();
+            }, 110);
+        } else {
+            titleView.animate().alpha(1f).setDuration(160).start();
+            subtitleView.animate().alpha(1f).setDuration(160).start();
+        }
+
+        mainHandler.postDelayed(() -> {
+            if (generation != titleTransitionGeneration || isFinishing()) return;
+            titleTransitioning = false;
+            sortButton.setEnabled(true);
+            titleView.setAlpha(1f);
+            subtitleView.setAlpha(1f);
+            updateHeader();
+        }, 280);
     }
 
     private String galleryTitleText() {
