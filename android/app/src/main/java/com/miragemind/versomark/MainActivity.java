@@ -28,6 +28,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewAssetLoader;
@@ -226,6 +227,9 @@ public class MainActivity extends Activity {
 
                 try {
                     startActivityForResult(intent, REQUEST_FILE_CHOOSER);
+                    if (customMediaPicker) {
+                        overridePendingTransition(R.anim.picker_enter, R.anim.picker_under_exit);
+                    }
                     return true;
                 } catch (Exception error) {
                     fileChooserCallback = null;
@@ -316,17 +320,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQUEST_FOLDER_CHOOSER) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                Uri treeUri = data.getData();
-                int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
-                if (takeFlags != 0) {
-                    try {
-                        getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                    } catch (Exception ignored) {
-                        // The session permission is still enough for this import.
-                    }
+            if (resultCode == RESULT_OK && data != null) {
+                String selectedDirectory =
+                        data.getStringExtra(MediaPickerActivity.EXTRA_SELECTED_DIR);
+                if (selectedDirectory != null && !selectedDirectory.isEmpty()) {
+                    importFolder(new File(selectedDirectory));
                 }
-                importFolder(treeUri);
             }
             return;
         }
@@ -353,66 +352,61 @@ public class MainActivity extends Activity {
         fileChooserCallback = null;
     }
 
-    private void importFolder(Uri treeUri) {
+    private void importFolder(File directory) {
         new Thread(() -> {
             List<FolderFile> files = new ArrayList<>();
             try {
-                DocumentFile root = DocumentFile.fromTreeUri(MainActivity.this, treeUri);
-                if (root != null) {
-                    collectFolderFiles(root, "", files, 0);
-                }
+                collectFolderFiles(directory, "", files, 0);
             } catch (Exception ignored) {
                 files.clear();
             }
-
-            folderFiles.clear();
-            JSONArray payload = new JSONArray();
-            int index = 0;
-            for (FolderFile file : files) {
-                String key = String.valueOf(index++);
-                folderFiles.put(key, file.uri);
-                try {
-                    JSONObject item = new JSONObject();
-                    item.put("name", file.name);
-                    item.put("path", file.path);
-                    item.put("mime", file.mime);
-                    item.put(
-                            "url",
-                            "https://appassets.androidplatform.net/folder/" + key
-                    );
-                    payload.put(item);
-                } catch (Exception ignored) {
-                    // Skip malformed entries.
-                }
-            }
-
-            final String json = payload.toString();
-            runOnUiThread(() -> {
-                if (webView == null) return;
-                webView.evaluateJavascript(
-                        "window.__versomarkAndroidFolderPicked && window.__versomarkAndroidFolderPicked("
-                                + JSONObject.quote(json) + ")",
-                        null
-                );
-            });
+            publishFolderFiles(files);
         }).start();
     }
 
+    private void publishFolderFiles(List<FolderFile> files) {
+        folderFiles.clear();
+        JSONArray payload = new JSONArray();
+        int index = 0;
+        for (FolderFile file : files) {
+            String key = String.valueOf(index++);
+            folderFiles.put(key, file.uri);
+            try {
+                JSONObject item = new JSONObject();
+                item.put("name", file.name);
+                item.put("path", file.path);
+                item.put("mime", file.mime);
+                item.put(
+                        "url",
+                        "https://appassets.androidplatform.net/folder/" + key
+                );
+                payload.put(item);
+            } catch (Exception ignored) {
+                // Skip malformed entries.
+            }
+        }
+
+        final String json = payload.toString();
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "window.__versomarkAndroidFolderPicked && window.__versomarkAndroidFolderPicked("
+                            + JSONObject.quote(json) + ")",
+                    null
+            );
+        });
+    }
+
     private void collectFolderFiles(
-            DocumentFile directory,
+            File directory,
             String prefix,
             List<FolderFile> files,
             int depth) {
         if (depth > 20) return;
-        DocumentFile[] children;
-        try {
-            children = directory.listFiles();
-        } catch (Exception error) {
-            return;
-        }
+        File[] children = directory.listFiles();
         if (children == null) return;
 
-        for (DocumentFile child : children) {
+        for (File child : children) {
             String name = child.getName();
             if (name == null || name.isEmpty() || name.startsWith(".")) continue;
 
@@ -420,40 +414,44 @@ public class MainActivity extends Activity {
                 collectFolderFiles(child, prefix + name + "/", files, depth + 1);
                 continue;
             }
-            if (!child.isFile()) continue;
+            if (!child.isFile() || !child.canRead()) continue;
+            if (!isSupportedFolderFile(name)) continue;
 
-            String mime = child.getType();
-            if (!isSupportedImage(name, mime)) continue;
-            files.add(new FolderFile(
-                    child.getUri(),
-                    name,
-                    prefix + name,
-                    imageMime(name, mime)
-            ));
-        }
-    }
-
-    private boolean isSupportedImage(String name, String mime) {
-        if (mime != null) {
-            String lowerMime = mime.toLowerCase(Locale.ROOT);
-            if (lowerMime.matches("image/(jpeg|png|webp|avif|heic|heif)")) {
-                return true;
+            try {
+                Uri uri = FileProvider.getUriForFile(
+                        MainActivity.this,
+                        getPackageName() + ".fileprovider",
+                        child
+                );
+                String mime = getContentResolver().getType(uri);
+                if (mime == null) mime = folderMime(name);
+                files.add(new FolderFile(
+                        uri,
+                        name,
+                        prefix + name,
+                        mime
+                ));
+            } catch (Exception ignored) {
+                // Skip files that cannot be exposed to the WebView.
             }
         }
-        return name.toLowerCase(Locale.ROOT)
-                .matches(".*\\.(jpe?g|png|webp|avif|heic|heif)$");
     }
 
-    private String imageMime(String name, String mime) {
-        if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
-            return mime.toLowerCase(Locale.ROOT);
-        }
+    private boolean isSupportedFolderFile(String name) {
+        return name.toLowerCase(Locale.ROOT)
+                .matches(".*\\.(jpe?g|png|webp|avif|heic|heif|mp4|m4v|mov)$");
+    }
+
+    private String folderMime(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".webp")) return "image/webp";
         if (lower.endsWith(".avif")) return "image/avif";
         if (lower.endsWith(".heic")) return "image/heic";
         if (lower.endsWith(".heif")) return "image/heif";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".m4v")) return "video/x-m4v";
+        if (lower.endsWith(".mov")) return "video/quicktime";
         return "image/jpeg";
     }
 
@@ -1131,10 +1129,12 @@ public class MainActivity extends Activity {
         public void chooseFolder() {
             runOnUiThread(() -> {
                 try {
-                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    Intent intent = new Intent(MainActivity.this, MediaPickerActivity.class);
+                    intent.putExtra(MediaPickerActivity.EXTRA_MODE, "files");
+                    intent.putExtra(MediaPickerActivity.EXTRA_PICK_FOLDER, true);
+                    intent.putExtra(MediaPickerActivity.EXTRA_DARK, initialUiDark());
                     startActivityForResult(intent, REQUEST_FOLDER_CHOOSER);
+                    overridePendingTransition(R.anim.picker_enter, R.anim.picker_under_exit);
                 } catch (Exception error) {
                     Toast.makeText(
                             MainActivity.this,

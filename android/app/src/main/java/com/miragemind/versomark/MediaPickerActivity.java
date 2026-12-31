@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -30,6 +31,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -68,9 +70,13 @@ public class MediaPickerActivity extends Activity {
     public static final String EXTRA_MODE = "mode";
     public static final String EXTRA_ALLOW_MULTIPLE = "allow_multiple";
     public static final String EXTRA_DARK = "dark";
+    public static final String EXTRA_PICK_FOLDER = "pick_folder";
+    public static final String EXTRA_SELECTED_DIR = "selected_dir";
 
     private static final String PREFS_NAME = "versomark-media-picker";
     private static final String PREF_LAST_DIR = "last_dir";
+    private static final String PREF_GALLERY_SORT = "gallery_sort";
+    private static final String PREF_FILES_SORT = "files_sort";
     private static final int REQUEST_GALLERY_PERMISSION = 4101;
     private static final int REQUEST_FILES_PERMISSION = 4102;
     private static final int REQUEST_ALL_FILES_SETTINGS = 4103;
@@ -88,6 +94,7 @@ public class MediaPickerActivity extends Activity {
 
     private boolean dark;
     private boolean allowMultiple;
+    private boolean pickFolder;
     private String mode = IMAGE_MODE;
     private boolean galleryPermissionAutoRequested = false;
     private boolean filesPermissionAutoRequested = false;
@@ -98,6 +105,8 @@ public class MediaPickerActivity extends Activity {
     private int directoryGeneration = 0;
     private String selectedAlbumId = null;
     private String selectedAlbumName = null;
+    private String gallerySort = "date_desc";
+    private String filesSort = "name_asc";
 
     private final List<MediaEntry> galleryEntries = new ArrayList<>();
     private final List<AlbumEntry> albums = new ArrayList<>();
@@ -124,7 +133,11 @@ public class MediaPickerActivity extends Activity {
     private TextView emptyView;
     private TextView selectionCount;
     private ImageButton backButton;
+    private Button sortButton;
     private Button modeToggleButton;
+    private FrameLayout sortOverlay;
+    private LinearLayout sortPanel;
+    private LinearLayout sortOptions;
     private Button doneButton;
     private HorizontalScrollView albumBar;
     private LinearLayout albumChips;
@@ -136,13 +149,15 @@ public class MediaPickerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         dark = getIntent().getBooleanExtra(EXTRA_DARK, false);
         allowMultiple = getIntent().getBooleanExtra(EXTRA_ALLOW_MULTIPLE, true);
+        pickFolder = getIntent().getBooleanExtra(EXTRA_PICK_FOLDER, false);
         String requestedMode = getIntent().getStringExtra(EXTRA_MODE);
-        mode = FILE_MODE.equals(requestedMode) ? FILE_MODE : IMAGE_MODE;
+        mode = pickFolder || FILE_MODE.equals(requestedMode) ? FILE_MODE : IMAGE_MODE;
 
         setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme);
         super.onCreate(savedInstanceState);
         initColors();
         initStorage();
+        loadSortPreferences();
         initCaches();
         setContentView(buildUi());
         applySystemBars();
@@ -172,6 +187,12 @@ public class MediaPickerActivity extends Activity {
             storageRoot = external;
         }
         currentDir = lastDirectory();
+    }
+
+    private void loadSortPreferences() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        gallerySort = prefs.getString(PREF_GALLERY_SORT, "date_desc");
+        filesSort = prefs.getString(PREF_FILES_SORT, "name_asc");
     }
 
     private void initCaches() {
@@ -273,7 +294,152 @@ public class MediaPickerActivity extends Activity {
         column.addView(content);
         column.addView(buildBottomBar());
         root.addView(column);
+        root.addView(buildSortOverlay(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
         return root;
+    }
+
+    private View buildSortOverlay() {
+        sortOverlay = new FrameLayout(this);
+        sortOverlay.setBackgroundColor(Color.parseColor("#99000000"));
+        sortOverlay.setClickable(true);
+        sortOverlay.setVisibility(View.GONE);
+        sortOverlay.setOnClickListener(view -> hideSortMenu());
+
+        sortPanel = new LinearLayout(this);
+        sortPanel.setOrientation(LinearLayout.VERTICAL);
+        sortPanel.setBackground(rounded(colorSurface, colorLine, 18f));
+        sortPanel.setPadding(dp(18), dp(15), dp(18), dp(13));
+        sortPanel.setClickable(true);
+        sortPanel.setOnClickListener(view -> {
+            /* Consume taps so they do not dismiss the panel. */
+        });
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+        );
+        panelParams.setMargins(dp(12), 0, dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("排序方式");
+        title.setTextColor(colorText);
+        title.setTextSize(15);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setPadding(dp(2), 0, dp(2), dp(6));
+        sortPanel.addView(title);
+
+        sortOptions = new LinearLayout(this);
+        sortOptions.setOrientation(LinearLayout.VERTICAL);
+        sortPanel.addView(sortOptions, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        TextView cancel = new TextView(this);
+        cancel.setText("取消");
+        cancel.setTextColor(colorMuted);
+        cancel.setTextSize(13);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, dp(13), 0, dp(5));
+        cancel.setOnClickListener(view -> hideSortMenu());
+        sortPanel.addView(cancel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        sortOverlay.addView(sortPanel, panelParams);
+        return sortOverlay;
+    }
+
+    private void addSortOption(String id, String label, String current) {
+        boolean active = id.equals(current);
+        TextView row = new TextView(this);
+        row.setText((active ? "✓  " : "") + label);
+        row.setTextColor(active ? colorAccent : colorText);
+        row.setTextSize(14);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(13), dp(4), dp(13));
+        row.setOnClickListener(view -> chooseSort(id));
+        sortOptions.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+    }
+
+    private void populateSortOptions() {
+        if (sortOptions == null) return;
+        sortOptions.removeAllViews();
+        if (IMAGE_MODE.equals(mode)) {
+            addSortOption("date_desc", "时间：新 → 旧", gallerySort);
+            addSortOption("date_asc", "时间：旧 → 新", gallerySort);
+            addSortOption("name_asc", "名称：A → Z", gallerySort);
+            addSortOption("name_desc", "名称：Z → A", gallerySort);
+        } else {
+            addSortOption("name_asc", "名称：A → Z", filesSort);
+            addSortOption("name_desc", "名称：Z → A", filesSort);
+            addSortOption("mtime_desc", "修改时间：新 → 旧", filesSort);
+            addSortOption("mtime_asc", "修改时间：旧 → 新", filesSort);
+        }
+    }
+
+    private void showSortMenu() {
+        if (sortOverlay == null || sortOverlay.getVisibility() == View.VISIBLE) return;
+        populateSortOptions();
+        sortOverlay.animate().cancel();
+        sortPanel.animate().cancel();
+        sortOverlay.setVisibility(View.VISIBLE);
+        sortOverlay.setAlpha(0f);
+        sortPanel.setTranslationY(dp(24));
+        sortOverlay.animate().alpha(1f).setDuration(180).start();
+        sortPanel.animate()
+                .translationY(0f)
+                .setDuration(200)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+    }
+
+    private void hideSortMenu() {
+        if (sortOverlay == null || sortOverlay.getVisibility() != View.VISIBLE) return;
+        sortOverlay.animate().cancel();
+        sortPanel.animate().cancel();
+        sortPanel.animate()
+                .translationY(dp(24))
+                .setDuration(150)
+                .start();
+        sortOverlay.animate()
+                .alpha(0f)
+                .setDuration(150)
+                .withEndAction(() -> {
+                    sortOverlay.setVisibility(View.GONE);
+                    sortOverlay.setAlpha(1f);
+                    sortPanel.setTranslationY(0f);
+                })
+                .start();
+    }
+
+    private void chooseSort(String sortId) {
+        if (IMAGE_MODE.equals(mode)) {
+            gallerySort = sortId;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_GALLERY_SORT, gallerySort)
+                    .apply();
+            hideSortMenu();
+            applyGalleryFilter();
+        } else {
+            filesSort = sortId;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_FILES_SORT, filesSort)
+                    .apply();
+            hideSortMenu();
+            sortFileItems(items);
+            adapter.notifyDataSetChanged();
+            animateGridIn();
+        }
     }
 
     private View buildTopBar() {
@@ -316,6 +482,27 @@ public class MediaPickerActivity extends Activity {
         subtitleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titleGroup.addView(subtitleView);
         bar.addView(titleGroup);
+
+        sortButton = new Button(this);
+        sortButton.setAllCaps(false);
+        sortButton.setText("排序");
+        sortButton.setTextSize(11.5f);
+        sortButton.setTextColor(colorText);
+        sortButton.setBackground(rounded(colorSurface, colorLine, 9f));
+        sortButton.setPadding(dp(10), 0, dp(10), 0);
+        sortButton.setMinWidth(0);
+        sortButton.setMinimumWidth(0);
+        sortButton.setMinHeight(0);
+        sortButton.setMinimumHeight(0);
+        sortButton.setSingleLine(true);
+        LinearLayout.LayoutParams sortParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+        );
+        sortParams.setMargins(0, 0, dp(6), 0);
+        sortButton.setLayoutParams(sortParams);
+        sortButton.setOnClickListener(view -> showSortMenu());
+        bar.addView(sortButton);
 
         modeToggleButton = new Button(this);
         modeToggleButton.setAllCaps(false);
@@ -433,7 +620,10 @@ public class MediaPickerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(40)
         ));
-        doneButton.setOnClickListener(view -> finishWithSelection());
+        doneButton.setOnClickListener(view -> {
+            if (pickFolder) finishWithFolder();
+            else finishWithSelection();
+        });
         bottom.addView(doneButton);
         updateSelectionUi();
         return bottom;
@@ -468,8 +658,19 @@ public class MediaPickerActivity extends Activity {
         permissionButton.setMinimumHeight(0);
         permissionButton.setPadding(dp(18), 0, dp(18), 0);
         permissionButton.setOnClickListener(view -> {
-            if (FILE_MODE.equals(mode)) requestAllFilesAccess();
-            else requestGalleryPermission();
+            if (FILE_MODE.equals(mode)) {
+                if (hasAllFilesAccess()) {
+                    hidePermissionPanel();
+                    loadDirectory(currentDir);
+                } else {
+                    requestAllFilesAccess();
+                }
+            } else if (hasGalleryAccess()) {
+                hidePermissionPanel();
+                loadGallery();
+            } else {
+                requestGalleryPermission();
+            }
         });
         LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -487,6 +688,8 @@ public class MediaPickerActivity extends Activity {
         albumBar.setVisibility(View.GONE);
         emptyView.setText(message);
         emptyView.setVisibility(View.VISIBLE);
+        emptyView.setAlpha(0f);
+        emptyView.animate().alpha(1f).setDuration(160).start();
     }
 
     private void showPermissionPanel(String message, String buttonLabel) {
@@ -496,18 +699,33 @@ public class MediaPickerActivity extends Activity {
         permissionText.setText(message);
         permissionButton.setText(buttonLabel);
         permissionPanel.setVisibility(View.VISIBLE);
+        if (pickFolder && doneButton != null) doneButton.setEnabled(false);
     }
 
     private void hidePermissionPanel() {
         permissionPanel.setVisibility(View.GONE);
+        if (pickFolder) updateSelectionUi();
     }
 
     private void updateHeader() {
-        if (IMAGE_MODE.equals(mode)) {
+        sortButton.setVisibility(View.VISIBLE);
+        if (pickFolder) {
+            if (currentDir == null) currentDir = storageRoot;
+            String rootPath = storageRoot == null ? "" : storageRoot.getAbsolutePath();
+            String currentPath = currentDir == null ? rootPath : currentDir.getAbsolutePath();
+            boolean atRoot = currentDir != null
+                    && currentDir.getAbsolutePath().equals(rootPath);
+            titleView.setText("选择文件夹");
+            subtitleView.setText(currentPath);
+            modeToggleButton.setVisibility(View.GONE);
+            backButton.setContentDescription(atRoot ? "关闭" : "上一级");
+            albumBar.setVisibility(View.GONE);
+        } else if (IMAGE_MODE.equals(mode)) {
             titleView.setText(selectedAlbumId == null || selectedAlbumName == null
                     ? "全部图片"
                     : selectedAlbumName);
             subtitleView.setText("相册");
+            modeToggleButton.setVisibility(View.VISIBLE);
             modeToggleButton.setText("文件管理器");
             backButton.setContentDescription("关闭");
             if (permissionPanel.getVisibility() != View.VISIBLE) {
@@ -521,6 +739,7 @@ public class MediaPickerActivity extends Activity {
                     && currentDir.getAbsolutePath().equals(rootPath);
             titleView.setText(atRoot ? "内部存储" : currentDir.getName());
             subtitleView.setText(currentPath);
+            modeToggleButton.setVisibility(View.VISIBLE);
             modeToggleButton.setText("相册");
             backButton.setContentDescription(atRoot ? "关闭" : "上一级");
             albumBar.setVisibility(View.GONE);
@@ -529,6 +748,14 @@ public class MediaPickerActivity extends Activity {
 
     private void updateSelectionUi() {
         if (selectionCount == null || doneButton == null) return;
+        if (pickFolder) {
+            selectionCount.setText("将导入此文件夹及子文件夹");
+            doneButton.setText("选择当前文件夹");
+            doneButton.setEnabled(true);
+            doneButton.setTextColor(colorOnAccent);
+            doneButton.setBackground(rounded(colorAccent, 0, 10f));
+            return;
+        }
         int count = selected.size();
         selectionCount.setText(count == 0 ? "未选择" : "已选 " + count + " 项");
         doneButton.setEnabled(count > 0);
@@ -552,6 +779,10 @@ public class MediaPickerActivity extends Activity {
     }
 
     private void handleBack() {
+        if (sortOverlay != null && sortOverlay.getVisibility() == View.VISIBLE) {
+            hideSortMenu();
+            return;
+        }
         if (FILE_MODE.equals(mode) && canGoUp()) {
             loadDirectory(currentDir.getParentFile());
             return;
@@ -561,6 +792,10 @@ public class MediaPickerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (sortOverlay != null && sortOverlay.getVisibility() == View.VISIBLE) {
+            hideSortMenu();
+            return;
+        }
         if (FILE_MODE.equals(mode) && canGoUp()) {
             loadDirectory(currentDir.getParentFile());
             return;
@@ -717,22 +952,42 @@ public class MediaPickerActivity extends Activity {
         queryExecutor.execute(() -> {
             List<MediaEntry> entries = new ArrayList<>();
             Map<String, AlbumEntry> albumMap = new HashMap<>();
-            try {
-                if (canReadImages()) {
+            boolean requestedImages = canReadImages();
+            boolean requestedVideos = canReadVideos();
+            boolean imageQueryOk = false;
+            boolean videoQueryOk = false;
+            String queryError = null;
+            if (requestedImages) {
+                try {
                     queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, entries, albumMap);
+                    imageQueryOk = true;
+                } catch (Exception error) {
+                    Log.w("VersoMarkPicker", "读取图片失败", error);
+                    queryError = error.getClass().getSimpleName() + ": " + error.getMessage();
                 }
-                if (canReadVideos()) {
+            }
+            if (requestedVideos) {
+                try {
                     queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, entries, albumMap);
+                    videoQueryOk = true;
+                } catch (Exception error) {
+                    Log.w("VersoMarkPicker", "读取视频失败", error);
+                    queryError = error.getClass().getSimpleName() + ": " + error.getMessage();
                 }
-                Collections.sort(entries, (left, right) ->
-                        Long.compare(right.dateAdded, left.dateAdded));
-            } catch (Exception error) {
-                Log.w("VersoMarkPicker", "读取图库失败", error);
+            }
+            if (
+                    (requestedImages && !imageQueryOk && !requestedVideos)
+                            || (requestedVideos && !videoQueryOk && !requestedImages)
+                            || (requestedImages && requestedVideos && !imageQueryOk && !videoQueryOk)
+            ) {
+                final String finalQueryError = queryError;
                 mainHandler.post(() -> {
                     if (generation != galleryGeneration || !IMAGE_MODE.equals(mode)) return;
+                    String detail = finalQueryError == null ? "" : "\n" + finalQueryError;
+                    if (detail.length() > 180) detail = detail.substring(0, 180) + "…";
                     showPermissionPanel(
-                            "读取图库失败，请确认已允许访问照片和视频。",
-                            "重新授权"
+                            "读取图库失败，请确认已允许访问照片和视频。" + detail,
+                            "重试"
                     );
                 });
                 return;
@@ -768,60 +1023,88 @@ public class MediaPickerActivity extends Activity {
                 "display_name",
                 "mime_type",
                 "date_added",
-                "bucket_id",
-                "bucket_display_name",
-                "size"
+                "relative_path"
         };
         ContentResolver resolver = getContentResolver();
-        try (Cursor cursor = resolver.query(
-                collection,
-                projection,
-                null,
-                null,
-                "date_added DESC"
-        )) {
+        String[] minimalProjection = {
+                "_id",
+                "display_name",
+                "mime_type",
+                "date_added"
+        };
+        Cursor queryCursor;
+        try {
+            queryCursor = resolver.query(
+                    collection,
+                    projection,
+                    null,
+                    null,
+                    "date_added DESC"
+            );
+        } catch (Exception error) {
+            Log.w("VersoMarkPicker", "媒体列查询失败，回退到最小投影", error);
+            queryCursor = resolver.query(
+                    collection,
+                    minimalProjection,
+                    null,
+                    null,
+                    "date_added DESC"
+            );
+        }
+        try (Cursor cursor = queryCursor) {
             if (cursor == null) return;
             int idIndex = cursor.getColumnIndexOrThrow("_id");
             int nameIndex = cursor.getColumnIndexOrThrow("display_name");
             int mimeIndex = cursor.getColumnIndexOrThrow("mime_type");
             int dateIndex = cursor.getColumnIndexOrThrow("date_added");
-            int bucketIdIndex = cursor.getColumnIndexOrThrow("bucket_id");
-            int bucketNameIndex = cursor.getColumnIndexOrThrow("bucket_display_name");
+            int relativeIndex = cursor.getColumnIndex("relative_path");
             while (cursor.moveToNext()) {
                 long id = cursor.getLong(idIndex);
                 String name = cursor.getString(nameIndex);
                 String mime = cursor.getString(mimeIndex);
                 if (!isSupportedFile(name, mime)) continue;
-                String bucketId = cursor.getString(bucketIdIndex);
-                String bucketName = cursor.getString(bucketNameIndex);
-                if (bucketId == null || bucketId.isEmpty()) {
-                    bucketId = "bucket:" + (bucketName == null ? "unknown" : bucketName);
-                }
-                if (bucketName == null || bucketName.trim().isEmpty()) {
-                    bucketName = "未分类";
-                }
+                String relativePath = relativeIndex >= 0
+                        ? cursor.getString(relativeIndex)
+                        : "";
+                String albumId = relativePath == null || relativePath.isEmpty()
+                        ? "root"
+                        : relativePath;
+                String albumName = albumNameFromRelativePath(relativePath);
                 MediaEntry entry = new MediaEntry();
                 entry.uri = ContentUris.withAppendedId(collection, id);
                 entry.name = name == null ? "" : name;
                 entry.video = video;
-                entry.albumId = bucketId;
-                entry.albumName = bucketName;
+                entry.albumId = albumId;
+                entry.albumName = albumName;
                 entry.dateAdded = cursor.getLong(dateIndex);
                 entries.add(entry);
 
-                AlbumEntry album = albumMap.get(bucketId);
+                AlbumEntry album = albumMap.get(albumId);
                 if (album == null) {
                     album = new AlbumEntry();
-                    album.id = bucketId;
-                    album.name = bucketName;
-                    albumMap.put(bucketId, album);
+                    album.id = albumId;
+                    album.name = albumName;
+                    albumMap.put(albumId, album);
                 }
                 album.count++;
             }
         }
     }
 
+    private String albumNameFromRelativePath(String relativePath) {
+        if (relativePath == null) return "未分类";
+        String path = relativePath.replace('\\', '/');
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        if (path.isEmpty()) return "内部存储";
+        int slash = path.lastIndexOf('/');
+        String name = slash >= 0 ? path.substring(slash + 1) : path;
+        return name.isEmpty() ? "内部存储" : name;
+    }
+
     private void applyGalleryFilter() {
+        sortGalleryEntries();
         List<PickerItem> filtered = new ArrayList<>();
         for (MediaEntry entry : galleryEntries) {
             if (selectedAlbumId == null || selectedAlbumId.equals(entry.albumId)) {
@@ -831,6 +1114,80 @@ public class MediaPickerActivity extends Activity {
         setItems(filtered);
     }
 
+    private void sortGalleryEntries() {
+        Comparator<MediaEntry> comparator;
+        switch (gallerySort) {
+            case "date_asc":
+                comparator = (left, right) -> Long.compare(left.dateAdded, right.dateAdded);
+                break;
+            case "name_asc":
+                comparator = (left, right) -> left.name.compareToIgnoreCase(right.name);
+                break;
+            case "name_desc":
+                comparator = (left, right) -> right.name.compareToIgnoreCase(left.name);
+                break;
+            case "date_desc":
+            default:
+                comparator = (left, right) -> Long.compare(right.dateAdded, left.dateAdded);
+                break;
+        }
+        Collections.sort(galleryEntries, comparator);
+    }
+
+    private void sortFileItems(List<PickerItem> target) {
+        if (target == null) return;
+        List<PickerItem> dirs = new ArrayList<>();
+        List<PickerItem> files = new ArrayList<>();
+        for (PickerItem item : target) {
+            if (item.directory) dirs.add(item);
+            else files.add(item);
+        }
+        Comparator<PickerItem> comparator;
+        switch (filesSort) {
+            case "name_desc":
+                comparator = (left, right) -> right.name.compareToIgnoreCase(left.name);
+                break;
+            case "mtime_desc":
+                comparator = (left, right) -> Long.compare(
+                        modifiedTime(right),
+                        modifiedTime(left)
+                );
+                break;
+            case "mtime_asc":
+                comparator = (left, right) -> Long.compare(
+                        modifiedTime(left),
+                        modifiedTime(right)
+                );
+                break;
+            case "name_asc":
+            default:
+                comparator = (left, right) -> left.name.compareToIgnoreCase(right.name);
+                break;
+        }
+        Collections.sort(dirs, comparator);
+        Collections.sort(files, comparator);
+        target.clear();
+        target.addAll(dirs);
+        target.addAll(files);
+    }
+
+    private long modifiedTime(PickerItem item) {
+        return item.file == null ? 0L : item.file.lastModified();
+    }
+
+    private void animateGridIn() {
+        if (gridView == null || gridView.getVisibility() != View.VISIBLE) return;
+        gridView.animate().cancel();
+        gridView.setAlpha(0f);
+        gridView.setTranslationY(dp(8));
+        gridView.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+    }
+
     private void setItems(List<PickerItem> nextItems) {
         items.clear();
         items.addAll(nextItems);
@@ -838,13 +1195,18 @@ public class MediaPickerActivity extends Activity {
         gridView.setSelection(0);
         if (items.isEmpty()) {
             gridView.setVisibility(View.GONE);
-            emptyView.setText(IMAGE_MODE.equals(mode)
-                    ? "没有找到支持的图片或视频"
-                    : "当前目录没有支持的图片或视频");
+            emptyView.setText(pickFolder
+                    ? "当前目录没有子文件夹"
+                    : IMAGE_MODE.equals(mode)
+                      ? "没有找到支持的图片或视频"
+                      : "当前目录没有支持的图片或视频");
             emptyView.setVisibility(View.VISIBLE);
+            emptyView.setAlpha(0f);
+            emptyView.animate().alpha(1f).setDuration(160).start();
         } else {
             emptyView.setVisibility(View.GONE);
             gridView.setVisibility(View.VISIBLE);
+            animateGridIn();
         }
     }
 
@@ -859,6 +1221,7 @@ public class MediaPickerActivity extends Activity {
             List<PickerItem> result = readDirectory(directory);
             mainHandler.post(() -> {
                 if (generation != directoryGeneration || !FILE_MODE.equals(mode)) return;
+                sortFileItems(result);
                 setItems(result);
                 updateHeader();
             });
@@ -877,7 +1240,12 @@ public class MediaPickerActivity extends Activity {
                     if (isWithinRoot(child) && child.canRead()) {
                         dirs.add(PickerItem.directory(child));
                     }
-                } else if (child.isFile() && child.canRead() && isSupportedFile(name, null)) {
+                } else if (
+                        !pickFolder
+                                && child.isFile()
+                                && child.canRead()
+                                && isSupportedFile(name, null)
+                ) {
                     try {
                         Uri uri = FileProvider.getUriForFile(
                                 this,
@@ -927,6 +1295,7 @@ public class MediaPickerActivity extends Activity {
             loadDirectory(item.file);
             return;
         }
+        if (pickFolder) return;
         if (selected.containsKey(item.key)) {
             selected.remove(item.key);
         } else {
@@ -943,7 +1312,20 @@ public class MediaPickerActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
+    private void finishWithFolder() {
+        if (currentDir == null) return;
+        rememberDirectory(currentDir);
+        Intent result = new Intent();
+        result.putExtra(EXTRA_SELECTED_DIR, currentDir.getAbsolutePath());
+        setResult(RESULT_OK, result);
+        finish();
+    }
+
     private void finishWithSelection() {
+        if (pickFolder) {
+            finishWithFolder();
+            return;
+        }
         if (selected.isEmpty()) return;
         if (FILE_MODE.equals(mode)) {
             rememberDirectory(currentDir);
@@ -1011,6 +1393,12 @@ public class MediaPickerActivity extends Activity {
                 else ensureFilesAccess();
             }
         }
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(R.anim.picker_under_enter, R.anim.picker_exit);
     }
 
     @Override
