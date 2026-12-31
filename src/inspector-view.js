@@ -14,6 +14,7 @@ import {
   GPS_COARSE_LEVELS,
   GPS_DISPLAY_MODES,
   GPS_PROVIDERS,
+  GPS_SEPARATORS,
   gpsProviderById,
 } from './gps.js';
 import {
@@ -3314,22 +3315,25 @@ function gpsLevelPickerHtml(gps) {
   if (!gps) return '';
   const settings = gps.settings || {};
   const selected = new Set(Array.isArray(settings.levels) ? settings.levels : []);
-  const options = GPS_COARSE_LEVELS.map(
-    (level) => `
+  const options = [];
+  for (const level of GPS_COARSE_LEVELS) {
+    const active = selected.has(level.id);
+    options.push(`
       <label class="meta-check gps-level-check">
-        <input type="checkbox" data-gps-level="${level.id}"${selected.has(level.id) ? ' checked' : ''}>
+        <input type="checkbox" data-gps-level="${level.id}"${active ? ' checked' : ''}>
         <span class="meta-check-box">${icon('check', 11)}</span>
         <span class="meta-check-text"><b>${esc(level.label)}</b></span>
-      </label>`,
-  ).join('');
+      </label>`);
+    if (!active) break;
+  }
   return `
     <div class="gps-level-picker">
       <div class="field-style-label">
         <span>显示层级</span>
         <span class="value">随预设保存</span>
       </div>
-      <div class="gps-level-options">${options}</div>
-      <p class="help">只显示勾选的行政区划层级；例如只勾选“省”就只显示省份。</p>
+      <div class="gps-level-options">${options.join('')}</div>
+      <p class="help">按“省 → 市 → 区县 → 街道”依次勾选，勾选上一级才会显示下一级；取消上一级会同时取消后面的层级。</p>
     </div>`;
 }
 
@@ -3411,7 +3415,7 @@ export function buildMediaSourceModalHtml() {
           <div>
             <div class="eyebrow">IMPORT SOURCE</div>
             <h2 id="mediaSourceTitle">选择打开方式</h2>
-            <p>部分手机相册会移除照片的位置信息；需要保留 GPS 时请使用文件管理器。</p>
+            <p>部分手机相册会移除照片的部分元数据，如需保留这些元数据，可尝试使用文件管理器进行上传。</p>
           </div>
           ${modalCloseButton()}
         </div>
@@ -3421,14 +3425,14 @@ export function buildMediaSourceModalHtml() {
               <span class="media-source-icon">${icon('images', 22)}</span>
               <span class="media-source-text">
                 <b>相册图库</b>
-                <em>用系统相册选择图片，部分系统可能移除位置信息。</em>
+                <em>用系统相册选择图片，部分系统可能移除部分元数据。</em>
               </span>
             </button>
             <button type="button" class="media-source-option" data-action="pick-media-source" data-value="files">
               <span class="media-source-icon">${icon('folder', 22)}</span>
               <span class="media-source-text">
                 <b>文件管理器</b>
-                <em>打开原始文件，尽量保留照片中的位置信息。</em>
+                <em>打开原始文件，尽量保留照片中的元数据。</em>
               </span>
             </button>
           </div>
@@ -3448,6 +3452,11 @@ function gpsSettingsBlockHtml(gps) {
     segButton(entry.label, 'gps-display-mode', entry.id, mode === entry.id),
   ).join('');
   const nonCoordinate = mode !== 'coordinates';
+  const showSeparator = nonCoordinate;
+  const separator = settings.separator || 'space';
+  const separatorButtons = GPS_SEPARATORS.map((entry) =>
+    segButton(entry.label, 'gps-separator', entry.id, separator === entry.id),
+  ).join('');
   return `
     <div class="field-style-block gps-settings-block">
       <div class="field-style-label">
@@ -3456,6 +3465,18 @@ function gpsSettingsBlockHtml(gps) {
       </div>
       ${seg('three gps-display-mode-seg', modeButtons)}
       <p class="help">默认显示经纬度坐标；粗略位置可勾选省、市、区县、街道等显示层级，由地图接口自动解析；细致位置解析更完整的地址。</p>
+      ${
+        showSeparator
+          ? `<div class="gps-separator-picker">
+        <div class="field-style-label">
+          <span>地址分隔符</span>
+          <span class="value">随预设保存</span>
+        </div>
+        ${seg('three gps-separator-seg', separatorButtons)}
+        <p class="help">作用于省、市、区县、街道等地址片段之间；默认使用空格。</p>
+      </div>`
+          : ''
+      }
       ${mode === 'coarse' ? gpsLevelPickerHtml(gps) : ''}
       ${nonCoordinate ? gpsProviderSettingsHtml(gps) : ''}
     </div>`;

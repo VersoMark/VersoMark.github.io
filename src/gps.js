@@ -20,6 +20,12 @@ export const GPS_COARSE_LEVELS = [
   { id: 'street', label: '街道 / 乡镇' },
 ];
 
+export const GPS_SEPARATORS = [
+  { id: 'space', label: '空格', value: ' ' },
+  { id: 'none', label: '无', value: '' },
+  { id: 'comma', label: '逗号', value: ', ' },
+];
+
 export const GPS_UNKNOWN_ADDRESS = '未知地址';
 
 export const GPS_PROVIDERS = [
@@ -118,14 +124,18 @@ export function normalizeGpsSettings(raw) {
   const displayMode = GPS_DISPLAY_MODES.some((mode) => mode.id === source.displayMode)
     ? source.displayMode
     : 'coordinates';
-  const allowedLevels = new Set(GPS_COARSE_LEVELS.map((level) => level.id));
   const rawLevels = Array.isArray(source.levels)
     ? source.levels
     : ['province', 'city', 'district'];
-  const levels = GPS_COARSE_LEVELS.map((level) => level.id).filter(
-    (id) => allowedLevels.has(id) && rawLevels.includes(id),
-  );
-  return { displayMode, provider, levels };
+  const levels = [];
+  for (const level of GPS_COARSE_LEVELS) {
+    if (!rawLevels.includes(level.id)) break;
+    levels.push(level.id);
+  }
+  const separator = GPS_SEPARATORS.some((entry) => entry.id === source.separator)
+    ? source.separator
+    : 'space';
+  return { displayMode, provider, levels, separator };
 }
 
 export function getGpsApiKey(providerId) {
@@ -267,11 +277,12 @@ function distinctParts(parts) {
   return result;
 }
 
-function joinPlaceParts(parts) {
+function joinPlaceParts(parts, separatorId = 'space') {
   const values = distinctParts(parts);
   if (!values.length) return '';
-  const hasLatin = values.some((value) => /[A-Za-z]/.test(value));
-  return values.join(hasLatin ? ', ' : '');
+  const separator =
+    GPS_SEPARATORS.find((entry) => entry.id === separatorId)?.value ?? ' ';
+  return values.join(separator);
 }
 
 function withoutChinaCountry(location) {
@@ -292,28 +303,34 @@ function coarseParts(location, levels) {
 
 function detailedParts(location) {
   if (!location) return [];
-  if (location.formatted) return [location.formatted];
-  return distinctParts([
+  const parts = distinctParts([
     ...withoutChinaCountry(location),
     location.province,
     location.city,
     location.district,
     location.street,
   ]);
+  if (parts.length) return parts;
+  return location.formatted ? [location.formatted] : [];
 }
 
-export function formatGpsLocation(location, displayMode, levels = []) {
+export function formatGpsLocation(location, displayMode, levels = [], separatorId = 'space') {
   if (!location) return '';
   if (displayMode === 'detailed') {
-    return joinPlaceParts(detailedParts(location)) || '';
+    return joinPlaceParts(detailedParts(location), separatorId) || '';
   }
-  return joinPlaceParts(coarseParts(location, levels)) || '';
+  return joinPlaceParts(coarseParts(location, levels), separatorId) || '';
 }
 
 export function gpsLocationForMode(meta, settings) {
   const cached = getCachedLocation(meta, settings);
   if (!cached) return '';
-  return formatGpsLocation(cached, settings.displayMode, settings.levels);
+  return formatGpsLocation(
+    cached,
+    settings.displayMode,
+    settings.levels,
+    settings.separator,
+  );
 }
 
 function cacheFor(meta) {
@@ -354,7 +371,12 @@ export function gpsFieldValue(meta, config) {
   if (!getGpsCoordinates(meta)) return GPS_UNKNOWN_ADDRESS;
   const cached = getCachedLocation(meta, settings);
   if (cached) {
-    const value = formatGpsLocation(cached, settings.displayMode, settings.levels);
+    const value = formatGpsLocation(
+      cached,
+      settings.displayMode,
+      settings.levels,
+      settings.separator,
+    );
     if (value) return value;
   }
   // Kick off a lookup when the field is painted; the render pipeline also

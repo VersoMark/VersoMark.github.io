@@ -56,6 +56,7 @@ import { buildMetadata, extractMetadata, formatKeyFromMime } from './exif.js';
 import {
   GPS_PROVIDERS,
   ensureGpsLocation,
+  formatGpsCoordinates,
   getGpsApiKey,
   gpsModalStatusText,
   gpsProviderById,
@@ -10302,6 +10303,69 @@ function openExifModal() {
     { title: '文件 / FILE', rows: fileRows },
   ].filter((group) => group.rows);
 
+  // Extend the reader with every tag we could decode, including MakerNote
+  // fields. Keep the compact core groups above and show the full list below.
+  const candidates = listExtraFieldCandidates(meta);
+  const shownLabels = new Set([
+    '厂商',
+    '型号',
+    '镜头',
+    '焦距',
+    '光圈',
+    '快门',
+    'ISO',
+    '曝光补偿',
+    '曝光程序',
+    '测光模式',
+    '白平衡',
+    '闪光灯',
+    '拍摄时间',
+    '格式',
+    '文件大小',
+    '软件',
+    '作者',
+    '版权',
+    '描述',
+    '方向',
+    '色彩空间',
+  ]);
+  const extraExifRows = [
+    ...candidates.presets.filter(
+      (field) => field.available && !shownLabels.has(field.label),
+    ),
+    ...candidates.imageFields.filter((field) => field.source === 'exif'),
+  ]
+    .filter((field, index, list) => {
+      if (!field.value) return false;
+      const seen = list.findIndex(
+        (entry) => entry.label === field.label && entry.value === field.value,
+      );
+      return seen === index;
+    })
+    .map((field) => exifRow(field.label, field.value))
+    .join('');
+  const makerNoteRows = candidates.imageFields
+    .filter((field) => field.source === 'makerNotes' && field.value)
+    .map((field) => exifRow(field.label, field.value))
+    .join('');
+  const systemRows = candidates.system
+    .filter((field) => field.value)
+    .map((field) => exifRow(field.label, field.value))
+    .join('');
+  const gpsRows = meta.gps
+    ? [
+        exifRow('经纬度', formatGpsCoordinates(meta)),
+        exifRow('纬度', Number(meta.gps.latitude).toFixed(6)),
+        exifRow('经度', Number(meta.gps.longitude).toFixed(6)),
+      ].join('')
+    : '';
+  const extraGroups = [
+    { title: '位置 / LOCATION', rows: gpsRows },
+    { title: '更多 EXIF', rows: extraExifRows },
+    { title: 'MakerNote', rows: makerNoteRows },
+    { title: '系统信息 / SYSTEM', rows: systemRows },
+  ].filter((group) => group.rows);
+
   const title = vendorModelTitle(meta, item.name);
   const summarySub = `${item.name} · ${item.width} × ${item.height} · ${meta.mimeLabel}`;
 
@@ -10312,7 +10376,7 @@ function openExifModal() {
           <div>
             <div class="eyebrow">EXIF READER</div>
             <h2 id="exifModalTitle">拍摄信息</h2>
-            <p>从照片的 EXIF 中读取。用于水印的元素可在右侧自由取舍，缺失的字段不会出现在成品里。</p>
+            <p>以下显示从这张照片读取到的全部可用信息；用于水印的元素可在右侧自由取舍。</p>
           </div>
           ${modalCloseButton()}
         </div>
@@ -10327,6 +10391,11 @@ function openExifModal() {
           <div class="exif-groups">
             ${groups.map((group) => `<section class="exif-group"><h4>${esc(group.title)}</h4>${group.rows}</section>`).join('')}
           </div>
+          ${
+            extraGroups.length
+              ? `<div class="exif-extra-groups">${extraGroups.map((group) => `<section class="exif-group"><h4>${esc(group.title)}</h4>${group.rows}</section>`).join('')}</div>`
+              : ''
+          }
         </div>
         <div class="modal-footer">
           ${item.isSample ? '<span class="modal-footer-note">示例照片 · 已嵌入演示用 EXIF</span>' : ''}
@@ -10623,6 +10692,13 @@ function handleModalClick(event) {
     case 'gps-display-mode': {
       if (state.modal?.type !== 'field-style' || state.modal.key !== 'gps') break;
       updateGpsSettings({ displayMode: value });
+      renderInspector();
+      refreshGpsFieldStyleModal();
+      break;
+    }
+    case 'gps-separator': {
+      if (state.modal?.type !== 'field-style' || state.modal.key !== 'gps') break;
+      updateGpsSettings({ separator: value });
       renderInspector();
       refreshGpsFieldStyleModal();
       break;
