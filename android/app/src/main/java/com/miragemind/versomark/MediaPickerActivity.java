@@ -886,8 +886,14 @@ public class MediaPickerActivity extends Activity {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    private boolean hasLimitedGalleryAccess() {
+        return Build.VERSION.SDK_INT >= 34
+                && checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
     private boolean hasGalleryAccess() {
-        return canReadImages() || canReadVideos();
+        return canReadImages() || canReadVideos() || hasLimitedGalleryAccess();
     }
 
     private boolean hasAllFilesAccess() {
@@ -899,7 +905,13 @@ public class MediaPickerActivity extends Activity {
     }
 
     private void requestGalleryPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            requestPermissions(new String[] {
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VIDEO",
+                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+            }, REQUEST_GALLERY_PERMISSION);
+        } else if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[] {
                     "android.permission.READ_MEDIA_IMAGES",
                     "android.permission.READ_MEDIA_VIDEO"
@@ -980,8 +992,9 @@ public class MediaPickerActivity extends Activity {
         queryExecutor.execute(() -> {
             List<MediaEntry> entries = new ArrayList<>();
             Map<String, AlbumEntry> albumMap = new HashMap<>();
-            boolean requestedImages = canReadImages();
-            boolean requestedVideos = canReadVideos();
+            boolean limitedAccess = hasLimitedGalleryAccess();
+            boolean requestedImages = canReadImages() || limitedAccess;
+            boolean requestedVideos = canReadVideos() || limitedAccess;
             boolean imageQueryOk = false;
             boolean videoQueryOk = false;
             String queryError = null;
