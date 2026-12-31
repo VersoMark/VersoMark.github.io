@@ -135,6 +135,7 @@ public class MediaPickerActivity extends Activity {
     private ImageButton backButton;
     private Button sortButton;
     private Button modeToggleButton;
+    private Button closeButton;
     private FrameLayout sortOverlay;
     private LinearLayout sortPanel;
     private LinearLayout sortOptions;
@@ -522,6 +523,27 @@ public class MediaPickerActivity extends Activity {
         modeToggleButton.setOnClickListener(view -> switchMode());
         bar.addView(modeToggleButton);
 
+        closeButton = new Button(this);
+        closeButton.setAllCaps(false);
+        closeButton.setText("关闭");
+        closeButton.setTextSize(11.5f);
+        closeButton.setTextColor(colorText);
+        closeButton.setBackground(rounded(colorSurface, colorLine, 9f));
+        closeButton.setPadding(dp(10), 0, dp(10), 0);
+        closeButton.setMinWidth(0);
+        closeButton.setMinimumWidth(0);
+        closeButton.setMinHeight(0);
+        closeButton.setMinimumHeight(0);
+        closeButton.setSingleLine(true);
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+        );
+        closeParams.setMargins(dp(6), 0, 0, 0);
+        closeButton.setLayoutParams(closeParams);
+        closeButton.setOnClickListener(view -> cancelPicker());
+        bar.addView(closeButton);
+
         return bar;
     }
 
@@ -709,6 +731,7 @@ public class MediaPickerActivity extends Activity {
 
     private void updateHeader() {
         sortButton.setVisibility(View.VISIBLE);
+        closeButton.setVisibility(FILE_MODE.equals(mode) ? View.VISIBLE : View.GONE);
         if (pickFolder) {
             if (currentDir == null) currentDir = storageRoot;
             String rootPath = storageRoot == null ? "" : storageRoot.getAbsolutePath();
@@ -787,6 +810,11 @@ public class MediaPickerActivity extends Activity {
             loadDirectory(currentDir.getParentFile());
             return;
         }
+        finish();
+    }
+
+    private void cancelPicker() {
+        setResult(RESULT_CANCELED);
         finish();
     }
 
@@ -1020,7 +1048,7 @@ public class MediaPickerActivity extends Activity {
     ) {
         String[] projection = {
                 "_id",
-                "display_name",
+                "_display_name",
                 "mime_type",
                 "date_added",
                 "relative_path"
@@ -1028,7 +1056,7 @@ public class MediaPickerActivity extends Activity {
         ContentResolver resolver = getContentResolver();
         String[] minimalProjection = {
                 "_id",
-                "display_name",
+                "_display_name",
                 "mime_type",
                 "date_added"
         };
@@ -1054,7 +1082,7 @@ public class MediaPickerActivity extends Activity {
         try (Cursor cursor = queryCursor) {
             if (cursor == null) return;
             int idIndex = cursor.getColumnIndexOrThrow("_id");
-            int nameIndex = cursor.getColumnIndexOrThrow("display_name");
+            int nameIndex = cursor.getColumnIndexOrThrow("_display_name");
             int mimeIndex = cursor.getColumnIndexOrThrow("mime_type");
             int dateIndex = cursor.getColumnIndexOrThrow("date_added");
             int relativeIndex = cursor.getColumnIndex("relative_path");
