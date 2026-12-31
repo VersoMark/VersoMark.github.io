@@ -525,14 +525,20 @@ public class MediaPickerActivity extends Activity {
         titleView.setTextSize(17);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         titleView.setSingleLine(true);
-        titleGroup.addView(titleView);
+        titleGroup.addView(titleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         subtitleView = new TextView(this);
         subtitleView.setTextColor(colorMuted);
         subtitleView.setTextSize(10.5f);
         subtitleView.setSingleLine(true);
         subtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
-        titleGroup.addView(subtitleView);
+        titleGroup.addView(subtitleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
         topBar.addView(titleGroup);
 
         albumArrow = new ImageView(this);
