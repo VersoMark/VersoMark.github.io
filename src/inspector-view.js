@@ -4124,10 +4124,12 @@ export function buildSettingsModalHtml({
   ]
     .filter(Boolean)
     .join('');
-  const downloadNote =
-    !canChooseDownload && !canChooseZip
-      ? `<p class="help">当前版本使用系统保存方式；下载方式与 ZIP 打包设置适用于浏览器版。</p>`
-      : '';
+  const downloadSection = downloadBody
+    ? `<section class="settings-group">
+        <div class="settings-group-title">下载与保存</div>
+        ${downloadBody}
+      </section>`
+    : '';
 
   return `
     <div class="modal-backdrop" data-modal-backdrop>
@@ -4170,10 +4172,7 @@ export function buildSettingsModalHtml({
               <p class="help">同步可能让界面短暂停顿；异步不阻塞画面，但在部分 WebView 中可能明显变慢。</p>
             </div>
           </section>
-          <section class="settings-group">
-            <div class="settings-group-title">下载与保存</div>
-            ${downloadBody || downloadNote}
-          </section>
+          ${downloadSection}
         </div>
         <div class="modal-footer modal-footer-end">
           <div class="modal-footer-actions">

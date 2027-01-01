@@ -235,6 +235,7 @@ const ANDROID_APP =
   typeof window !== 'undefined' && window.__VERSOMARK_ANDROID__ === true;
 const WEBVIEW_SYNC_MARKER_KEY = 'versomark-webview-sync';
 const SYNC_ENCODE_PREFERENCE_KEY = 'versomark-sync-encode-preference';
+const SYNC_ENCODE_DEFAULT_KEY = 'versomark-sync-encode-default';
 const SYNC_PROMPT_DISABLED_KEY = 'versomark-sync-export-prompt-disabled';
 const LOW_ANIMATION_PREFERENCE_KEY = 'versomark-low-animation-preference';
 const SLOW_SINGLE_IMAGE_EXPORT_MS = 10000;
@@ -1549,7 +1550,7 @@ function maybeOfferSlowSyncEncode(offer) {
   if (!offer || offer.item?.kind !== 'image') return;
   if (!(Number(offer.processingMs) > SLOW_SINGLE_IMAGE_EXPORT_MS)) return;
   if (slowSyncPromptPending) return;
-  if (defaultsToSyncEncode()) return;
+  if (effectiveSyncEncodeMode() === 'sync') return;
   if (readSyncEncodePreference() || isSyncEncodePromptDisabled()) return;
   slowSyncPromptPending = true;
   const open = async () => {
@@ -1558,7 +1559,7 @@ function maybeOfferSlowSyncEncode(offer) {
       return;
     }
     if (
-      defaultsToSyncEncode() ||
+      effectiveSyncEncodeMode() === 'sync' ||
       readSyncEncodePreference() ||
       isSyncEncodePromptDisabled()
     ) {
@@ -15043,9 +15044,33 @@ function writeSyncEncodePreference(preferred) {
   writeStoredBoolean(SYNC_ENCODE_PREFERENCE_KEY, preferred);
 }
 
+function readSyncEncodeDefaultMode() {
+  try {
+    const value = localStorage.getItem(SYNC_ENCODE_DEFAULT_KEY);
+    if (value === 'sync' || value === 'async') return value;
+  } catch {
+    /* Storage unavailable: keep using the current environment default. */
+  }
+  return null;
+}
+
+function writeSyncEncodeDefaultMode(mode) {
+  try {
+    if (mode === 'sync' || mode === 'async') {
+      localStorage.setItem(SYNC_ENCODE_DEFAULT_KEY, mode);
+    } else {
+      localStorage.removeItem(SYNC_ENCODE_DEFAULT_KEY);
+    }
+  } catch {
+    /* Storage optional. */
+  }
+}
+
 function readSyncEncodeMode() {
   if (readSyncEncodePreference()) return 'sync';
   if (isSyncEncodePromptDisabled()) return 'async';
+  const defaultMode = readSyncEncodeDefaultMode();
+  if (defaultMode) return defaultMode;
   return 'auto';
 }
 
@@ -15058,6 +15083,14 @@ function effectiveSyncEncodeMode() {
   const mode = readSyncEncodeMode();
   if (mode !== 'auto') return mode;
   return defaultsToSyncEncode() ? 'sync' : 'async';
+}
+
+function persistSyncEncodeDefaultMode() {
+  if (readSyncEncodePreference() || isSyncEncodePromptDisabled()) return;
+  if (readSyncEncodeDefaultMode()) return;
+  // Freeze the first environment-derived choice as the global setting so a
+  // later mobile/desktop UA switch does not silently change export encoding.
+  writeSyncEncodeDefaultMode(defaultsToSyncEncode() ? 'sync' : 'async');
 }
 
 function writeSyncEncodeMode(mode) {
@@ -15156,6 +15189,7 @@ function init() {
   refreshWebviewRuntimeClass();
   syncLowAnimationPreferenceClass();
   persistImplicitLowAnimationPreference();
+  persistSyncEncodeDefaultMode();
   if (isTauriDesktopApp()) {
     document.documentElement.classList.add('desktop-app');
     if (dom.headerUploadDesktop) dom.headerUploadDesktop.hidden = false;
