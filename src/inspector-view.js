@@ -4077,9 +4077,9 @@ export function buildSettingsModalHtml({
     )
     .join('');
   const shutterButtons = [
-    ['off', '不需要'],
-    ['normal', '保留'],
-    ['burst', '高速快门'],
+    ['off', '关闭'],
+    ['normal', '单次快门'],
+    ['burst', '连拍快门'],
   ]
     .map(([value, label]) =>
       segButton(label, 'settings-shutter-sound', value, shutterSoundMode === value),
@@ -4164,7 +4164,7 @@ export function buildSettingsModalHtml({
             <div class="field-style-block">
               <div class="field-style-label"><span>快门声</span></div>
               ${seg('three settings-seg', shutterButtons)}
-              <p class="help">高速快门会在批量导出时按照片数量连续播放。</p>
+              <p class="help">连拍快门会在批量导出时按照片数量连续播放。</p>
             </div>
             <div class="field-style-block">
               <div class="field-style-label"><span>导出编码</span></div>

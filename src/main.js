@@ -10688,10 +10688,10 @@ function handleModalClick(event) {
       closeModal();
       showToast(
         mode === 'burst'
-          ? '已启用高速快门，批量导出时会按照片数量播放快门声'
+          ? '已启用连拍快门，批量导出时会按照片数量播放快门声'
           : mode === 'normal'
-            ? '以后导出会播放快门声'
-            : '以后导出不再播放快门声',
+            ? '以后导出会播放单次快门声'
+            : '已关闭导出快门声',
         'info',
         mode === 'burst' ? 3400 : 2600,
       );
@@ -12943,17 +12943,17 @@ function openShutterSoundPrompt() {
         <div class="modal-head">
           <div>
             <div class="eyebrow">SHUTTER</div>
-            <h2 id="shutterSoundTitle">保留导出快门声？</h2>
-            <p>以后点击导出时，是否继续播放这个快门声？</p>
+            <h2 id="shutterSoundTitle">导出快门声</h2>
+            <p>以后点击导出时，快门声如何播放？</p>
           </div>
           ${modalCloseButton()}
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">高速快门会在批量导出时按照片数量连续播放。选择后会自动生效；关闭不选择，下次导出成功后仍会询问。</span>
+          <span class="modal-footer-note">连拍快门会在批量导出时按照片数量连续播放。选择后会自动生效；点叉号不选择，下次导出成功后仍会询问。</span>
           <div class="modal-footer-actions">
-            <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0">不需要</button>
-            <button type="button" class="btn btn-soft-dark" data-action="confirm-shutter-sound" data-value="1" title="每次导出播放一次快门声">保留</button>
-            <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="2" title="批量导出时按照片数量连续播放快门声">启用高速快门</button>
+            <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0" title="导出时不播放快门声">关闭</button>
+            <button type="button" class="btn btn-soft-dark" data-action="confirm-shutter-sound" data-value="1" title="每次导出播放一次快门声">单次快门</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="2" title="批量导出时按照片数量连续播放快门声">连拍快门</button>
           </div>
         </div>
       </div>
