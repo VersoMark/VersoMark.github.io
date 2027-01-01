@@ -1626,9 +1626,9 @@ function openLowAnimationPreferencePrompt() {
 
 function maybeAskLowAnimationPreference() {
   if (lowAnimationPromptAskedThisLoad || lowAnimationPromptPending) return;
-  // Mobile layout already defaults to low-performance animation, so only
+  // Mobile devices already default to low-performance animation, so only
   // desktop users need the question when they opt into synchronous encoding.
-  if (isMobileSheetLayout()) return;
+  if (isMobileAnimationRuntime()) return;
   if (refreshWebviewRuntimeClass()) return;
   if (readLowAnimationPreference() !== null) return;
   if (!readSyncEncodePreference()) return;
@@ -1639,7 +1639,7 @@ function maybeAskLowAnimationPreference() {
       return;
     }
     lowAnimationPromptPending = false;
-    if (isMobileSheetLayout() || refreshWebviewRuntimeClass()) return;
+    if (isMobileAnimationRuntime() || refreshWebviewRuntimeClass()) return;
     if (readLowAnimationPreference() !== null || !readSyncEncodePreference()) return;
     lowAnimationPromptAskedThisLoad = true;
     const answer = await openLowAnimationPreferencePrompt();
@@ -14732,6 +14732,7 @@ function setupResizeObserver() {
   window.addEventListener('resize', () => {
     scheduleStageScale();
     scheduleHeaderFolderLayout();
+    persistImplicitLowAnimationPreference();
   });
 }
 
@@ -15104,19 +15105,46 @@ function effectiveAnimationPerformanceMode() {
   const preference = readLowAnimationPreference();
   if (preference === true) return 'low';
   if (preference === false) return 'high';
-  if (isMobileSheetLayout()) return 'low';
+  if (isMobileAnimationRuntime()) return 'low';
   return document.documentElement.classList.contains('low-animation') ? 'low' : 'high';
 }
 
 function syncLowAnimationPreferenceClass() {
   if (typeof document === 'undefined') return;
   const webviewRuntime = document.documentElement.classList.contains('webview-runtime');
+  const mobileRuntime = isMobileAnimationRuntime();
   const preference = readLowAnimationPreference();
   document.documentElement.classList.toggle('motion-high', preference === false);
   document.documentElement.classList.toggle(
     'low-animation',
-    preference === true || (preference === null && webviewRuntime),
+    preference === true || (preference === null && (webviewRuntime || mobileRuntime)),
   );
+}
+
+function isMobileAnimationRuntime() {
+  if (isMobileSheetLayout()) return true;
+  if (typeof navigator === 'undefined') return false;
+  const userAgent = String(navigator.userAgent || '');
+  const clientPlatform = String(navigator.userAgentData?.platform || '');
+  if (isAndroidBrowserRuntime(userAgent, clientPlatform)) return true;
+  if (/iPhone|iPad|iPod/i.test(userAgent) || clientPlatform === 'iOS') return true;
+  const platform = String(navigator.platform || '');
+  return platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1;
+}
+
+function persistImplicitLowAnimationPreference() {
+  if (readLowAnimationPreference() !== null) return;
+  if (
+    !isMobileAnimationRuntime() &&
+    !document.documentElement.classList.contains('low-animation')
+  ) {
+    return;
+  }
+  // Once the mobile/WebView default has been used, remember it as the
+  // global animation setting so switching to a desktop UA keeps the same
+  // low-performance mode instead of silently returning to high performance.
+  writeLowAnimationPreference(true);
+  syncLowAnimationPreferenceClass();
 }
 
 function init() {
@@ -15127,6 +15155,7 @@ function init() {
   // (notably Via) switch user-agent modes without reloading the page.
   refreshWebviewRuntimeClass();
   syncLowAnimationPreferenceClass();
+  persistImplicitLowAnimationPreference();
   if (isTauriDesktopApp()) {
     document.documentElement.classList.add('desktop-app');
     if (dom.headerUploadDesktop) dom.headerUploadDesktop.hidden = false;
