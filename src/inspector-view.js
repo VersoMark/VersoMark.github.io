@@ -4049,6 +4049,142 @@ function presetSummary(config) {
   return [styleText, paper, font, logo, groups].filter(Boolean).join(' · ');
 }
 
+export function buildSettingsModalHtml({
+  themePreference = 'auto',
+  animationMode = 'auto',
+  shutterSoundMode = 'normal',
+  syncEncodeMode = 'auto',
+  canChooseDownload = false,
+  canChooseZip = false,
+  preferDownload = false,
+  preferZip = false,
+} = {}) {
+  const themeButtons = [
+    ['auto', '自动'],
+    ['light', '浅色'],
+    ['dark', '深色'],
+  ]
+    .map(([value, label]) =>
+      segButton(label, 'settings-theme', value, themePreference === value),
+    )
+    .join('');
+  const animationButtons = [
+    ['auto', '自动'],
+    ['low', '低性能'],
+    ['high', '高性能'],
+  ]
+    .map(([value, label]) =>
+      segButton(label, 'settings-animation', value, animationMode === value),
+    )
+    .join('');
+  const shutterButtons = [
+    ['off', '不需要'],
+    ['normal', '保留'],
+    ['burst', '高速快门'],
+  ]
+    .map(([value, label]) =>
+      segButton(label, 'settings-shutter-sound', value, shutterSoundMode === value),
+    )
+    .join('');
+  const syncButtons = [
+    ['auto', '自动'],
+    ['sync', '同步'],
+    ['async', '异步'],
+  ]
+    .map(([value, label]) =>
+      segButton(label, 'settings-sync-encode', value, syncEncodeMode === value),
+    )
+    .join('');
+  const downloadBody = [
+    canChooseDownload
+      ? `<div class="field-style-block">
+        <div class="field-style-label"><span>导出方式</span></div>
+        ${seg(
+          'two settings-seg',
+          [
+            segButton('文件夹', 'settings-export-mode', 'folder', !preferDownload),
+            segButton('下载', 'settings-export-mode', 'download', preferDownload),
+          ].join(''),
+        )}
+        <p class="help">下载会跳过文件夹选择；浏览器不支持文件夹保存时仍会自动改用下载。</p>
+      </div>`
+      : '',
+    canChooseZip
+      ? `<div class="field-style-block">
+        <div class="field-style-label"><span>批量下载</span></div>
+        ${seg(
+          'two settings-seg',
+          [
+            segButton('逐个文件', 'settings-batch-download', 'files', !preferZip),
+            segButton('ZIP 压缩包', 'settings-batch-download', 'zip', preferZip),
+          ].join(''),
+        )}
+        <p class="help">选择 ZIP 后会先打包再下载；逐个下载可能被浏览器拦截。</p>
+      </div>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
+  const downloadNote =
+    !canChooseDownload && !canChooseZip
+      ? `<p class="help">当前版本使用系统保存方式；下载方式与 ZIP 打包设置适用于浏览器版。</p>`
+      : '';
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">PREFERENCES</div>
+            <h2 id="settingsModalTitle">设置</h2>
+            <p>主题和偏好保存在本机，不会写入预设或导出文件。</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-body field-style-body settings-body">
+          <section class="settings-group">
+            <div class="settings-group-title">外观</div>
+            <div class="field-style-block">
+              <div class="field-style-label"><span>主题</span></div>
+              ${seg('three settings-seg', themeButtons)}
+              <p class="help">自动跟随系统外观。</p>
+            </div>
+          </section>
+          <section class="settings-group">
+            <div class="settings-group-title">性能</div>
+            <div class="field-style-block">
+              <div class="field-style-label"><span>动画性能</span></div>
+              ${seg('three settings-seg', animationButtons)}
+              <p class="help">自动会在手机和 WebView 中使用低性能动画；高性能会恢复高度、宽度过渡动画。系统的“减弱动态效果”仍优先。</p>
+            </div>
+          </section>
+          <section class="settings-group">
+            <div class="settings-group-title">导出</div>
+            <div class="field-style-block">
+              <div class="field-style-label"><span>快门声</span></div>
+              ${seg('three settings-seg', shutterButtons)}
+              <p class="help">高速快门会在批量导出时按照片数量连续播放。</p>
+            </div>
+            <div class="field-style-block">
+              <div class="field-style-label"><span>导出编码</span></div>
+              ${seg('three settings-seg', syncButtons)}
+              <p class="help">自动：WebView 使用同步编码，其他环境在慢导出时询问。同步可能让界面短暂停顿；异步不阻塞画面，但在部分 WebView 中可能明显变慢。</p>
+            </div>
+          </section>
+          <section class="settings-group">
+            <div class="settings-group-title">下载与保存</div>
+            ${downloadBody || downloadNote}
+          </section>
+        </div>
+        <div class="modal-footer modal-footer-end">
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-primary" data-action="close-modal">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 export function buildPresetsModalHtml({ presets }) {
   const list = Array.isArray(presets) ? presets : [];
   const rows = list

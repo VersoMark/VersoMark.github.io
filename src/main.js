@@ -153,6 +153,7 @@ import {
   buildMediaSourceModalHtml,
   buildInspectorHtml,
   buildPresetsModalHtml,
+  buildSettingsModalHtml,
   fieldFontName,
   fieldFontPreviewFamily,
 } from './inspector-view.js';
@@ -10635,10 +10636,9 @@ function handleModalClick(event) {
     }
     case 'confirm-shutter-sound': {
       const value = actionEl.dataset.value;
-      const mode = value === '2' ? 'burst' : value === '1' ? 'normal' : 'off';
-      state.shutterSoundPreference = mode;
-      shutterSoundRepromptPending = false;
-      writeShutterSoundPreference(mode);
+      const mode = setShutterSoundPreferenceMode(
+        value === '2' ? 'burst' : value === '1' ? 'normal' : 'off',
+      );
       closeModal();
       showToast(
         mode === 'burst'
@@ -10846,6 +10846,32 @@ function handleModalClick(event) {
       showToast('已清除 API KEY', 'success', 2400);
       break;
     }
+    case 'settings-theme':
+      applyThemePreference(value);
+      refreshSettingsModal();
+      break;
+    case 'settings-animation':
+      writeAnimationPerformanceMode(value);
+      refreshSettingsModal();
+      break;
+    case 'settings-shutter-sound':
+      setShutterSoundPreferenceMode(value);
+      refreshSettingsModal();
+      break;
+    case 'settings-sync-encode':
+      writeSyncEncodeMode(value);
+      refreshSettingsModal();
+      break;
+    case 'settings-export-mode':
+      state.exportFallback.preferDownload = value === 'download';
+      writeExportFallbackPreferences();
+      refreshSettingsModal();
+      break;
+    case 'settings-batch-download':
+      state.exportFallback.preferZip = value === 'zip';
+      writeExportFallbackPreferences();
+      refreshSettingsModal();
+      break;
     case 'open-gps-url':
       openExternalUrl(actionEl.dataset.url);
       break;
@@ -11709,10 +11735,9 @@ function canvasToBlob(canvas, mime, quality, signal = null, options = {}) {
   // (and then encode). toDataURL() encodes synchronously and avoids it.
   // Re-check now: Via can change its UA between WebView and desktop modes
   // without reloading, so a class set only at boot would be stale.
-  const webviewRuntime = refreshWebviewRuntimeClass();
   const forceSyncEncode = options.forceSyncEncode === true;
   if (
-    (webviewRuntime || forceSyncEncode || readSyncEncodePreference()) &&
+    shouldUseSyncEncode(forceSyncEncode) &&
     typeof canvas.toDataURL === 'function'
   ) {
     return encodeWebviewCanvas(canvas, mime, quality, signal).catch((error) => {
@@ -12394,12 +12419,6 @@ function prefersReducedMotion() {
   );
 }
 
-function themePreferenceLabel(preference) {
-  if (preference === 'light') return '浅色';
-  if (preference === 'dark') return '深色';
-  return '自动';
-}
-
 function systemPrefersDark(systemDarkOverride) {
   if (typeof systemDarkOverride === 'boolean') return systemDarkOverride;
   try {
@@ -12414,25 +12433,6 @@ function systemPrefersDark(systemDarkOverride) {
     typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
-}
-
-function updateThemeButtons(preference) {
-  const iconName = preference === 'light' ? 'sun' : preference === 'dark' ? 'moon' : 'contrast';
-  const currentLabel = themePreferenceLabel(preference);
-  const nextPreference =
-    THEME_PREFERENCES[(THEME_PREFERENCES.indexOf(preference) + 1) % THEME_PREFERENCES.length];
-  const nextLabel = themePreferenceLabel(nextPreference);
-  document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
-    const label = `主题：${currentLabel}，点击切换为${nextLabel}`;
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    const slot = button.querySelector('[data-icon]');
-    if (!slot) return;
-    const size = Number(slot.dataset.iconSize) || 15;
-    slot.dataset.icon = iconName;
-    slot.innerHTML = icon(iconName, size);
-    slot.classList.add('icon-slot');
-  });
 }
 
 function applyThemePreference(
@@ -12454,7 +12454,6 @@ function applyThemePreference(
   document.documentElement.dataset.themePreference = nextPreference;
   const themeColor = document.querySelector('meta[name="theme-color"]');
   if (themeColor) themeColor.setAttribute('content', resolved === 'dark' ? '#0E1410' : '#F0F2E7');
-  updateThemeButtons(nextPreference);
   try {
     const bridge = window.VersoMarkAndroid;
     if (bridge && typeof bridge.setThemeState === 'function') {
@@ -12467,10 +12466,32 @@ function applyThemePreference(
   }
 }
 
-function cycleTheme() {
-  const currentIndex = THEME_PREFERENCES.indexOf(state.themePreference);
-  const nextPreference = THEME_PREFERENCES[(currentIndex + 1) % THEME_PREFERENCES.length];
-  applyThemePreference(nextPreference);
+function settingsModalState() {
+  const animationPreference = readLowAnimationPreference();
+  const browserCanDownload = !ANDROID_APP && !isTauriDesktopApp();
+  return {
+    themePreference: state.themePreference,
+    animationMode:
+      animationPreference === true ? 'low' : animationPreference === false ? 'high' : 'auto',
+    shutterSoundMode: state.shutterSoundPreference || 'normal',
+    syncEncodeMode: readSyncEncodeMode(),
+    canChooseDownload: browserCanDownload && supportsFolderExport(),
+    canChooseZip: browserCanDownload,
+    preferDownload: state.exportFallback.preferDownload,
+    preferZip: state.exportFallback.preferZip,
+  };
+}
+
+function openSettingsModal() {
+  if (state.exporting) return;
+  const html = buildSettingsModalHtml(settingsModalState());
+  if (!html) return;
+  openModal(html, { type: 'settings' });
+}
+
+function refreshSettingsModal() {
+  if (state.modal?.type !== 'settings') return;
+  replaceTopModal(buildSettingsModalHtml(settingsModalState()), { type: 'settings' });
 }
 
 function registerSystemThemeBridge() {
@@ -12768,6 +12789,15 @@ function writeShutterSoundPreference(mode) {
   } catch {
     /* Keep the in-memory choice for this session. */
   }
+}
+
+function setShutterSoundPreferenceMode(mode) {
+  const nextMode = mode === 'burst' || mode === 'normal' ? mode : 'off';
+  stopShutterBurst();
+  state.shutterSoundPreference = nextMode;
+  shutterSoundRepromptPending = false;
+  writeShutterSoundPreference(nextMode);
+  return nextMode;
 }
 
 function ensureShutterAudioPool() {
@@ -13473,7 +13503,7 @@ function guardExportAvailable() {
 }
 
 function isSyncSingleImageExport(items) {
-  if (!refreshWebviewRuntimeClass() && !readSyncEncodePreference()) return false;
+  if (!shouldUseSyncEncode()) return false;
   const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
   return list.length === 1 && list[0].kind !== 'video';
 }
@@ -14031,10 +14061,9 @@ function handleCanvasTouchTapCancel(event) {
 }
 
 function canUseLightDesktopMotion() {
-  return (
-    window.matchMedia('(min-width: 1141px)').matches &&
-    (readLowAnimationPreference() === true || refreshWebviewRuntimeClass())
-  );
+  if (!window.matchMedia('(min-width: 1141px)').matches) return false;
+  refreshWebviewRuntimeClass();
+  return document.documentElement.classList.contains('low-animation');
 }
 
 function canFadePreviewForLightSidebars() {
@@ -14517,8 +14546,8 @@ function bindEvents() {
 
   dom.exifBtn.addEventListener('click', openExifModal);
   dom.compareBtn.addEventListener('click', toggleCompare);
-  document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
-    button.addEventListener('click', cycleTheme);
+  document.querySelectorAll('[data-settings-open]').forEach((button) => {
+    button.addEventListener('click', openSettingsModal);
   });
   dom.sidebarsToggle?.addEventListener('click', toggleSidebars);
   dom.zoomIn.addEventListener('click', () => changeZoom(1));
@@ -14929,12 +14958,36 @@ function writeSyncEncodePreference(preferred) {
   writeStoredBoolean(SYNC_ENCODE_PREFERENCE_KEY, preferred);
 }
 
+function readSyncEncodeMode() {
+  if (readSyncEncodePreference()) return 'sync';
+  if (isSyncEncodePromptDisabled()) return 'async';
+  return 'auto';
+}
+
+function writeSyncEncodeMode(mode) {
+  if (mode === 'sync') {
+    writeSyncEncodePreference(true);
+    return;
+  }
+  writeSyncEncodePreference(false);
+  if (mode === 'async') disableSyncEncodePrompt();
+  else writeStoredBoolean(SYNC_PROMPT_DISABLED_KEY, false);
+}
+
 function isSyncEncodePromptDisabled() {
   return readStoredBoolean(SYNC_PROMPT_DISABLED_KEY);
 }
 
 function disableSyncEncodePrompt() {
   writeStoredBoolean(SYNC_PROMPT_DISABLED_KEY, true);
+}
+
+function shouldUseSyncEncode(forceSyncEncode = false) {
+  if (forceSyncEncode) return true;
+  const mode = readSyncEncodeMode();
+  if (mode === 'sync') return true;
+  if (mode === 'async') return false;
+  return refreshWebviewRuntimeClass();
 }
 
 function readLowAnimationPreference() {
@@ -14945,12 +14998,21 @@ function writeLowAnimationPreference(value) {
   writeStoredTriState(LOW_ANIMATION_PREFERENCE_KEY, value);
 }
 
+function writeAnimationPerformanceMode(mode) {
+  writeLowAnimationPreference(mode === 'high' ? false : mode === 'low' ? true : null);
+  syncLowAnimationPreferenceClass();
+  scheduleStageScale();
+  scheduleHeaderFolderLayout();
+}
+
 function syncLowAnimationPreferenceClass() {
   if (typeof document === 'undefined') return;
   const webviewRuntime = document.documentElement.classList.contains('webview-runtime');
+  const preference = readLowAnimationPreference();
+  document.documentElement.classList.toggle('motion-high', preference === false);
   document.documentElement.classList.toggle(
     'low-animation',
-    webviewRuntime || readLowAnimationPreference() === true,
+    preference === true || (preference === null && webviewRuntime),
   );
 }
 

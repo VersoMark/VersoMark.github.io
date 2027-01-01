@@ -6172,6 +6172,41 @@ html.android-app .sidebars-toggle {
   gap: 20px;
 }
 
+.settings-body {
+  gap: 18px;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-group + .settings-group {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-group-title {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+.settings-group .field-style-block {
+  gap: 8px;
+}
+
+.settings-group .field-style-block .help {
+  margin-top: 0;
+}
+
+.settings-seg {
+  margin-top: 2px;
+}
+
 .field-style-block {
   display: flex;
   flex-direction: column;
@@ -11172,10 +11207,11 @@ html.android-app[data-theme="dark"] #landing > .android-home {
 }
 
 /* ==========================================================================
-   Mobile sheet: transform-only fold
+   Mobile sheet: low-performance transform-only fold
    The two bars keep their layout boxes; the rail slides out, the stage slides
    up and the inspector slides in as a fixed overlay. This avoids animating
-   heights and lets the desktop layout stay untouched.
+   heights and lets the desktop layout stay untouched. Choosing high-performance
+   animations removes these overrides and restores the height-based sheet.
    ========================================================================== */
 @media (max-width: 860px) {
   .workspace {
@@ -11183,6 +11219,9 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     --mobile-sheet-height: min(50dvh, 445px);
     --mobile-stage-bar-height: 60px;
     --mobile-stage-bottom-pad: 24px;
+  }
+
+  html:not(.motion-high) .workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--mobile-rail-height) minmax(0, 1fr);
     grid-template-areas:
@@ -11190,7 +11229,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
       "stage";
   }
 
-  .rail {
+  html:not(.motion-high) .rail {
     height: var(--mobile-rail-height);
     transition:
       transform var(--motion-slow) var(--motion-ease),
@@ -11199,7 +11238,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     will-change: transform;
   }
 
-  .workspace.sheet-open .rail {
+  html:not(.motion-high) .workspace.sheet-open .rail {
     height: var(--mobile-rail-height);
     border-bottom-color: transparent;
     opacity: 0;
@@ -11207,25 +11246,25 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     transform: translateY(calc(-1 * var(--mobile-rail-height)));
   }
 
-  .stage {
+  html:not(.motion-high) .stage {
     transform: translateY(0);
     transition: transform var(--motion-slow) var(--motion-ease);
     will-change: transform;
   }
 
-  .workspace.sheet-open .stage {
+  html:not(.motion-high) .workspace.sheet-open .stage {
     transform: translateY(calc(-1 * var(--mobile-rail-height)));
   }
 
-  .stage-foot {
+  html:not(.motion-high) .stage-foot {
     will-change: transform;
   }
 
-  .workspace.sheet-open .stage-foot {
+  html:not(.motion-high) .workspace.sheet-open .stage-foot {
     transform: translateY(calc(var(--mobile-rail-height) - var(--mobile-sheet-height)));
   }
 
-  .workspace.sheet-open .stage-viewport {
+  html:not(.motion-high) .workspace.sheet-open .stage-viewport {
     padding-top: calc(
       var(--mobile-stage-bar-height) + var(--mobile-stage-bottom-pad)
     );
@@ -11234,7 +11273,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     );
   }
 
-  .inspector {
+  html:not(.motion-high) .inspector {
     grid-area: auto;
     position: fixed;
     inset: auto 0 0;
@@ -11258,7 +11297,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     will-change: transform;
   }
 
-  .inspector.is-open {
+  html:not(.motion-high) .inspector.is-open {
     pointer-events: auto;
     /* WebView can leave a 1px raster seam between a fixed sheet and the
        transformed footer above it. Lift the sheet by 1px so it covers the
