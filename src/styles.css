@@ -2447,15 +2447,47 @@ html.android-app .sidebars-toggle {
 
 /* Segmented controls */
 .seg {
+  position: relative;
   display: flex;
+  isolation: isolate;
   gap: 2px;
   padding: 3px;
   border-radius: 6px;
   background: rgba(31, 40, 32, 0.055);
+  --seg-thumb-bg: #fbfdf8;
+  --seg-thumb-shadow:
+    0 1px 4px rgba(31, 40, 32, 0.14),
+    0 0 0 1px rgba(31, 40, 32, 0.05);
+}
+
+.seg.seg-enhanced {
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.seg-thumb {
+  position: absolute;
+  z-index: 0;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 0;
+  border-radius: 4px;
+  background: var(--seg-thumb-bg);
+  box-shadow: var(--seg-thumb-shadow);
+  pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    width var(--motion-fast) var(--motion-ease);
 }
 
 .seg-btn {
   display: inline-flex;
+  position: relative;
+  z-index: 1;
   flex: 1;
   align-items: center;
   justify-content: center;
@@ -2464,6 +2496,7 @@ html.android-app .sidebars-toggle {
   height: 28px;
   padding: 0 6px;
   border-radius: 4px;
+  background: transparent;
   color: var(--ink-soft);
   font-size: 11.5px;
   line-height: 1.2;
@@ -2479,16 +2512,42 @@ html.android-app .sidebars-toggle {
 }
 
 .seg-btn.is-active {
-  background: #fbfdf8;
-  box-shadow:
-    0 1px 4px rgba(31, 40, 32, 0.14),
-    0 0 0 1px rgba(31, 40, 32, 0.05);
   color: var(--ink);
   font-weight: 500;
 }
 
+/* Before the sliding pill is attached (or in a non-JS shell), the active
+   option keeps its own background as a fallback. */
+.seg:not(.seg-enhanced) .seg-btn.is-active {
+  background: #fbfdf8;
+  box-shadow:
+    0 1px 4px rgba(31, 40, 32, 0.14),
+    0 0 0 1px rgba(31, 40, 32, 0.05);
+}
+
 .seg-btn:disabled {
   opacity: 0.45;
+}
+
+.seg.is-dragging .seg-thumb {
+  transition: none;
+  will-change: transform;
+}
+
+.seg.is-dragging .seg-btn {
+  cursor: grabbing;
+}
+
+.seg.is-dragging .seg-btn.is-active:not(.is-preview-active),
+.seg.is-settling .seg-btn.is-active:not(.is-preview-active) {
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+
+.seg.is-dragging .seg-btn.is-preview-active,
+.seg.is-settling .seg-btn.is-preview-active {
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .seg.four .seg-btn {
@@ -10942,9 +11001,13 @@ html[data-theme="dark"] .style-card.is-active .style-visual {
 
 html[data-theme="dark"] .seg {
   background: rgba(231, 240, 227, 0.055);
+  --seg-thumb-bg: var(--surface-4);
+  --seg-thumb-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(231, 240, 227, 0.08);
 }
 
-html[data-theme="dark"] .seg-btn.is-active {
+html[data-theme="dark"] .seg:not(.seg-enhanced) .seg-btn.is-active {
   background: var(--surface-4);
   box-shadow:
     0 1px 4px rgba(0, 0, 0, 0.35),

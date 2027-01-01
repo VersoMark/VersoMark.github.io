@@ -1,5 +1,6 @@
 import './styles.css';
 import { icon, hydrateIcons } from './icons.js';
+import { initSegmentedControls, syncSegmentedControls } from './segmented-controls.js';
 import { BOARD_RATIO_OPTIONS, boardEqualAllowed, normalizeBoardZone } from './board.js';
 import {
   FRAME_FULL_INFO_MAX,
@@ -3277,6 +3278,7 @@ function renderInspector() {
   state.inspectorTextRefreshDeferred = false;
   if (!item) {
     dom.inspectorContent.innerHTML = '';
+    syncSegmentedControls(dom.inspectorContent);
     state.inspectorInk = null;
     state.groupLockSignature = '';
     return;
@@ -3385,6 +3387,7 @@ function applyMobileTab() {
     const active = section.dataset.section === state.mobileTab;
     section.classList.toggle('is-mobile-hidden', !active);
   });
+  syncSegmentedControls(dom.inspectorContent);
 }
 
 let inspectorCloseTimer = 0;
@@ -4717,6 +4720,7 @@ function syncDateSeparatorUi({ inputValue = null } = {}) {
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   }
+  syncSegmentedControls(dom.modalRoot);
 }
 
 function setDateSeparator(value, { fromInput = false } = {}) {
@@ -4818,6 +4822,7 @@ function syncFieldWeightUi(weight) {
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
+  syncSegmentedControls(segment);
   const label = dom.modalRoot.querySelector('[data-field-weight-value]');
   if (label) label.textContent = target === 'auto' ? '跟随默认' : target;
 }
@@ -5841,6 +5846,7 @@ function syncVerticalUi(blockId, value) {
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
+  syncSegmentedControls(block);
 }
 
 function syncVerticalControls() {
@@ -7851,6 +7857,7 @@ function handleInspectorInput(event) {
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-pressed', String(active));
     });
+    syncSegmentedControls(card);
     state.configVersion += 1;
     saveConfigSoon();
     schedulePreviewIfReady();
@@ -9375,6 +9382,7 @@ function openModal(html, options = {}) {
   const element = createModalElement(html);
   if (!element) return;
   dom.modalRoot.appendChild(element);
+  syncSegmentedControls(element);
   const entry = {
     element,
     focusReturn: previousFocus instanceof HTMLElement ? previousFocus : null,
@@ -9408,6 +9416,7 @@ function replaceTopModal(html, options = {}) {
   entry.type = options.type || entry.type || null;
   entry.key = options.key || null;
   syncModalStackState();
+  syncSegmentedControls(element);
   const restoreScroll = () => {
     Array.from(element.querySelectorAll('.modal-body')).forEach((node, index) => {
       const scrollTop = scrollTops[index];
@@ -15090,6 +15099,7 @@ function init() {
   setupZoomGuards();
   dom.settingsToggle.setAttribute('aria-pressed', 'false');
   bindEvents();
+  initSegmentedControls();
   setupAndroidFolderImport();
   setupAndroidExitConfirmation();
   setGpsLocationChangeHandler(handleGpsLocationChange);
