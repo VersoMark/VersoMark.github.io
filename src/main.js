@@ -9151,6 +9151,7 @@ async function exportUserPreset(id) {
     showToast('找不到这个预设', 'info', 3000);
     return;
   }
+  stopShutterBurst();
   playShutterSound();
   const exportStartedAt = performance.now();
   let destination;
@@ -10633,14 +10634,20 @@ function handleModalClick(event) {
       break;
     }
     case 'confirm-shutter-sound': {
-      const enabled = actionEl.dataset.value === '1';
-      state.shutterSoundPreference = enabled;
-      writeShutterSoundPreference(enabled);
+      const value = actionEl.dataset.value;
+      const mode = value === '2' ? 'burst' : value === '1' ? 'normal' : 'off';
+      state.shutterSoundPreference = mode;
+      shutterSoundRepromptPending = false;
+      writeShutterSoundPreference(mode);
       closeModal();
       showToast(
-        enabled ? '以后导出会播放快门声' : '以后导出不再播放快门声',
+        mode === 'burst'
+          ? '已启用高速快门，批量导出时会按照片数量播放快门声'
+          : mode === 'normal'
+            ? '以后导出会播放快门声'
+            : '以后导出不再播放快门声',
         'info',
-        2600,
+        mode === 'burst' ? 3400 : 2600,
       );
       break;
     }
@@ -12732,39 +12739,59 @@ async function initExportFolder() {
 }
 
 const SHUTTER_SOUND_KEY = 'versomark-shutter-sound';
-let shutterAudio = null;
+const SHUTTER_SOUND_CHOICE_KEY = 'versomark-shutter-sound-choice-v2';
+const SHUTTER_BURST_INTERVAL_MS = 120;
+const SHUTTER_AUDIO_POOL_SIZE = 4;
+let shutterAudioPool = [];
+let shutterAudioCursor = 0;
+let shutterBurstTimer = 0;
 let shutterSoundPromptQueued = false;
+let shutterSoundRepromptPending = false;
 
 function readShutterSoundPreference() {
   try {
     const raw = localStorage.getItem(SHUTTER_SOUND_KEY);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
+    if (raw === '2') return 'burst';
+    if (raw === '1') return 'normal';
+    if (raw === '0') return 'off';
   } catch {
     /* Storage unavailable: keep the default and ask after the next success. */
   }
   return null;
 }
 
-function writeShutterSoundPreference(enabled) {
+function writeShutterSoundPreference(mode) {
+  const value = mode === 'burst' ? '2' : mode === 'normal' ? '1' : '0';
   try {
-    localStorage.setItem(SHUTTER_SOUND_KEY, enabled ? '1' : '0');
+    localStorage.setItem(SHUTTER_SOUND_KEY, value);
+    localStorage.setItem(SHUTTER_SOUND_CHOICE_KEY, '2');
   } catch {
     /* Keep the in-memory choice for this session. */
   }
 }
 
-function getShutterAudio() {
-  if (shutterAudio) return shutterAudio;
+function ensureShutterAudioPool() {
+  if (shutterAudioPool.length) return;
   if (typeof Audio !== 'function') return null;
-  shutterAudio = new Audio(new URL('./shutter.wav', document.baseURI).href);
-  shutterAudio.preload = 'auto';
-  shutterAudio.volume = 0.5;
-  return shutterAudio;
+  const source = new URL('./shutter.wav', document.baseURI).href;
+  for (let index = 0; index < SHUTTER_AUDIO_POOL_SIZE; index += 1) {
+    const audio = new Audio(source);
+    audio.preload = 'auto';
+    audio.volume = 0.5;
+    shutterAudioPool.push(audio);
+  }
+}
+
+function getShutterAudio() {
+  ensureShutterAudioPool();
+  if (!shutterAudioPool.length) return null;
+  const audio = shutterAudioPool[shutterAudioCursor % shutterAudioPool.length];
+  shutterAudioCursor = (shutterAudioCursor + 1) % shutterAudioPool.length;
+  return audio;
 }
 
 function playShutterSound() {
-  if (state.shutterSoundPreference === false) return;
+  if (state.shutterSoundPreference === 'off') return;
   try {
     const audio = getShutterAudio();
     if (!audio) return;
@@ -12784,13 +12811,58 @@ function playShutterSound() {
   }
 }
 
+function stopShutterBurst() {
+  if (!shutterBurstTimer) return;
+  window.clearTimeout(shutterBurstTimer);
+  shutterBurstTimer = 0;
+}
+
+function playShutterBurst(count) {
+  stopShutterBurst();
+  let remaining = Math.max(1, Math.floor(Number(count) || 0));
+  const playNext = () => {
+    shutterBurstTimer = 0;
+    if (state.shutterSoundPreference === 'off') return;
+    playShutterSound();
+    remaining -= 1;
+    if (remaining > 0) {
+      shutterBurstTimer = window.setTimeout(playNext, SHUTTER_BURST_INTERVAL_MS);
+    }
+  };
+  playNext();
+}
+
+function playExportShutterSound(items) {
+  stopShutterBurst();
+  const list = Array.isArray(items) ? items : [];
+  const imageCount = list.filter((item) => item?.kind !== 'video').length;
+  if (state.shutterSoundPreference === 'burst' && list.length > 1 && imageCount > 0) {
+    playShutterBurst(imageCount);
+    return;
+  }
+  playShutterSound();
+}
+
 function loadShutterSoundPreference() {
-  state.shutterSoundPreference = readShutterSoundPreference();
-  if (state.shutterSoundPreference !== false) getShutterAudio();
+  const preference = readShutterSoundPreference();
+  state.shutterSoundPreference = preference;
+  shutterSoundRepromptPending = false;
+  if (preference !== null) {
+    try {
+      shutterSoundRepromptPending = localStorage.getItem(SHUTTER_SOUND_CHOICE_KEY) !== '2';
+    } catch {
+      shutterSoundRepromptPending = true;
+    }
+  }
+  if (preference !== 'off') ensureShutterAudioPool();
+}
+
+function shouldAskShutterSoundPreference() {
+  return state.shutterSoundPreference === null || shutterSoundRepromptPending;
 }
 
 function openShutterSoundPrompt() {
-  if (state.shutterSoundPreference !== null) return;
+  if (!shouldAskShutterSoundPreference()) return;
   openModal(`
     <div class="modal-backdrop" data-modal-backdrop>
       <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="shutterSoundTitle">
@@ -12798,15 +12870,16 @@ function openShutterSoundPrompt() {
           <div>
             <div class="eyebrow">SHUTTER</div>
             <h2 id="shutterSoundTitle">保留导出快门声？</h2>
-            <p>第一次导出已完成。以后点击导出时，是否继续播放这个快门声？</p>
+            <p>以后点击导出时，是否继续播放这个快门声？</p>
           </div>
           ${modalCloseButton()}
         </div>
         <div class="modal-footer">
-          <span class="modal-footer-note">之后会自动生效。如果关闭弹窗不选择，下次导出成功后仍会询问。</span>
+          <span class="modal-footer-note">高速快门会在批量导出时按照片数量连续播放。选择后会自动生效；关闭不选择，下次导出成功后仍会询问。</span>
           <div class="modal-footer-actions">
             <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0">不需要</button>
-            <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="1">保留</button>
+            <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="1" title="每次导出播放一次快门声">保留</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="2" title="批量导出时按照片数量连续播放快门声">启用高速快门</button>
           </div>
         </div>
       </div>
@@ -12814,7 +12887,7 @@ function openShutterSoundPrompt() {
 }
 
 function queueShutterSoundPreferencePrompt() {
-  if (state.shutterSoundPreference !== null || shutterSoundPromptQueued) return;
+  if (!shouldAskShutterSoundPreference() || shutterSoundPromptQueued) return;
   shutterSoundPromptQueued = true;
   const openWhenReady = () => {
     if (state.exporting) {
@@ -12822,7 +12895,7 @@ function queueShutterSoundPreferencePrompt() {
       return;
     }
     shutterSoundPromptQueued = false;
-    if (state.shutterSoundPreference !== null) return;
+    if (!shouldAskShutterSoundPreference()) return;
     openShutterSoundPrompt();
   };
   window.setTimeout(openWhenReady, 220);
@@ -13413,6 +13486,7 @@ async function exportCurrent() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
+  stopShutterBurst();
   playShutterSound();
   const exportStartedAt = performance.now();
   let destination;
@@ -13513,18 +13587,20 @@ async function exportAll() {
     return;
   }
   const maskOnly = state.config.output.maskOnly === true;
-  playShutterSound();
+  playExportShutterSound(readyItems);
   const exportStartedAt = performance.now();
   let destination;
   try {
     destination = await prepareExportDestination();
   } catch (error) {
+    stopShutterBurst();
     console.error('准备批量导出失败', error);
     showToast(`批量导出失败：${error.message || '请重试'}`, 'error', 5000);
     return;
   }
   const destinationMs = performance.now() - exportStartedAt;
   if (destination.type === 'cancelled') {
+    stopShutterBurst();
     showToast('已取消保存', 'info', 2400);
     return;
   }
@@ -13540,6 +13616,7 @@ async function exportAll() {
   ) {
     const choice = await confirmMultiDownloadExport(readyItems.length);
     if (!choice) {
+      stopShutterBurst();
       showToast('已取消导出', 'info', 2400);
       return;
     }
@@ -13752,6 +13829,7 @@ async function exportAll() {
       });
     }
   } catch (error) {
+    stopShutterBurst();
     if (isExportAbortedError(error) || signal.aborted) {
       console.info('批量导出已取消');
       showToast('已取消导出', 'info', 2400);
