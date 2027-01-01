@@ -11480,8 +11480,8 @@ html.android-app[data-theme="dark"] #landing > .android-home {
 
 /* ==========================================================================
    Low-animation desktop mode
-   Chosen in Settings (or inherited from the WebView default), this keeps the
-   lighter transform/fade motion for desktop pages.  The layout does not
+   Opt-in from Settings or the desktop sync/performance question.  This keeps
+   the lighter transform/fade motion for desktop pages.  The layout does not
    animate widths: sidebars slide out with transforms and the preview is faded
    while the stage is re-fitted, like the mobile sheet transition.
    ========================================================================== */

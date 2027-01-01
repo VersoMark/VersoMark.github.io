@@ -1533,6 +1533,7 @@ async function runSyncExportBenchmark(offer) {
       'success',
       6500,
     );
+    maybeAskLowAnimationPreference();
   } else {
     writeSyncEncodePreference(false);
     disableSyncEncodePrompt();
@@ -1576,6 +1577,77 @@ function maybeOfferSlowSyncEncode(offer) {
     if (wantsSync) void runSyncExportBenchmark(offer);
   };
   window.setTimeout(open, 350);
+}
+
+let lowAnimationPromptPending = false;
+let lowAnimationPromptAskedThisLoad = false;
+
+function openLowAnimationPreferencePrompt() {
+  let settle;
+  let settled = false;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    settle(value);
+  };
+  openModal(
+    `
+    <div class="modal-backdrop" data-modal-backdrop>
+      <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="lowAnimationTitle">
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">ANIMATION</div>
+            <h2 id="lowAnimationTitle">降低动画性能？</h2>
+            <p>是否降低桌面端动画性能？</p>
+          </div>
+          ${modalCloseButton()}
+        </div>
+        <div class="modal-footer">
+          <span class="modal-footer-note">点击叉号视为未应答，下次打开页面仍会询问。</span>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-quiet" data-action="confirm-low-animation" data-value="0">否</button>
+            <button type="button" class="btn btn-primary" data-action="confirm-low-animation" data-value="1">是</button>
+          </div>
+        </div>
+      </div>
+    </div>`,
+    {
+      type: 'low-animation-preference',
+      key: 'low-animation-preference',
+      confirm: (value) => finish(value === true),
+      onClose: () => finish(null),
+    },
+  );
+  return result;
+}
+
+function maybeAskLowAnimationPreference() {
+  if (lowAnimationPromptAskedThisLoad || lowAnimationPromptPending) return;
+  // Mobile layout already defaults to low-performance animation, so only
+  // desktop users need the question when they opt into synchronous encoding.
+  if (isMobileSheetLayout()) return;
+  if (refreshWebviewRuntimeClass()) return;
+  if (readLowAnimationPreference() !== null) return;
+  if (!readSyncEncodePreference()) return;
+  lowAnimationPromptPending = true;
+  const open = async () => {
+    if (state.exporting || state.modalStack.length > 0 || state.viewTransition) {
+      window.setTimeout(open, 300);
+      return;
+    }
+    lowAnimationPromptPending = false;
+    if (isMobileSheetLayout() || refreshWebviewRuntimeClass()) return;
+    if (readLowAnimationPreference() !== null || !readSyncEncodePreference()) return;
+    lowAnimationPromptAskedThisLoad = true;
+    const answer = await openLowAnimationPreferencePrompt();
+    if (answer === null) return;
+    writeLowAnimationPreference(answer);
+    syncLowAnimationPreferenceClass();
+  };
+  window.setTimeout(open, 300);
 }
 
 function showToast(message, type = 'info', duration = 3400) {
@@ -10645,6 +10717,12 @@ function handleModalClick(event) {
       closeModal();
       break;
     }
+    case 'confirm-low-animation': {
+      const run = state.modal?.confirm;
+      if (typeof run === 'function') run(actionEl.dataset.value === '1');
+      closeModal();
+      break;
+    }
     case 'confirm-delete': {
       const run = state.modal?.confirm;
       closeModal();
@@ -13571,6 +13649,7 @@ async function exportCurrent() {
     renderExportControls();
   }
   if (slowSyncOffer) maybeOfferSlowSyncEncode(slowSyncOffer);
+  maybeAskLowAnimationPreference();
 }
 
 async function exportAll() {
@@ -13843,6 +13922,7 @@ async function exportAll() {
     renderExportControls();
   }
   if (slowSyncOffer) maybeOfferSlowSyncEncode(slowSyncOffer);
+  maybeAskLowAnimationPreference();
 }
 
 /* ------------------------------------------------------------------ */
@@ -15087,6 +15167,7 @@ function init() {
   if (document.fonts?.ready) {
     document.fonts.ready.then(scheduleHeaderFolderLayout).catch(() => {});
   }
+  window.setTimeout(() => maybeAskLowAnimationPreference(), 700);
 }
 
 init();
