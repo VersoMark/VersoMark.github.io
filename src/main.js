@@ -3412,9 +3412,9 @@ function closeInspectorDrawerNow() {
   if (!state.inspectorOpen) return;
   state.inspectorOpen = false;
   window.clearTimeout(inspectorCloseTimer);
-  // The phone sheet and the rail both transition their real heights, so the
-  // classes must change immediately or the layout transition will not start
-  // until after the entrance/exit animation.
+  // The mobile sheet and the rail animate, so the classes must change
+  // immediately or the transition will not start until after the
+  // entrance/exit animation.
   dom.inspector.classList.remove('is-open', 'is-closing');
   dom.workspace.classList.remove('sheet-open');
   dom.drawerScrim.classList.add('is-closing');
@@ -3431,29 +3431,39 @@ function isMobileSheetLayout() {
   return window.matchMedia('(max-width: 860px)').matches;
 }
 
+function isHighPerformanceMotion() {
+  return document.documentElement.classList.contains('motion-high');
+}
+
 function syncMobileSheetStageScale() {
   if (isMobileSheetLayout()) applyStageScale();
 }
 
+function canAnimateMobileInspectorDrawer() {
+  return isMobileSheetLayout() && !prefersReducedMotion();
+}
+
 function canFadePreviewForInspector() {
   return (
-    isMobileSheetLayout() &&
+    canAnimateMobileInspectorDrawer() &&
     Boolean(dom.previewFrame) &&
     !dom.previewFrame.hidden &&
-    !prefersReducedMotion()
+    !isHighPerformanceMotion()
   );
 }
 
 /**
- * The mobile sheet now folds with transforms (rail slides away, stage slides
- * up, inspector slides in). Fade the preview out around that swap so the
- * preview fit change cannot flash; then fade it back in once the bars settle.
+ * The low-performance path slides the panel and fades the preview while it
+ * refits. High-performance mode keeps the preview visible and refits it every
+ * frame while the inspector height and stage padding animate.
  */
 async function animateMobileInspectorDrawer(open) {
   if (inspectorSheetAnimating) return;
   inspectorSheetAnimating = true;
   const frame = dom.previewFrame;
+  const highPerformance = isHighPerformanceMotion();
   const fadePreview = canFadePreviewForInspector();
+  let scaleFrame = 0;
   try {
     if (fadePreview) {
       frame.classList.add('is-sheet-fading');
@@ -3464,7 +3474,24 @@ async function animateMobileInspectorDrawer(open) {
     }
     if (open) openInspectorDrawerNow();
     else closeInspectorDrawerNow();
-    syncMobileSheetStageScale();
+    if (highPerformance) {
+      const startedAt = performance.now();
+      applyStageScale();
+      await new Promise((resolve) => {
+        const tick = (now) => {
+          scaleFrame = 0;
+          applyStageScale();
+          if (now - startedAt < INSPECTOR_SHEET_SWAP_MS) {
+            scaleFrame = requestAnimationFrame(tick);
+          } else {
+            resolve();
+          }
+        };
+        scaleFrame = requestAnimationFrame(tick);
+      });
+    } else {
+      syncMobileSheetStageScale();
+    }
     if (fadePreview) {
       await new Promise((resolve) =>
         window.setTimeout(resolve, INSPECTOR_SHEET_SWAP_MS),
@@ -3474,6 +3501,7 @@ async function animateMobileInspectorDrawer(open) {
       frame.classList.remove('is-sheet-fading');
     }
   } finally {
+    if (scaleFrame) cancelAnimationFrame(scaleFrame);
     if (fadePreview) {
       frame.classList.remove('is-sheet-hidden');
       frame.classList.remove('is-sheet-fading');
@@ -3482,9 +3510,14 @@ async function animateMobileInspectorDrawer(open) {
   }
 }
 
+function shouldAnimateMobileInspectorDrawer() {
+  if (!canAnimateMobileInspectorDrawer()) return false;
+  return isHighPerformanceMotion() || canFadePreviewForInspector();
+}
+
 function openInspectorDrawer() {
   if (state.inspectorOpen || inspectorSheetAnimating) return;
-  if (canFadePreviewForInspector()) {
+  if (shouldAnimateMobileInspectorDrawer()) {
     void animateMobileInspectorDrawer(true);
     return;
   }
@@ -3494,7 +3527,7 @@ function openInspectorDrawer() {
 
 function closeInspectorDrawer() {
   if (!state.inspectorOpen || inspectorSheetAnimating) return;
-  if (canFadePreviewForInspector()) {
+  if (shouldAnimateMobileInspectorDrawer()) {
     void animateMobileInspectorDrawer(false);
     return;
   }
@@ -12471,14 +12504,12 @@ function applyThemePreference(
 }
 
 function settingsModalState() {
-  const animationPreference = readLowAnimationPreference();
   const browserCanDownload = !ANDROID_APP && !isTauriDesktopApp();
   return {
     themePreference: state.themePreference,
-    animationMode:
-      animationPreference === true ? 'low' : animationPreference === false ? 'high' : 'auto',
+    animationMode: effectiveAnimationPerformanceMode(),
     shutterSoundMode: state.shutterSoundPreference || 'normal',
-    syncEncodeMode: readSyncEncodeMode(),
+    syncEncodeMode: effectiveSyncEncodeMode(),
     canChooseDownload: browserCanDownload && supportsFolderExport(),
     canChooseZip: browserCanDownload,
     preferDownload: state.exportFallback.preferDownload,
@@ -12912,7 +12943,7 @@ function openShutterSoundPrompt() {
           <span class="modal-footer-note">高速快门会在批量导出时按照片数量连续播放。选择后会自动生效；关闭不选择，下次导出成功后仍会询问。</span>
           <div class="modal-footer-actions">
             <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="0">不需要</button>
-            <button type="button" class="btn btn-quiet" data-action="confirm-shutter-sound" data-value="1" title="每次导出播放一次快门声">保留</button>
+            <button type="button" class="btn btn-soft-dark" data-action="confirm-shutter-sound" data-value="1" title="每次导出播放一次快门声">保留</button>
             <button type="button" class="btn btn-primary" data-action="confirm-shutter-sound" data-value="2" title="批量导出时按照片数量连续播放快门声">启用高速快门</button>
           </div>
         </div>
@@ -14968,6 +14999,12 @@ function readSyncEncodeMode() {
   return 'auto';
 }
 
+function effectiveSyncEncodeMode() {
+  const mode = readSyncEncodeMode();
+  if (mode !== 'auto') return mode;
+  return refreshWebviewRuntimeClass() ? 'sync' : 'async';
+}
+
 function writeSyncEncodeMode(mode) {
   if (mode === 'sync') {
     writeSyncEncodePreference(true);
@@ -15007,6 +15044,14 @@ function writeAnimationPerformanceMode(mode) {
   syncLowAnimationPreferenceClass();
   scheduleStageScale();
   scheduleHeaderFolderLayout();
+}
+
+function effectiveAnimationPerformanceMode() {
+  const preference = readLowAnimationPreference();
+  if (preference === true) return 'low';
+  if (preference === false) return 'high';
+  if (isMobileSheetLayout()) return 'low';
+  return document.documentElement.classList.contains('low-animation') ? 'low' : 'high';
 }
 
 function syncLowAnimationPreferenceClass() {

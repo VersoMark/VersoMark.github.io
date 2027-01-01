@@ -4051,9 +4051,9 @@ function presetSummary(config) {
 
 export function buildSettingsModalHtml({
   themePreference = 'auto',
-  animationMode = 'auto',
+  animationMode = 'low',
   shutterSoundMode = 'normal',
-  syncEncodeMode = 'auto',
+  syncEncodeMode = 'async',
   canChooseDownload = false,
   canChooseZip = false,
   preferDownload = false,
@@ -4069,7 +4069,6 @@ export function buildSettingsModalHtml({
     )
     .join('');
   const animationButtons = [
-    ['auto', '自动'],
     ['low', '低性能'],
     ['high', '高性能'],
   ]
@@ -4087,7 +4086,6 @@ export function buildSettingsModalHtml({
     )
     .join('');
   const syncButtons = [
-    ['auto', '自动'],
     ['sync', '同步'],
     ['async', '异步'],
   ]
@@ -4095,6 +4093,7 @@ export function buildSettingsModalHtml({
       segButton(label, 'settings-sync-encode', value, syncEncodeMode === value),
     )
     .join('');
+  const showBatchDownload = canChooseZip && (!canChooseDownload || preferDownload);
   const downloadBody = [
     canChooseDownload
       ? `<div class="field-style-block">
@@ -4109,7 +4108,7 @@ export function buildSettingsModalHtml({
         <p class="help">下载会跳过文件夹选择；浏览器不支持文件夹保存时仍会自动改用下载。</p>
       </div>`
       : '',
-    canChooseZip
+    showBatchDownload
       ? `<div class="field-style-block">
         <div class="field-style-label"><span>批量下载</span></div>
         ${seg(
@@ -4154,8 +4153,8 @@ export function buildSettingsModalHtml({
             <div class="settings-group-title">性能</div>
             <div class="field-style-block">
               <div class="field-style-label"><span>动画性能</span></div>
-              ${seg('three settings-seg', animationButtons)}
-              <p class="help">自动会在手机和 WebView 中使用低性能动画；高性能会恢复高度、宽度过渡动画。系统的“减弱动态效果”仍优先。</p>
+              ${seg('two settings-seg', animationButtons)}
+              <p class="help">低性能会保留简化动画；高性能会恢复高度、宽度过渡，并逐帧调整画布。系统的“减弱动态效果”仍优先。</p>
             </div>
           </section>
           <section class="settings-group">
@@ -4167,8 +4166,8 @@ export function buildSettingsModalHtml({
             </div>
             <div class="field-style-block">
               <div class="field-style-label"><span>导出编码</span></div>
-              ${seg('three settings-seg', syncButtons)}
-              <p class="help">自动：WebView 使用同步编码，其他环境在慢导出时询问。同步可能让界面短暂停顿；异步不阻塞画面，但在部分 WebView 中可能明显变慢。</p>
+              ${seg('two settings-seg', syncButtons)}
+              <p class="help">同步可能让界面短暂停顿；异步不阻塞画面，但在部分 WebView 中可能明显变慢。</p>
             </div>
           </section>
           <section class="settings-group">

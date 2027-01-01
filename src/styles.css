@@ -635,6 +635,18 @@ html.android-app .sidebars-toggle {
   color: #e3f0e1;
 }
 
+.btn-soft-dark {
+  border-color: transparent;
+  background: #454c46;
+  box-shadow: 0 12px 24px -16px rgba(31, 40, 32, 0.55);
+  color: #f5f8f1;
+}
+
+.btn-soft-dark:hover:not(:disabled) {
+  background: #565e57;
+  transform: translateY(-1px);
+}
+
 .btn-quiet {
   border-color: var(--line-strong);
   background: transparent;
@@ -11214,11 +11226,11 @@ html.android-app[data-theme="dark"] #landing > .android-home {
 }
 
 /* ==========================================================================
-   Mobile sheet: low-performance transform-only fold
+   Mobile sheet layout
    The two bars keep their layout boxes; the rail slides out, the stage slides
-   up and the inspector slides in as a fixed overlay. This avoids animating
-   heights and lets the desktop layout stay untouched. Choosing high-performance
-   animations removes these overrides and restores the height-based sheet.
+   up and the inspector overlays from the bottom. Both performance modes share
+   this start/end geometry. Low-performance mode keeps transforms; high mode
+   animates the inspector height and refits the preview during the transition.
    ========================================================================== */
 @media (max-width: 860px) {
   .workspace {
@@ -11228,7 +11240,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     --mobile-stage-bottom-pad: 24px;
   }
 
-  html:not(.motion-high) .workspace {
+  .workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--mobile-rail-height) minmax(0, 1fr);
     grid-template-areas:
@@ -11236,7 +11248,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
       "stage";
   }
 
-  html:not(.motion-high) .rail {
+  .rail {
     height: var(--mobile-rail-height);
     transition:
       transform var(--motion-slow) var(--motion-ease),
@@ -11245,7 +11257,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     will-change: transform;
   }
 
-  html:not(.motion-high) .workspace.sheet-open .rail {
+  .workspace.sheet-open .rail {
     height: var(--mobile-rail-height);
     border-bottom-color: transparent;
     opacity: 0;
@@ -11253,25 +11265,25 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     transform: translateY(calc(-1 * var(--mobile-rail-height)));
   }
 
-  html:not(.motion-high) .stage {
+  .stage {
     transform: translateY(0);
     transition: transform var(--motion-slow) var(--motion-ease);
     will-change: transform;
   }
 
-  html:not(.motion-high) .workspace.sheet-open .stage {
+  .workspace.sheet-open .stage {
     transform: translateY(calc(-1 * var(--mobile-rail-height)));
   }
 
-  html:not(.motion-high) .stage-foot {
+  .stage-foot {
     will-change: transform;
   }
 
-  html:not(.motion-high) .workspace.sheet-open .stage-foot {
+  .workspace.sheet-open .stage-foot {
     transform: translateY(calc(var(--mobile-rail-height) - var(--mobile-sheet-height)));
   }
 
-  html:not(.motion-high) .workspace.sheet-open .stage-viewport {
+  .workspace.sheet-open .stage-viewport {
     padding-top: calc(
       var(--mobile-stage-bar-height) + var(--mobile-stage-bottom-pad)
     );
@@ -11280,7 +11292,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     );
   }
 
-  html:not(.motion-high) .inspector {
+  .inspector {
     grid-area: auto;
     position: fixed;
     inset: auto 0 0;
@@ -11304,7 +11316,7 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     will-change: transform;
   }
 
-  html:not(.motion-high) .inspector.is-open {
+  .inspector.is-open {
     pointer-events: auto;
     /* WebView can leave a 1px raster seam between a fixed sheet and the
        transformed footer above it. Lift the sheet by 1px so it covers the
@@ -11314,6 +11326,43 @@ html.android-app[data-theme="dark"] #landing > .android-home {
     transition:
       transform var(--motion-slow) var(--motion-ease),
       visibility 0s linear 0s;
+  }
+}
+
+@media (max-width: 860px) {
+  html.motion-high .inspector {
+    height: 0;
+    transform: none;
+    transition:
+      height var(--motion-slow) var(--motion-ease),
+      visibility 0s linear var(--motion-slow);
+  }
+
+  html.motion-high .inspector.is-open {
+    height: var(--mobile-sheet-height);
+    transform: translateY(-1px);
+    transition:
+      height var(--motion-slow) var(--motion-ease),
+      visibility 0s linear 0s;
+  }
+
+  /* Keep the height-mode endpoints identical to the low-motion layout:
+     the top bar stays in flow, and the viewport's own padding replaces its
+     fixed-position spacing. */
+  html.motion-high .workspace.sheet-open .stage-bar {
+    position: relative;
+    inset: auto;
+    z-index: 1;
+  }
+
+  html.motion-high .workspace.sheet-open .stage-viewport {
+    padding-top: var(--mobile-stage-bottom-pad);
+  }
+
+  html.motion-high .stage-viewport {
+    transition:
+      padding-top var(--motion-slow) var(--motion-ease),
+      padding-bottom var(--motion-slow) var(--motion-ease);
   }
 }
 
