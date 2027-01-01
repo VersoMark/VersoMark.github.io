@@ -1549,7 +1549,7 @@ function maybeOfferSlowSyncEncode(offer) {
   if (!offer || offer.item?.kind !== 'image') return;
   if (!(Number(offer.processingMs) > SLOW_SINGLE_IMAGE_EXPORT_MS)) return;
   if (slowSyncPromptPending) return;
-  if (refreshWebviewRuntimeClass()) return;
+  if (defaultsToSyncEncode()) return;
   if (readSyncEncodePreference() || isSyncEncodePromptDisabled()) return;
   slowSyncPromptPending = true;
   const open = async () => {
@@ -1558,7 +1558,7 @@ function maybeOfferSlowSyncEncode(offer) {
       return;
     }
     if (
-      refreshWebviewRuntimeClass() ||
+      defaultsToSyncEncode() ||
       readSyncEncodePreference() ||
       isSyncEncodePromptDisabled()
     ) {
@@ -14952,6 +14952,45 @@ function readStoredTriState(key) {
   return null;
 }
 
+const STANDALONE_ANDROID_BRAND =
+  /(?:Google Chrome|Microsoft Edge|Samsung Internet|Opera(?: Mobile)?|Brave|Vivaldi|Yandex|DuckDuckGo|Firefox|UC Browser|Mi Browser|MiuiBrowser|XiaoMiBrowser|HuaweiBrowser|SogouMobileBrowser|QQBrowser|Quark)/i;
+const STANDALONE_ANDROID_UA =
+  /(?:SamsungBrowser|EdgA|EdgiOS|OPR|Opera|Firefox|Focus|Brave|Vivaldi|YaBrowser|DuckDuckGo|UCBrowser|MiuiBrowser|XiaoMiBrowser|HuaweiBrowser|SogouMobileBrowser|MQQBrowser|Quark|KiwiBrowser|Ecosia)\//i;
+const DESKTOP_USER_AGENT =
+  /(?:Windows NT|Macintosh|X11; Linux (?:x86_64|i686)|CrOS)/i;
+
+function isAndroidBrowserRuntime(userAgent, clientPlatform) {
+  if (/Android/i.test(userAgent) || /Android/i.test(clientPlatform)) return true;
+  // Chrome and WebView desktop modes keep the real ARM platform even when
+  // the advertised user agent claims a desktop OS.
+  const platform = String(navigator.platform || '');
+  const touchPoints = Number(navigator.maxTouchPoints) || 0;
+  return /Linux (?:arm|aarch64)/i.test(platform) && touchPoints > 0;
+}
+
+function isLikelyWebviewBrowserForSync() {
+  if (typeof navigator === 'undefined') return false;
+  const userAgent = String(navigator.userAgent || '');
+  const clientPlatform = String(navigator.userAgentData?.platform || '');
+  if (!isAndroidBrowserRuntime(userAgent, clientPlatform)) return false;
+  // A desktop UA on an Android device is commonly a WebView browser's
+  // desktop mode.  Browser hints are often unavailable there, so prefer the
+  // safe encoder rather than mistaking it for a desktop browser and falling
+  // back to the slow toBlob path.
+  if (DESKTOP_USER_AGENT.test(userAgent)) return true;
+  const brands = Array.isArray(navigator.userAgentData?.brands)
+    ? navigator.userAgentData.brands
+        .map((brand) => String(brand?.brand || ''))
+        .filter(Boolean)
+    : [];
+  if (brands.some((brand) => STANDALONE_ANDROID_BRAND.test(brand))) return false;
+  // Unknown Android browsers and bare Chromium builds are usually WebView
+  // shells whose user agent hides the `wv` marker.  Prefer the safe encoder
+  // there; recognized standalone browsers above keep their async default.
+  if (brands.length) return true;
+  return !STANDALONE_ANDROID_UA.test(userAgent);
+}
+
 function writeStoredTriState(key, value) {
   try {
     if (value === null) localStorage.removeItem(key);
@@ -14975,10 +15014,12 @@ function detectWebviewRuntimeSignals() {
     navigator.userAgentData.brands.some((brand) =>
       /Android WebView/i.test(String(brand?.brand || '')),
     );
+  const webviewNamed = /WebView/i.test(userAgent);
   return Boolean(
     ANDROID_APP ||
       hasAndroidHost ||
       webviewBrand ||
+      webviewNamed ||
       (androidPlatform &&
         (/\bwv\b/i.test(userAgent) || /Version\/4\.0/i.test(userAgent))),
   );
@@ -15008,10 +15049,15 @@ function readSyncEncodeMode() {
   return 'auto';
 }
 
+function defaultsToSyncEncode() {
+  if (refreshWebviewRuntimeClass()) return true;
+  return isLikelyWebviewBrowserForSync();
+}
+
 function effectiveSyncEncodeMode() {
   const mode = readSyncEncodeMode();
   if (mode !== 'auto') return mode;
-  return refreshWebviewRuntimeClass() ? 'sync' : 'async';
+  return defaultsToSyncEncode() ? 'sync' : 'async';
 }
 
 function writeSyncEncodeMode(mode) {
@@ -15037,7 +15083,7 @@ function shouldUseSyncEncode(forceSyncEncode = false) {
   const mode = readSyncEncodeMode();
   if (mode === 'sync') return true;
   if (mode === 'async') return false;
-  return refreshWebviewRuntimeClass();
+  return defaultsToSyncEncode();
 }
 
 function readLowAnimationPreference() {
