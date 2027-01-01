@@ -3881,6 +3881,13 @@ html.android-app .sidebars-toggle {
   animation: toastIn 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
+.toast.is-dismissible {
+  pointer-events: auto;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .toast .icon-slot {
   color: #bfd5c1;
 }

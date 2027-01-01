@@ -1652,19 +1652,23 @@ function maybeAskLowAnimationPreference() {
 
 function showToast(message, type = 'info', duration = 3400) {
   const node = document.createElement('div');
-  node.className = `toast${type === 'error' ? ' is-error' : ''}`;
+  node.className = `toast is-dismissible${type === 'error' ? ' is-error' : ''}`;
   node.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  node.title = '点击关闭';
   const iconName = type === 'success' ? 'check' : 'info';
   node.innerHTML = `${icon(iconName, 15)}<span></span>`;
   node.querySelector('span:last-child').textContent = message;
+  const dismiss = () => {
+    if (node.classList.contains('is-leaving')) return;
+    node.classList.add('is-leaving');
+    window.setTimeout(() => node.remove(), 240);
+  };
+  node.addEventListener('click', dismiss);
   dom.toastRoot.appendChild(node);
   while (dom.toastRoot.children.length > 3) {
     dom.toastRoot.firstElementChild?.remove();
   }
-  window.setTimeout(() => {
-    node.classList.add('is-leaving');
-    window.setTimeout(() => node.remove(), 240);
-  }, duration);
+  window.setTimeout(dismiss, duration);
 }
 
 /* ------------------------------------------------------------------ */
